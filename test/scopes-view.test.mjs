@@ -125,7 +125,7 @@ test('candidates list unadopted workspaces with agents and a plan suggestion', (
     { id: 'agent-1', title: 'Explore', provider: 'codex', model: 'gpt-6.2-sol', status: 'idle', parentId: null },
     { id: 'agent-2', title: 'Child', provider: 'codex', model: 'gpt-6.2-sol', status: 'idle', parentId: 'agent-1' },
   ]);
-  assert.equal(plain.suggestedPlan, '/factory plan --local /tmp/scratch');
+  assert.equal(plain.suggestedPlan, '/factory plan workspace:wks_plain');
   const wt = rows.find((r) => r.workspaceId === 'wks_wt');
   assert.equal(wt.worktree, true);
   assert.equal(wt.suggestedPlan, '/factory plan workspace:wks_wt');
@@ -138,9 +138,19 @@ test('candidates list unadopted workspaces with agents and a plan suggestion', (
 });
 
 test('composer candidate suggestions use slash syntax and quote local paths', () => {
-  const state = { workspaces: [{ id: 'wks_plain', workspaceDirectory: '/tmp/my project', metadata: {} }] };
+  const state = { workspaces: [{ id: 'wks_plain', title: 'Main', workspaceDirectory: '/tmp/my project', metadata: {} }] };
   assert.equal(scopeCandidates(state, { factoryCmd: '/factory' })[0].suggestedPlan, '/factory plan --local "/tmp/my project"');
   assert.equal(scopeCandidates(state, { factoryCmd: 'paseo-factory' })[0].suggestedPlan, "paseo-factory plan --local '/tmp/my project'");
+});
+
+test('scopeCandidates suggests workspace:<id> for non-Main local workspaces even on unshared folders', () => {
+  const state = {
+    workspaces: [
+      { id: 'wks_front', title: 'Frontkamera · Kamera-Recherche', workspaceDirectory: '/p/frontkamera-3q0', metadata: {} },
+    ],
+  };
+  const candidates = scopeCandidates(state, { factoryCmd: '/factory' });
+  assert.equal(candidates[0].suggestedPlan, '/factory plan workspace:wks_front');
 });
 
 test('scopeCandidates suggests workspace:<id> when multiple workspaces share a local directory', () => {

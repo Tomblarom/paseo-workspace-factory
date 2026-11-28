@@ -1356,8 +1356,14 @@ test("checkpoint, self-takeover switch, and assign preserve caller guards", asyn
 });
 
 test("scope suggestions default to /factory for the removed plan CLI", () => {
-  const candidates = scopeCandidates({ workspaces: [{ id: "wks_x", workspaceDirectory: "/tmp/x", metadata: {} }] });
+  const candidates = scopeCandidates({
+    workspaces: [
+      { id: "wks_x", title: "Main", workspaceDirectory: "/tmp/x", metadata: {} },
+      { id: "wks_y", title: "Frontkamera · Kamera-Recherche", workspaceDirectory: "/tmp/y", metadata: {} },
+    ],
+  });
   assert.equal(candidates[0].suggestedPlan, "/factory plan --local /tmp/x");
+  assert.equal(candidates[1].suggestedPlan, "/factory plan workspace:wks_y");
 });
 
 test("Fresh RPC binds the requested route and rechecks live options before creation", async () => {

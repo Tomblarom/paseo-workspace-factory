@@ -6,7 +6,7 @@ import { LABEL, METADATA_KEY, parentOf, restartMessage } from './paseo.mjs';
 import { AGENTS_KEY } from './agent-state.mjs';
 import { CHECKPOINT_KEY, agentUsage, isHeuristicRestart, restartInterruptions } from './steer.mjs';
 import { isAdvisorSteer, providerIsSensitive } from './config.mjs';
-import { applyContinuations, isWorktreeWorkspace, liveSlotHolders, resolveSteerHolders } from './discovery.mjs';
+import { MAIN_TITLE, applyContinuations, isWorktreeWorkspace, liveSlotHolders, resolveSteerHolders } from './discovery.mjs';
 
 /** One row per live scope: id, kind, active steer, epoch, checkpoint, usage, hints. */
 export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, zerosubSwitches = [] } = {}) {
@@ -194,6 +194,7 @@ export function scopeCandidates(paseoState, { factoryCmd = '/factory' } = {}) {
       if (directory && !/^[\p{L}\p{N}/_.:-]+$/u.test(directory)) {
         directoryArg = factoryCmd === '/factory' ? JSON.stringify(directory) : `'${directory.replace(/'/g, "'\\''")}'`;
       }
+      const mainTitled = MAIN_TITLE.test((w.title ?? w.name ?? '').trim());
       return {
         workspaceId: w.id,
         title: w.title ?? w.name ?? null,
@@ -209,7 +210,7 @@ export function scopeCandidates(paseoState, { factoryCmd = '/factory' } = {}) {
             : null;
           return { id: a.id, title: a.title ?? null, provider: a.provider ?? null, model: a.model ?? null, status: a.status ?? null, parentId: parentOf(a), ...(hint ? { hint } : {}) };
         }),
-        suggestedPlan: worktree || !directory || sharedDirectory ? `${factoryCmd} plan workspace:${w.id}` : `${factoryCmd} plan --local ${directoryArg}`,
+        suggestedPlan: worktree || !directory || sharedDirectory || !mainTitled ? `${factoryCmd} plan workspace:${w.id}` : `${factoryCmd} plan --local ${directoryArg}`,
       };
     });
 }

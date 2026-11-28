@@ -1045,4 +1045,4 @@ export function discoverRepository(entry, { config, gh, git, checkouts, paseo, r
   };
 }
 
-export { STEER_TITLE, STEER_DIGIT_TITLE, ACTIVE_STEER_MARKER, activeMarker, stripActiveMarker, markSteerTitle };
+export { STEER_TITLE, STEER_DIGIT_TITLE, MAIN_TITLE, ACTIVE_STEER_MARKER, activeMarker, stripActiveMarker, markSteerTitle };
