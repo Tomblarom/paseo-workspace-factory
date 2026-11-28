@@ -699,7 +699,20 @@ export function projectAgentContext(input: Pick<SteerProjectionInput,
  */
 export function projectSteer(input: SteerProjectionInput): SteerProjection {
   const nowMs = input.nowMs;
-  const { ttl, warmth, ageMs, tokens, large } = projectAgentContext(input);
+  const status =
+    typeof input.liveStatus === "string" ? input.liveStatus.trim().toLowerCase() : "";
+  const isRunning = status === "running" || input.openTurn === true;
+  const projected = projectAgentContext(input);
+  const ttl = projected.ttl;
+  // A running turn is actively using its cache; never mark it cooling/cold from
+  // the elapsed time since the previous turn ended.
+  const warmth =
+    isRunning && projected.warmth.source === "ttl"
+      ? { warmth: "warm" as const, source: "ttl" as const, boundaryAtMs: null }
+      : projected.warmth;
+  const ageMs = isRunning && projected.warmth.source === "ttl" ? 0 : projected.ageMs;
+  const tokens = projected.tokens;
+  const large = projected.large;
   const group = ttl.group;
   const quota = resolveQuota({
     nowMs,
@@ -717,8 +730,6 @@ export function projectSteer(input: SteerProjectionInput): SteerProjection {
     needsResumeAt: input.needsResumeAt ?? null,
     limitRecovered: input.limitRecovered === true,
   });
-  const status =
-    typeof input.liveStatus === "string" ? input.liveStatus.trim().toLowerCase() : "";
   const needsResume = input.needsResume ?? null;
   const limitEffectiveRecovered = input.limitRecovered === true || quota.limitCleared;
   const freshHint = typeof input.freshHint === "string" && input.freshHint ? input.freshHint : null;

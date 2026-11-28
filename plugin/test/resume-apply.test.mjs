@@ -675,6 +675,20 @@ test("the steer pill, attention feed and delivery agree on the account cache bou
   }
 });
 
+test("a steer running past the 1h cache window is not marked cold in the pill or attention feed", async () => {
+  const world = makeWorld();
+  const { ws, steer } = provisioned(world);
+  steer.status = "running";
+  steer.lastUsage = { contextWindowUsedTokens: 80_000 };
+  ws.metadata[AGENTS_KEY] = { [steer.id]: { lastTurnEndedAt: at(NOW - 90 * MIN) } };
+  const paseo = fakeClient(world);
+  const [pill] = collectSteerStates(await readPaseoState(paseo), { settings: CLEANUP_DEFAULTS, nowMs: NOW });
+  const attention = await sweep.collectColdAgents(paseo, CLEANUP_DEFAULTS, NOW);
+  assert.equal(pill.state, "running");
+  assert.equal(pill.warmth, "warm");
+  assert.deepEqual(attention, []);
+});
+
 test("applyResume is idempotent while a cleanup is pending", async () => {
   const world = makeWorld();
   const { ws, steer } = provisioned(world, {

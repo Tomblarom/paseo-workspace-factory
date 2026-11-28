@@ -103,6 +103,14 @@ test("running covers live status and open turns, with review requests", () => {
   assert.equal(review.reviewRequest, true);
   assert.match(review.detail, /review requested/);
   assert.equal(projectSteer(base({ liveStatus: "running" })).reviewRequest, false);
+  // A steer running longer than the cache TTL must not be marked cold or cooling.
+  const longRun = projectSteer(base({ liveStatus: "running", lastTurnEndedAt: iso(NOW - 90 * MIN) }));
+  assert.equal(longRun.state, "running");
+  assert.equal(longRun.warmth, "warm");
+  assert.equal(longRun.ageMs, 0);
+  const longOpen = projectSteer(base({ openTurn: true, lastTurnEndedAt: iso(NOW - 90 * MIN) }));
+  assert.equal(longOpen.state, "running");
+  assert.equal(longOpen.warmth, "warm");
 });
 
 test("waiting covers initializing, operations, queued wakes and pending moves", () => {

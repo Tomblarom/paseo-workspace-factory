@@ -463,6 +463,10 @@ export async function applySteerSettings(
     deps,
   );
   if (preview.fingerprint !== input.fingerprint || preview.route !== input.route) {
+    const live = (await paseo.agents.ref(agentId).refresh().catch(() => null))?.agent ?? null;
+    if (live?.status === "running" || live?.status === "initializing") {
+      throw new Error("This steer is running. Wait for the turn to end, then change settings.");
+    }
     throw new Error(
       "Something changed since the settings preview (steer state, session or catalog). Open the preview again and confirm the new one.",
     );

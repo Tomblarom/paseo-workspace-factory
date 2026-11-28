@@ -881,7 +881,7 @@ export async function collectColdAgents(
     // cold rows with a pending C5 action stay hidden as before.
     if (!needsReason && readCleanupAction(entry)) continue;
     const projected = projectAgentContext(agentContextInputs(agent, entry, settings, zerosub, nowMs, state.providers));
-    const coldNow = isCold(projected.warmth.warmth, projected.large);
+    const coldNow = !hasActiveAgentWork(agent, entry) && isCold(projected.warmth.warmth, projected.large);
     // A valid stored recommendation surfaces its idle agent even when the
     // generic cold threshold is not met. Non-idle agents keep the old shape:
     // cold/needsResume rows without the hint.
