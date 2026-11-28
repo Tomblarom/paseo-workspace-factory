@@ -573,10 +573,17 @@ function worktreeParent({ projectRootPath, dirReal, checkouts, realpath, liveSco
   }
 }
 
-function workspaceScopeId(workspace, { folder, liveScopes }) {
+function workspaceScopeId(workspace, { folder, liveScopes, agents = [] }) {
   const title = (workspace.title ?? workspace.name ?? '').trim();
   const slug = title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
   const taken = new Set((liveScopes ?? []).filter((s) => s.workspaceId !== workspace.id).map((s) => s.id.toLowerCase()));
+  const labelledScopes = [...new Set(
+    agents
+      .filter((a) => !a.archivedAt && a.workspaceId === workspace.id && a.labels?.[LABEL.role] === 'steer')
+      .map((a) => a.labels?.[LABEL.scope] ?? a.labels?.[LABEL.repo])
+      .filter((id) => typeof id === 'string' && id && !taken.has(id.toLowerCase())),
+  )];
+  if (labelledScopes.length === 1) return labelledScopes[0];
   const base = (!title || MAIN_TITLE.test(title)) && folder && !taken.has(folder.toLowerCase())
     ? folder
     : (slug || folder || workspace.id);
@@ -625,7 +632,7 @@ function buildWorktreeDiscovery(matched, { normalized, parentDir, checkouts, pas
     const id = requestedName ?? (parent && branch ? `${parent.id}@${branch}` : folder);
     scope = { id, kind: 'workspace', locator: first.id, ...(parent ? { parent } : {}) };
   } else if (first && !isWorktree) {
-    const id = requestedName ?? workspaceScopeId(first, { folder, liveScopes });
+    const id = requestedName ?? workspaceScopeId(first, { folder, liveScopes, agents: paseo.agents ?? [] });
     scope = { id, kind: 'workspace', locator: first.id };
   }
   // Domain pointer: an explicit --domain wins ("" clears, so the planned scope

@@ -659,3 +659,17 @@ test('live github scope resolves to its own non-worktree workspace over a siblin
   assert.equal(d.mainWorkspace?.id, ghWs.id);
   assert.equal(d.checkout?.path, '/p/vag/mobile');
 });
+
+test('local non-worktree workspace enrollment reuses an existing labelled steer scope id', async () => {
+  const world = makeWorld();
+  const ws = addPlainWorkspace(world, { path: '/p/frontkamera-3q0', title: 'Frontkamera · Kamera-Recherche' });
+  world.agents.push({
+    id: 'steer-a-pre', workspaceId: ws.id, archivedAt: null, status: 'idle',
+    title: 'Steer A', provider: 'codex', model: 'gpt-6.2-sol',
+    labels: { [LABEL.scope]: 'frontkamera-3q0', [LABEL.repo]: 'frontkamera-3q0', [LABEL.role]: 'steer', [LABEL.slot]: 'A', [LABEL.steerRole]: 'coordinator' },
+  });
+  const [p] = await runnerFor(world).runPlans([`workspace:${ws.id}`]);
+  assert.equal(p.status, 'pending', JSON.stringify(p.conflicts));
+  assert.equal(p.repo, 'frontkamera-3q0');
+  assert.deepEqual(keys(p), ['workspace.main.adopt']);
+});
