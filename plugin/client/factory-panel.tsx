@@ -1,7 +1,7 @@
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useHosts, useRpc } from "@getpaseo/plugin/client";
-import { Icon } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, findNodeHandle, Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -35,7 +35,7 @@ import type {
   FactoryResultStore,
   SteerAddPreviewInputs,
 } from "./factory-store.js";
-import { record, type FactorySteerFeed } from "./factory-workspace-state.js";
+import { label, planConflictMessage, record, registrationFailure, registrationPreview, REGISTER_WORKSPACE, UNREGISTERED_WORKSPACE, type FactorySteerFeed } from "./factory-workspace-state.js";
 import { FactoryWorkspaceActivity } from "./factory-workspace-activity.js";
 import { FactoryWorkspaceResources } from "./factory-workspace-resources.js";
 import { factorySupervisionSettings } from "../shared/settings.js";
@@ -149,7 +149,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   const workspaceStatus = useQuery({
     queryKey: ["workspace-factory", "status", host.id, workspaceId],
     queryFn: async () => {
-      const status = await callStatus({ workspaceId });
+      const status = await callStatus({ workspaceId, workspaceView: true });
       if (record(status.workspace)?.id !== workspaceId) throw new Error("Factory returned status for a different workspace.");
       return status;
     },
@@ -242,7 +242,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
     });
   const statusMutation = useMutation({
     mutationFn: async (target: string) =>
-      target ? callStatus({ repo: target }) : callStatus({ workspaceId }),
+      target ? callStatus({ repo: target }) : callStatus({ workspaceId, workspaceView: true }),
     onSuccess: (status, target) =>
       setFactoryResult({
         kind: "status",
@@ -253,14 +253,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
     onError: fail,
   });
   const planMutation = useMutation({
-    mutationFn: async ({ registerWorkspaceId, ...input }: RpcInput<typeof factoryPlan> & { registerWorkspaceId?: string }) => {
-      const plan = await callPlan(input);
-      if (registerWorkspaceId && plan.plans.some((entry) => entry.ops.length > 0 &&
-        record(record(entry.observed)?.mainWorkspace)?.id !== registerWorkspaceId)) {
-        throw new Error("Registration resolved to a different workspace. Open Factory in the project's Main workspace.");
-      }
-      return plan;
-    },
+    mutationFn: (input: RpcInput<typeof factoryPlan>) => callPlan(input),
     onSuccess: (plan, input) =>
       setFactoryResult({
         kind: "plan",
@@ -270,6 +263,32 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
       }),
     onError: fail,
   });
+  const registration = useMutation({
+    mutationFn: async () => registrationPreview(await callPlan({ workspaceId, registerWorkspace: true }), workspaceId),
+    onSuccess: (preview) => {
+      if (preview.status === "blocked") fail(preview.message);
+      if (preview.status === "registered") void workspaceStatus.refetch();
+    },
+    onError: (error) => fail(registrationFailure(error, "preview")),
+  });
+  const confirmRegistration = useMutation({
+    mutationFn: async (hash: string) => {
+      const { report } = await callApply({ hash });
+      const outcome = Array.isArray(report) && report.length === 1 ? record(report[0]) : undefined;
+      return outcome?.status === "complete" ? null : registrationFailure(outcome?.error, "apply");
+    },
+    onSuccess: (problem) => {
+      registration.reset();
+      if (problem) fail(problem);
+      void workspaceStatus.refetch();
+    },
+    onError: (error) => {
+      registration.reset();
+      fail(registrationFailure(error, "apply"));
+      void workspaceStatus.refetch();
+    },
+  });
+  const registrationReview = registration.data?.status === "ready" ? registration.data : null;
   const scopesMutation = useMutation({
     mutationFn: async () => callScopes({}),
     onSuccess: (scopes) => setFactoryResult({ kind: "scopes", at: new Date().toISOString(), scopes }),
@@ -425,6 +444,8 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
     statusMutation.isPending ||
     quotaMutation.isPending ||
     planMutation.isPending ||
+    registration.isPending ||
+    confirmRegistration.isPending ||
     applyMutation.isPending ||
     checkpointMutation.isPending ||
     switchMutation.isPending ||
@@ -678,13 +699,31 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
           statusFetching={workspaceStatus.isFetching}
           offline={offline}
           refresh={() => { void workspaceStatus.refetch(); }}
-          setup={(input) => planMutation.mutate({ ...input, registerWorkspaceId: workspaceId })}
+          setup={() => registration.mutate()}
           setupBusy={busy}
           openView={openView}
           focusedSteerId={focusedSteerId}
           focusContent={focusContent}
         />
       ) : tools}
+      {registrationReview ? (
+        <Modal open title={REGISTER_WORKSPACE} onOpenChange={(open) => {
+          if (!open && !confirmRegistration.isPending) registration.reset();
+        }}>
+          <Modal.Content contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingBottom: 12 }}>
+            {registrationReview.changes.map((change) => <Text key={change} style={styles.body}>{change}</Text>)}
+            <View style={styles.row}>
+              <Pressable accessibilityRole="button" style={styles.button}
+                disabled={offline || confirmRegistration.isPending}
+                onPress={() => confirmRegistration.mutate(registrationReview.hash)}>
+                <Text style={styles.buttonText}>{confirmRegistration.isPending ? "Registering…" : "Confirm registration"}</Text>
+              </Pressable>
+              <Pressable accessibilityRole="button" style={{ padding: 10 }} disabled={confirmRegistration.isPending}
+                onPress={() => registration.reset()}><Text style={styles.body}>Cancel</Text></Pressable>
+            </View>
+          </Modal.Content>
+        </Modal>
+      ) : null}
       </View>
     </ScrollView>
   );
@@ -738,7 +777,7 @@ export function ResultView({
     return <Text style={styles.body}>{result.text}</Text>;
   }
   if (result.kind === "status") {
-    return <StatusView repo={result.repo} at={result.at} status={result.status} styles={styles} />;
+    return <StatusView at={result.at} status={result.status} styles={styles} />;
   }
   if (result.kind === "scopes") {
     return <ScopesView at={result.at} scopes={result.scopes} styles={styles} />;
@@ -911,58 +950,49 @@ function ResumeAppliedView({
 }
 
 function StatusView({
-  repo,
   at,
   status,
   styles,
 }: {
-  repo: string;
   at: string;
   status: RpcOutput<typeof factoryStatus>;
   styles: Styles;
 }) {
   const state = (status.state ?? null) as Record<string, unknown> | null;
   const checkpoint = (status.checkpoint ?? null) as Record<string, unknown> | null;
-  const scope = asRecord(field(status, "scope"));
-  const deprecatedAlias = field(status, "deprecatedAlias") === true;
+  if (status.unregistered) return <Text style={styles.body}>{UNREGISTERED_WORKSPACE}</Text>;
+  const workspaceTitle = label(record(status.workspace)?.title) ?? "Workspace";
   const steers = [...status.steers].sort((a, b) => a.slot.localeCompare(b.slot));
   const workers = [...status.workers].sort((a, b) =>
     text(field(a, "title") ?? a.id).localeCompare(text(field(b, "title") ?? b.id)),
   );
   const order = [
     ...steers.map((s) => `Steer ${text(s.slot)}`),
-    ...workers.map((w) => `worker ${text(w.title ?? w.id)}`),
+    ...workers.map((w) => `worker ${text(w.title ?? "Untitled")}`),
   ];
   return (
     <View style={styles.card}>
       <Text style={styles.body}>
-        {repo} · Steer {text(state?.activeSteer)} is in charge (round {text(state?.epoch)})
+        {workspaceTitle} · {state?.activeSteer ? `Steer ${text(state.activeSteer)} is in charge` : "No active steer. Open Steers to review the available tabs."}
       </Text>
-      {scope.id ? (
-        <Text style={styles.label}>
-          Scope {text(scope.id)} [{text(scope.kind)}]
-          {deprecatedAlias ? " · old local/ name; use the scope id next time" : ""}
-        </Text>
-      ) : null}
       <Text style={styles.label}>{at}</Text>
       {checkpoint?.task ? (
         <Text style={styles.body}>Current task: {text(checkpoint.task)}</Text>
       ) : (
         <Text style={styles.label}>
-          No checkpoint yet: ask the active steer to end its answer with a CHECKPOINT block, then
-          /factory checkpoint --from-steer &lt;slot&gt;.
+          No checkpoint yet. Open the controlling steer and ask it to record its work.
         </Text>
       )}
       {steers.map((s) => (
         <Text key={String(s.id)} style={styles.body}>
-          Steer {text(s.slot)} {text(s.id)} {text(s.provider)}/{text(s.model)} {text(s.status)}
-          {s.parent ? ` (parent ${text(s.parent)}; steers should be top-level)` : ""}
+          Steer {text(s.slot)} {text(s.provider)}/{text(s.model)} {text(s.status)}
+          {s.parent ? " · Child agent. Detach it in Paseo before using it as a steer." : ""}
           {s.quota ? ` · quota: ${s.quota}` : ""}
         </Text>
       ))}
       {workers.map((w) => (
         <Text key={String(w.id)} style={styles.body}>
-          worker {text(field(w, "title") ?? w.id)} {text(field(w, "provider"))}/
+          worker {text(field(w, "title") ?? "Untitled")} {text(field(w, "provider"))}/
           {text(field(w, "model"))} {text(field(w, "status"))}
         </Text>
       ))}
@@ -1168,7 +1198,7 @@ function PlanView({
           ))}
           {asList(p.conflicts).map((c, i) => (
             <Text key={i} style={styles.conflict}>
-              ! {text(field(c, "key"))} {text(field(c, "reason"))}
+              {planConflictMessage(c)}
             </Text>
           ))}
           {asList(p.notes).map((n, i) => (
@@ -1178,7 +1208,7 @@ function PlanView({
           ))}
         </View>
       ))}
-      {writes > 0 ? (
+      {writes > 0 && plan.plans.every(({ status }) => status === "pending") ? (
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`Apply plan ${plan.hash}`}

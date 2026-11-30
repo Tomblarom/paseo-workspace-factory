@@ -257,8 +257,18 @@ export function steerContextFace(row: Pick<SteerPillRow, "large" | "warmth">) {
   return { state, icon: STEER_PILL_ICONS[state] };
 }
 
+export function steerMembershipProblem(row: Pick<SteerPillRow, "detail" | "slot">) {
+  if (row.detail === "Membership ambiguous") {
+    return `More than one tab may hold ${row.slot ? `Steer ${row.slot}` : "this steer slot"}. Rename or archive the extra tab in Paseo, then select Refresh in Factory.`;
+  }
+  if (row.detail === "Membership unknown") return "Factory could not verify this steer. Select Open Factory, then Refresh.";
+  return null;
+}
+
 export function faceFor(row: SteerPillRow): SteerPillFace {
   const slot = row.slot ?? "?";
+  const problem = steerMembershipProblem(row);
+  if (problem) return { label: `${slot} · check steer`, title: problem, icon: "CircleAlert", accessibilityLabel: problem };
   const context = steerContextFace(row);
   const first = [`Steer ${slot}`, steerRole(row), pillStateWord(row.state)].join(" · ");
   const second = secondTitleLine(row);

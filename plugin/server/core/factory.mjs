@@ -5,7 +5,7 @@ import { dirname } from 'node:path';
 import { discoverRepository, normalizeEntry } from './discovery.mjs';
 import { scanCheckouts } from './local.mjs';
 import { readPaseoState } from './paseo.mjs';
-import { planRepository } from './planner.mjs';
+import { planRepository, WORKSPACE_REGISTRATION } from './planner.mjs';
 import { listScopes, resolveScope, scopeToEntry } from './scope.mjs';
 
 /**
@@ -33,10 +33,10 @@ function resolvePlanEntry(entry, paseoState) {
 }
 
 export function createRunner({ config, client, gh, git, readState = readPaseoState, scan = scanCheckouts, realpath = realpathSync, existsDir, getZerosub = null } = {}) {
-  async function discoverAll(entries, { state = null } = {}) {
+  async function discoverAll(entries, { state = null, exactWorkspace = false } = {}) {
     const paseo = state ?? await readState(client);
     const liveScopes = listScopes(paseo);
-    const resolved = entries.map((e) => resolvePlanEntry(e, paseo));
+    const resolved = exactWorkspace ? entries : entries.map((e) => resolvePlanEntry(e, paseo));
     const normalized = resolved.map((e) => normalizeEntry(e, config));
     const roots = [...new Set([
       config.checkoutRoot,
@@ -56,11 +56,12 @@ export function createRunner({ config, client, gh, git, readState = readPaseoSta
       if (!Array.isArray(entries) || entries.length !== 1) {
         throw new Error(`plan needs exactly one workspace entry, got ${Array.isArray(entries) ? entries.length : '?'}; enroll one existing workspace at a time`);
       }
-      const discoveries = await discoverAll(entries, { state });
+      const discoveries = await discoverAll(entries, { state, exactWorkspace: enrollmentVersion === WORKSPACE_REGISTRATION });
       const d = discoveries[0];
       // Single-entry adoption: the legacy '*' fallback plus exact scope/repo
       // keys (scoped per-entry keys are retired with multi-repo plans).
-      const adoptFor = adopt['*'] ?? adopt[d.scope?.id?.toLowerCase()] ?? adopt[d.forkName?.toLowerCase()] ?? adopt[String(d.input ?? '').toLowerCase()] ?? {};
+      const adoptFor = adopt['*'] ?? adopt[d.scope?.id?.toLowerCase()] ?? adopt[d.forkName?.toLowerCase()] ?? adopt[String(d.input ?? '').toLowerCase()]
+        ?? (enrollmentVersion === WORKSPACE_REGISTRATION ? undefined : {});
       const zerosub = getZerosub ? await getZerosub() : null;
       return [planRepository(d, config, { adopt: adoptFor, slots, adoptWorker, detach, zerosub, legacyEnrollment, enrollmentVersion, creationId })];
     },

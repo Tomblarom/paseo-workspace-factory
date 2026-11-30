@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { withLock, workspaceLockName } from './lock.mjs';
-import { enrollmentAdoptionProblem, enrollmentHolder, enrollmentRole, enrollmentRuntime, enrollmentState, enrollmentTabs, planHash, WORKSPACE_REF } from './planner.mjs';
+import { enrollmentAdoptionProblem, enrollmentHolder, enrollmentRole, enrollmentRuntime, enrollmentState, enrollmentTabs, enrollmentTabSnapshot, planHash, WORKSPACE_REF, WORKSPACE_REGISTRATION } from './planner.mjs';
 import { checkedCreationReceipt, confirmCreationReceipt, lookupCreation, verifySteerPlacement } from './steer-create.mjs';
 import { LABEL, METADATA_KEY, parentOf, readPaseoAgents } from './paseo.mjs';
 import { validScope } from './scope.mjs';
@@ -148,6 +148,12 @@ export function withApplyLock(fn, options) {
 
 /** Everything apply may later do, frozen at dry-run time. */
 export function createAuthorization(plans, config, { entries, adopt = {}, slots, adoptWorker = {}, detach = false, creationId } = {}) {
+  if (plans[0]?.enrollment === WORKSPACE_REGISTRATION) {
+    // Replay the tabs actually proposed in the confirmation. Newly titled tabs
+    // must never silently join a plan that is already authorized.
+    adopt = { '*': Object.fromEntries(plans[0].ops.filter(({ kind }) => kind === 'paseo.agent.adopt')
+      .map(({ params }) => [params.labels[LABEL.slot], params.agentId])) };
+  }
   return { version: 1, hash: planHash(plans, config), createdAt: new Date().toISOString(), entries, adopt, adoptWorker, detach, ...(slots !== undefined ? { slots } : {}), ...(creationId ? { creationId } : {}), plans: structuredClone(plans) };
 }
 
@@ -180,11 +186,13 @@ export function resolveAuthorized(op, results) {
     return holderId;
   };
   if (initial?.activeAgentId) initial.activeAgentId = resolveHolder(initial.activeAgentId);
-  if (op.kind === 'paseo.agent.worker' && params.enrollmentGuard) {
+  if (params.enrollmentGuard) {
     const guard = params.enrollmentGuard;
     guard.activeHolderId = resolveHolder(guard.activeHolderId);
-    guard.ownerHolderId = resolveHolder(guard.ownerHolderId);
-    guard.expectedState.persistedHolderId = resolveHolder(guard.expectedState.persistedHolderId);
+    if (op.kind === 'paseo.agent.worker') {
+      guard.ownerHolderId = resolveHolder(guard.ownerHolderId);
+      guard.expectedState.persistedHolderId = resolveHolder(guard.expectedState.persistedHolderId);
+    }
   }
   return { key: op.key, kind: op.kind, params };
 }
@@ -238,7 +246,7 @@ export function memoryProgress(initial = null) {
  * @param guard         called right before every daemon/git call and progress write
  *                      (the CLI passes the apply lock's inode check)
  */
-export async function applyPlans({ authorization, config, confirm, runPlans, execute, lookupReceipt, progress = memoryProgress(), journal = () => {}, guard = () => {}, maxStepsPerRepo = 20 }) {
+export async function applyPlans({ authorization, config, confirm, runPlans, execute, lookupReceipt, progress = memoryProgress(), journal = () => {}, guard = () => {}, maxStepsPerRepo }) {
   if (!authorization) throw new ApplyRefused('No stored plan; run plan first and confirm its hash');
   if (!confirm || confirm !== authorization.hash) throw new ApplyRefused(`Apply needs --confirm ${authorization.hash} (hash of the stored dry-run)`);
   if (!Array.isArray(authorization.plans) || !Array.isArray(authorization.entries)) throw new ApplyRefused('Stored plan is damaged (not a plan file); run a new dry-run');
@@ -257,7 +265,7 @@ export async function applyPlans({ authorization, config, confirm, runPlans, exe
   if (authorization.creationId) options.creationId = authorization.creationId;
   const enrollment = authorization.plans[0].enrollment;
   if (!enrollment) options.legacyEnrollment = true;
-  if (enrollment === 'live') options.enrollmentVersion = enrollment;
+  if (enrollment === 'live' || enrollment === WORKSPACE_REGISTRATION) options.enrollmentVersion = enrollment;
   const state = progress.load() ?? { hash: authorization.hash, started: false, results: {} };
   if (state.hash !== authorization.hash) throw new ApplyRefused('Progress belongs to a different plan');
   if (!state.started) {
@@ -275,11 +283,12 @@ export async function applyPlans({ authorization, config, confirm, runPlans, exe
     report.push(outcome);
     if (plan.status !== 'pending') continue;
     const allowed = authorizedOps(plan);
+    const stepLimit = maxStepsPerRepo ?? (enrollment === WORKSPACE_REGISTRATION ? allowed.size + 1 : 20);
     const creates = [...allowed.values()].filter((op) => CREATE_KINDS[op.kind] && op.params?.idempotencyKey);
     const retryAllowed = new Set();
     try {
       for (let step = 0; ; step += 1) {
-        if (step >= maxStepsPerRepo) throw new Error('Too many steps; aborting to avoid a loop');
+        if (step >= stepLimit) throw new Error('Too many steps; aborting to avoid a loop');
         const [current] = await runPlans([authorization.entries[index]], options);
         if (current.repo !== plan.repo) throw new NotAuthorized(`Repository identity changed: ${current.repo} instead of ${plan.repo}`);
         if (current.conflicts.length) throw new Error(`Conflict appeared during apply: ${current.conflicts.map((c) => c.reason).join('; ')}`);
@@ -382,7 +391,7 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
       throw new Error('Candidate runtime or role changed since enrollment preview; run a new dry-run');
     }
   }
-  async function creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, { steerRole = null, recorded = false, requireEmptyWorkspace = false, expectWorktree = null } = {}) {
+  async function creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, { steerRole = null, recorded = false, requireEmptyWorkspace = false, expectWorktree = null, registrationGuard = null } = {}) {
     // Legacy plans could carry an automatic account hint as a ZeroSub user pin.
     const { [ACCOUNT_METADATA_KEY]: _legacyPin, ...otherMetadata } = metadata ?? {};
     if (lookupReceipt && idempotencyKey) {
@@ -416,7 +425,14 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
     if (familyExhausted(state, family, { model, exhaustedPct: config?.quota?.exhaustedPct })) {
       throw new Error(`All ${family} accounts are exhausted for ${model ?? 'this model'}; retry after quota becomes available`);
     }
-    if (requireEmptyWorkspace) {
+    if (registrationGuard) {
+      const { scopeId, aliases, repoPublic, tabs: approvedTabs } = registrationGuard;
+      if (providerIsSensitive(config, provider) && repoPublic !== true) throw new Error('The selected provider requires a public workspace');
+      const { tabs } = await readEnrollment({ workspaceId, expectWorktree, scopeId, aliases, expectedState: null });
+      if (!isDeepStrictEqual(enrollmentTabSnapshot(tabs, config), approvedTabs)) {
+        throw new Error('Steer tabs changed since enrollment preview; run a new dry-run');
+      }
+    } else if (requireEmptyWorkspace) {
       const [workspace, agents] = await Promise.all([client.workspaces.ref(workspaceId).refresh(), readPaseoAgents(client)]);
       verifyWorktree(workspace, workspaceId, expectWorktree);
       if (!workspace || workspace.metadata?.[METADATA_KEY] || agents.some((agent) => agent.workspaceId === workspaceId && !agent.archivedAt)) {
@@ -596,6 +612,7 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
       const liveMetadata = await creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, {
         steerRole, recorded: op.params.recordedCreationMetadata,
         requireEmptyWorkspace: op.params.requireEmptyWorkspace, expectWorktree: op.params.expectWorktree,
+        registrationGuard: op.params.registrationGuard,
       });
       await beforeSteerCreate?.(op);
       const handle = await client.workspaces.ref(workspaceId).agents.create({ config: agentConfig, title, labels, idempotencyKey, ...(liveMetadata ? { metadata: liveMetadata } : {}) });

@@ -16,16 +16,21 @@ import { resolveContinuations, resolveFactoryLabels } from './zerosub.mjs';
 export const WORKSPACE_REF = { ref: 'main-workspace' };
 export { idempotencyKey, requestDigest };
 
-export function planRepository(discovery, config, { adopt = {}, slots, adoptWorker = {}, detach = false, zerosub = null, legacyEnrollment = false, enrollmentVersion, creationId } = {}) {
+export const WORKSPACE_REGISTRATION = 'workspace-registration';
+
+export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, zerosub = null, legacyEnrollment = false, enrollmentVersion, creationId } = {}) {
   const ops = [];
   const conflicts = [];
   const notes = [...(discovery.github?.notes ?? [])];
   const currentEnrollment = !legacyEnrollment && enrollmentVersion !== 'live';
+  const registration = enrollmentVersion === WORKSPACE_REGISTRATION;
   const oldLiveEnrollment = !legacyEnrollment && !currentEnrollment;
   const liveEnrollment = currentEnrollment || oldLiveEnrollment;
-  const complete = () => finish(discovery, config, ops, conflicts, notes, currentEnrollment ? 'live-v2' : oldLiveEnrollment ? 'live' : null);
+  const complete = () => finish(discovery, config, ops, conflicts, notes, registration ? WORKSPACE_REGISTRATION : currentEnrollment ? 'live-v2' : oldLiveEnrollment ? 'live' : null);
+  const previewAdoptions = registration && adopt === undefined;
+  adopt ??= {};
   const add = (key, kind, summary, params = {}) => ops.push({ key, kind, summary, params });
-  const conflict = (key, reason) => conflicts.push({ key, reason });
+  const conflict = (key, reason, message) => conflicts.push({ key, reason, ...(registration && message ? { message } : {}) });
   const { github, forkName } = discovery;
   const isLocal = Boolean(discovery.local) || github?.local === true || github?.fork?.status === 'local';
   const isWorktree = Boolean(discovery.worktree);
@@ -65,7 +70,8 @@ export function planRepository(discovery, config, { adopt = {}, slots, adoptWork
   for (const issue of discovery.checkoutIssues) conflict('checkout', issue);
   if (discovery.checkoutIssues.length) return complete();
   if (isLocal && !discovery.checkout) {
-    conflict('checkout', `Local path ${discovery.expectedPath} is not available; it must exist as a directory`);
+    conflict('checkout', `Local path ${discovery.expectedPath} is not available; it must exist as a directory`,
+      'The workspace directory is unavailable. Open a workspace with an available directory in Paseo, then select Register workspace.');
     return complete();
   }
   if (!isLocal && !discovery.checkout && !isWorktree) {
@@ -142,7 +148,7 @@ export function planRepository(discovery, config, { adopt = {}, slots, adoptWork
   const repoPublic = discoveredRepoPublic(discovery);
   const scopeId = stored?.id ?? effScopeId;
   const expectWorktree = discovery.requestedMain && main ? { directory: main.workspaceDirectory } : null;
-  const planCreate = (slot, profile) => {
+  const planCreate = (slot, profile, registrationGuard) => {
     const generation = creationId ?? `g${discovery.steers.labelled.filter((agent) =>
       !agent.archivedAt && agent.labels[LABEL.slot] === slot).length + 1}`;
     const { request, idempotencyKey: createKey } = buildSteerCreate({
@@ -152,7 +158,7 @@ export function planRepository(discovery, config, { adopt = {}, slots, adoptWork
     const key = `steer.${slot}`;
     add(key, 'paseo.agent.create', `Create top-level Steer ${slot} (${profile.provider}/${profile.model}) without prompt`, {
       ...request, idempotencyKey: createKey,
-      ...(liveEnrollment ? { steerRole: 'coordinator', requireEmptyWorkspace: true, ...(expectWorktree ? { expectWorktree } : {}) } : {}),
+      ...(liveEnrollment ? { steerRole: 'coordinator', ...(registrationGuard ? { registrationGuard } : { requireEmptyWorkspace: true }), ...(expectWorktree ? { expectWorktree } : {}) } : {}),
     });
     return key;
   };
@@ -161,7 +167,7 @@ export function planRepository(discovery, config, { adopt = {}, slots, adoptWork
   let holderScopeId;
   let enrollment;
   if (currentEnrollment && main) {
-    enrollment = planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes,
+    enrollment = planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes, registration, previewAdoptions,
       scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate });
     ({ activeAgentId, holderScopeId, activeSlot: effectiveInitialActive } = enrollment);
   }
@@ -584,6 +590,13 @@ export function enrollmentHolder(tabs, slot, config, repoPublic) {
     (!providerIsSensitive(config, agent.provider) || repoPublic === true) ? agent : null;
 }
 
+export function enrollmentTabSnapshot(tabs, config) {
+  return [...tabs].sort(([a], [b]) => a.localeCompare(b)).map(([slot, entries]) => [slot,
+    entries.map(({ agent, registered }) => ({ id: agent.id, registered, parent: parentOf(agent), role: enrollmentRole(config, agent), ...enrollmentRuntime(agent) }))
+      .sort((a, b) => a.id.localeCompare(b.id)),
+  ]);
+}
+
 export function enrollmentAdoptionProblem({ agent, agents, tabs, workspaceId, scopeId, aliases, slot, config, repoPublic }) {
   if (!agent || agent.archivedAt || agent.workspaceId !== workspaceId || agent.background === true) {
     return 'must name a live foreground tab in the main workspace';
@@ -617,13 +630,18 @@ function enrollmentForeignParent(agent, agents, scopeId, aliases) {
     ? `${id} Steer ${labels[LABEL.slot] ?? '?'}` : null;
 }
 
-function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes,
+function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes, registration, previewAdoptions,
   scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate }) {
   const workspaceId = discovery.mainWorkspace.id;
   const agents = discovery.agents ?? discovery.steers.labelled;
   const aliases = [...new Set(discovery.steers.labelled.filter((a) => a.workspaceId === workspaceId && sameScopeId(labelledScope(a), a.labels?.[LABEL.repo]))
     .map(labelledScope).filter((id) => !sameScopeId(id, scopeId)))].sort();
   const tabs = enrollmentTabs(agents, workspaceId, scopeId, aliases);
+  if (previewAdoptions && !stateNow) {
+    adopt = Object.fromEntries([...tabs].sort(([a], [b]) => a.localeCompare(b))
+      .filter(([, entries]) => entries.length === 1 && !entries[0].registered)
+      .map(([slot, [entry]]) => [slot, entry.agent.id]));
+  }
   const projected = new Map(tabs);
   const expectedState = enrollmentState(stateNow);
   const adoptions = [];
@@ -647,12 +665,16 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
     if (entries.length === 1 && entries[0].registered && entries[0].agent.id === id && !parentOf(entries[0].agent)) continue;
     const problem = enrollmentAdoptionProblem({ agent: candidate, agents, tabs, workspaceId, scopeId, aliases, slot, config, repoPublic });
     if (problem) {
-      conflict(key, `Cannot adopt ${id} as Steer ${slot}: ${problem}`);
+      const action = problem.includes('restricted to public code')
+        ? `Steer ${slot} uses a provider restricted to public workspaces. Change its model or rename the tab, then select Register workspace again.`
+        : `Factory could not verify Steer ${slot} as an available tab in this workspace. Check its title and model, then select Register workspace again.`;
+      conflict(key, `Cannot adopt ${id} as Steer ${slot}: ${problem}`, action);
       continue;
     }
     const parent = parentOf(candidate);
     if (parent && !detach) {
-      conflict(key, `Candidate ${id} has ${describeParent(candidate)}; confirm with --detach to plan a native detach first`);
+      conflict(key, `Candidate ${id} has ${describeParent(candidate)}; confirm with --detach to plan a native detach first`,
+        `Steer ${slot} is a child agent. Detach it in Paseo or rename its tab, then select Register workspace again.`);
       continue;
     }
     const role = enrollmentRole(config, candidate);
@@ -664,17 +686,20 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
   for (const [slot, entries] of tabs) {
     const key = `steer.${slot}`;
     if (entries.length > 1) {
-      if (!adopt[slot]) conflict(key, `Several live agents are titled Steer ${slot}: ${entries.map(({ agent }) => agent.id).join(', ')}; resolve the ambiguity in Paseo`);
+      if (!adopt[slot]) conflict(key, `Several live agents are titled Steer ${slot}: ${entries.map(({ agent }) => agent.id).join(', ')}; resolve the ambiguity in Paseo`,
+        `Several tabs are named Steer ${slot}. Rename or archive the extra tabs in Paseo, then select Register workspace again.`);
     } else if (!adopt[slot]) {
       const [{ agent, registered }] = entries;
       const parent = parentOf(agent);
       if (registered) {
-        if (parent) conflict(key, `Steer ${slot} (${agent.id}) must be top-level; it has ${describeParent(agent)}`);
+        if (parent) conflict(key, `Steer ${slot} (${agent.id}) must be top-level; it has ${describeParent(agent)}`,
+          `Steer ${slot} is a child agent. Detach it in Paseo, then select Register workspace again.`);
         continue;
       }
       if (agent.labels?.[LABEL.role] || enrollmentForeignParent(agent, agents, scopeId, aliases)) continue;
       const hint = `Unlabelled candidate "${agent.title}" ${agent.id}${parent ? ` has ${describeParent(agent)}` : ''}; confirm with --adopt ${slot}=${agent.id}${parent ? ' --detach' : ''} or rename/archive it`;
-      if (!stateNow || stateNow.activeSteer === slot) conflict(key, hint);
+      if (!stateNow || stateNow.activeSteer === slot) conflict(key, hint,
+        `The tab named Steer ${slot} changed since setup was reviewed. Select Register workspace again.`);
       else notes.push(hint);
     }
   }
@@ -693,22 +718,34 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
     }
   } else if (activeSlot && !active) {
     conflict('workspace.main', `Steer ${activeSlot} must be one live eligible coordinator in the main workspace`);
-  } else if (!active && coordinators.length === 1) {
-    [activeSlot] = coordinators;
+  } else if (!active && (coordinators.length === 1 || (registration && coordinators.length > 1))) {
+    // A previous registration may have applied its adoptions before recording
+    // scope authority. Offer one of those holders in the new review.
+    [activeSlot] = coordinators.sort();
     active = coordinator(activeSlot);
     activeAgentId = active.id;
     holderScopeId = labelledScope(active);
   } else if (!active && coordinators.length > 1) {
-    conflict('workspace.main', `Several live coordinators (${coordinators.map((slot) => `Steer ${slot}`).join(', ')}); select one with --slots <letter>`);
-  } else if (!active && agents.some((agent) => agent.workspaceId === workspaceId && !agent.archivedAt)) {
+    conflict('workspace.main', `Several live coordinators (${coordinators.map((slot) => `Steer ${slot}`).join(', ')}); select one with --slots <letter>`,
+      'Several registered steers could take control. Open Steers to review the workspace before trying setup again.');
+  } else if (!active && !registration && agents.some((agent) => agent.workspaceId === workspaceId && !agent.archivedAt)) {
     conflict('workspace.main', 'The workspace has live agents but no coordinating steer; enroll a coordinator explicitly');
-  } else if (!active && !Object.keys(adopt).length && slots === undefined) {
-    const { profile, skipped } = resolveProfile(config, discovery.providers, enrollmentPriority(config), { role: 'steer', repoPublic, zerosub, liveProviderPrivacy: true });
-    if (!profile) {
-      conflict('steer.A', `No coordinator profile is startable (tried ${skipped.map(({ name, reason }) => `"${name}" (${reason})`).join('; ') || 'no profiles configured'})`);
+  } else if (!active && (registration ? !adoptions.some(({ labels }) => labels[LABEL.steerRole] === 'coordinator') : !Object.keys(adopt).length) && slots === undefined) {
+    const freeSlot = registration ? [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((slot) => !tabs.has(slot)) : 'A';
+    const exclusions = [];
+    const { profile, skipped } = resolveProfile(config, discovery.providers, enrollmentPriority(config), { role: 'steer', repoPublic, zerosub, liveProviderPrivacy: true,
+      onSkip: (_index, code) => exclusions.push(code) });
+    if (!freeSlot) {
+      conflict('workspace.main', 'No free steer letter for the initial coordinator',
+        'All steer letters are in use. Rename or archive a steer tab in Paseo, then select Register workspace again.');
+    } else if (!profile) {
+      const quota = exclusions.some((code) => code === 'accounts-exhausted' || code === 'pool-exhausted');
+      conflict(`steer.${freeSlot}`, `No coordinator profile is startable (tried ${skipped.map(({ name, reason }) => `"${name}" (${reason})`).join('; ') || 'no profiles configured'})`, quota
+        ? 'No configured steer model can start right now and some accounts are out of quota. Select Quota in Diagnostics or change Steer models in Factory Settings, then try again.'
+        : 'No configured steer model can start in this workspace. Review Steer models in Factory Settings, then select Register workspace again.');
     } else {
-      activeSlot = 'A';
-      activeAgentId = { ref: planCreate(activeSlot, profile) };
+      activeSlot = freeSlot;
+      activeAgentId = { ref: planCreate(activeSlot, profile, registration ? { scopeId, aliases, repoPublic, tabs: enrollmentTabSnapshot(tabs, config) } : undefined) };
       holderScopeId = effScopeId;
       for (const { name, reason } of skipped) notes.push(`Skipped coordinator profile "${name}": ${reason}`);
     }
@@ -805,7 +842,7 @@ function finish(discovery, config, ops, conflicts, notes, enrollment) {
   // Observation only (not hashed): lets apply reconcile an attempted agent
   // create it could not record (old plans also observed workspaces).
   const labelled = discovery.steers?.labelled ?? [];
-  const steers = Object.fromEntries(labelled.filter((a) => !a.archivedAt && (enrollment !== 'live-v2' || a.workspaceId === main?.id))
+  const steers = Object.fromEntries(labelled.filter((a) => !a.archivedAt && (!['live-v2', WORKSPACE_REGISTRATION].includes(enrollment) || a.workspaceId === main?.id))
     .map((a) => [a.labels[LABEL.slot], a.id]));
   const observed = { mainWorkspace: main ? { id: main.id, directory: main.workspaceDirectory, title: main.title ?? main.name, metadata: main.metadata ?? {}, createdAt: main.createdAt ?? null } : null, steers };
   return { repo: discovery.forkName ?? discovery.input, input: discovery.input, status, ops, conflicts, notes, observed, ...(enrollment ? { enrollment } : {}) };
@@ -813,7 +850,7 @@ function finish(discovery, config, ops, conflicts, notes, enrollment) {
 
 /** Hash over everything apply would do; the dry-run prints it, apply must quote it. */
 export function planHash(plans, config) {
-  const current = plans.every((plan) => plan.enrollment === 'live-v2') && plans.length > 0;
+  const current = plans.every((plan) => ['live-v2', WORKSPACE_REGISTRATION].includes(plan.enrollment)) && plans.length > 0;
   const steers = current ? { priority: enrollmentPriority(config) } : config.steers;
   const material = {
     // K13: only the owner still matters (scope identity + visibility); the

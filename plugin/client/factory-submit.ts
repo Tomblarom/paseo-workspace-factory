@@ -104,10 +104,10 @@ export async function submitFactoryCommand(
   if (parsed.command === "status") {
     const status = await ctx.rpc(
       factoryStatus,
-      parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId },
+      parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId, workspaceView: true },
     );
     setFactoryResult({ kind: "status", repo: parsed.repo ?? CURRENT_WORKSPACE, at, status });
-    return pill(`Status ${parsed.repo ?? CURRENT_WORKSPACE}`);
+    return pill(status.unregistered ? "Select Register workspace in Factory" : "Workspace status");
   }
   if (parsed.command === "scopes") {
     if (parsed.candidates) {

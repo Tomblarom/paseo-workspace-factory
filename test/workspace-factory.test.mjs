@@ -5,7 +5,7 @@ import { test } from 'node:test';
 import { parseRepoInput, resolveGitHub, GitHubNotFound } from '../plugin/server/core/github.mjs';
 import { scanCheckouts, classifyCheckouts } from '../plugin/server/core/local.mjs';
 import { validateConfig, validateProfilesAgainstCatalog } from '../plugin/server/core/config.mjs';
-import { planHash } from '../plugin/server/core/planner.mjs';
+import { planHash, WORKSPACE_REGISTRATION } from '../plugin/server/core/planner.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
 import { applyPlans, createExecutors, createAuthorization, memoryProgress, storeAuthorization, fileProgress, withApplyLock, ApplyRefused } from '../plugin/server/core/apply.mjs';
 import { verifyCleanup, performCleanup } from './integration-cleanup.mjs';
@@ -19,6 +19,7 @@ import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
 import { retryWorkerHandover } from '../plugin/server/core/workers.mjs';
+import { normalizeZerosubState } from '../plugin/server/core/zerosub.mjs';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -1811,6 +1812,157 @@ test('default factory starts with exactly one steer', async () => {
   assert.equal(report[0].status, 'complete', report[0].error);
   assert.equal(world.agents[0].metadata[LABEL.steerRole], 'coordinator');
   assert.equal(world.agents.length, 1);
+});
+
+test('workspace registration creates the preferred coordinator alongside an ordinary live chat', async () => {
+  const world = makeWorld();
+  const ws = addWorkspace(world, { path: '/p/demo', title: 'New workspace' });
+  const other = addWorkspace(world, { path: '/p/demo', title: 'Main' });
+  const chat = addAgent(world, { workspaceId: ws.id, title: 'Greeting', provider: 'codex', model: 'gpt-6.2-sol' });
+  const entries = [{ workspace: ws.id }];
+  const [preview] = await plan(world, entries, { enrollmentVersion: WORKSPACE_REGISTRATION });
+  assert.equal(preview.status, 'pending');
+  assert.deepEqual(keys(preview), ['steer.A', 'workspace.main.adopt']);
+  assert.equal(preview.ops[0].params.config.provider, 'codex/gpt-6.2-sol');
+  assert.equal(world.agents.length, 1);
+  assert.equal(ws.metadata[METADATA_KEY], undefined);
+
+  const authorization = createAuthorization([preview], CONFIG, { entries });
+  const { report } = await apply(world, entries, { authorization });
+  assert.equal(report[0].status, 'complete', report[0].error);
+  assert.equal(world.agents.length, 2);
+  assert.deepEqual(chat.labels, {});
+  assert.equal(other.metadata[METADATA_KEY], undefined);
+  assert.equal(ws.metadata[METADATA_KEY].activeSteer, 'A');
+  assert.equal(ws.metadata[METADATA_KEY].activeAgentId, world.agents[1].id);
+  assert.equal(ws.metadata[METADATA_KEY].epoch, 1);
+  assert.equal(world.calls.some(([kind]) => kind === 'agent.send'), false);
+});
+
+test('workspace registration adopts a tab renamed to Steer B and makes it active after confirmation', async () => {
+  const world = makeWorld();
+  const ws = addWorkspace(world, { path: '/p/demo', title: 'New workspace' });
+  const candidate = addAgent(world, { workspaceId: ws.id, title: 'Steer B', provider: 'codex', model: 'gpt-6.2-sol' });
+  const entries = [{ workspace: ws.id }];
+  const options = { enrollmentVersion: WORKSPACE_REGISTRATION };
+  const [preview] = await plan(world, entries, options);
+  assert.equal(preview.status, 'pending');
+  assert.deepEqual(keys(preview), ['steer.B', 'workspace.main.adopt']);
+  assert.equal(preview.ops[0].params.agentId, candidate.id);
+  assert.deepEqual(candidate.labels, {});
+  const authorization = createAuthorization([preview], CONFIG, { entries });
+
+  candidate.title = 'Steer C';
+  await assert.rejects(apply(world, entries, { authorization }), /State changed since the dry-run/);
+  assert.deepEqual(candidate.labels, {});
+  candidate.title = 'Steer B';
+
+  const { report } = await apply(world, entries, { authorization });
+  assert.equal(report[0].status, 'complete', report[0].error);
+  assert.equal(world.agents.length, 1);
+  assert.equal(candidate.labels[LABEL.slot], 'B');
+  assert.equal(ws.metadata[METADATA_KEY].activeAgentId, candidate.id);
+  assert.equal(ws.metadata[METADATA_KEY].activeSteer, 'B');
+  assert.equal(ws.metadata[METADATA_KEY].epoch, 1);
+});
+
+test('workspace registration can adopt an advisor and create a single coordinator in a free slot', async () => {
+  const world = makeWorld();
+  const ws = addWorkspace(world, { path: '/p/demo', title: 'New workspace' });
+  const advisor = addAgent(world, { workspaceId: ws.id, title: 'Steer A', provider: 'codex', model: 'advisor-model',
+    metadata: { [LABEL.steerRole]: 'advisor' } });
+  const entries = [{ workspace: ws.id }];
+  const [preview] = await plan(world, entries, { enrollmentVersion: WORKSPACE_REGISTRATION });
+  assert.equal(preview.status, 'pending', JSON.stringify(preview.conflicts));
+  assert.deepEqual(keys(preview), ['steer.B', 'steer.A', 'workspace.main.adopt']);
+  const { report } = await apply(world, entries, { authorization: createAuthorization([preview], CONFIG, { entries }) });
+  assert.equal(report[0].status, 'complete', report[0].error);
+  assert.equal(advisor.labels[LABEL.steerRole], 'advisor');
+  assert.equal(ws.metadata[METADATA_KEY].activeSteer, 'B');
+  assert.equal(ws.metadata[METADATA_KEY].activeAgentId, world.agents[1].id);
+});
+
+test('workspace registration adopts multiple named tabs with one active holder', async () => {
+  const world = makeWorld();
+  const ws = addWorkspace(world, { path: '/p/demo', title: 'New workspace' });
+  const tabs = ['C', 'B'].map((slot) => addAgent(world, { workspaceId: ws.id, title: `Steer ${slot}`, provider: 'codex', model: 'gpt-6.2-sol' }));
+  const entries = [{ workspace: ws.id }];
+  const options = { enrollmentVersion: WORKSPACE_REGISTRATION };
+  const [preview] = await plan(world, entries, options);
+  assert.deepEqual(keys(preview), ['steer.B', 'steer.C', 'workspace.main.adopt']);
+  const execute = executorsFor(world);
+  const interrupted = await apply(world, entries, { authorization: createAuthorization([preview], CONFIG, { entries }), execute: (op, config) => {
+    if (op.kind === 'paseo.workspace.metadata') throw new Error('disconnected before recording authority');
+    return execute(op, config);
+  } });
+  assert.equal(interrupted.report[0].status, 'failed');
+  assert.equal(ws.metadata[METADATA_KEY], undefined);
+  const [retry] = await plan(world, entries, options);
+  assert.deepEqual(keys(retry), ['workspace.main.adopt']);
+  const { report } = await apply(world, entries, { authorization: createAuthorization([retry], CONFIG, { entries }) });
+  assert.equal(report[0].status, 'complete', report[0].error);
+  assert.equal(world.agents.length, 2);
+  assert.equal(tabs[0].labels[LABEL.slot], 'C');
+  assert.equal(tabs[1].labels[LABEL.slot], 'B');
+  assert.equal(ws.metadata[METADATA_KEY].activeAgentId, tabs[1].id);
+  assert.equal(ws.metadata[METADATA_KEY].epoch, 1);
+});
+
+test('workspace registration screens private routes and rechecks quota before creating a steer', async () => {
+  const world = makeWorld();
+  const ws = addWorkspace(world, { path: '/p/demo', title: 'New workspace' });
+  const entries = [{ workspace: ws.id }];
+  const options = { enrollmentVersion: WORKSPACE_REGISTRATION };
+  const sensitive = structuredClone(CONFIG);
+  sensitive.profiles.sol.sensitive = true;
+  sensitive.steers.priority = ['sol'];
+  const [blocked] = await plan(world, entries, { ...options, config: sensitive });
+  assert.equal(blocked.status, 'conflict');
+  assert.match(blocked.conflicts[0].reason, /scope publicity is unknown/);
+  assert.deepEqual(blocked.ops, []);
+
+  const [preview] = await plan(world, entries, options);
+  const exhausted = normalizeZerosubState({ accounts: [{ id: 'codex-account', family: 'codex', usage: { windows: [{ id: 'session', usedPercent: 100 }] } }] });
+  const execute = createExecutors({ client: fakeClient(world), getZerosub: async () => exhausted, lock: testLock });
+  const { report } = await apply(world, entries, { authorization: createAuthorization([preview], CONFIG, { entries }), execute });
+  assert.match(report[0].error, /accounts are exhausted/);
+  assert.equal(world.agents.length, 0);
+  assert.equal(ws.metadata[METADATA_KEY], undefined);
+});
+
+test('workspace registration rechecks new steer titles immediately before native creation', async () => {
+  const world = makeWorld();
+  const ws = addWorkspace(world, { path: '/p/demo', title: 'New workspace' });
+  const chat = addAgent(world, { workspaceId: ws.id, title: 'Greeting', provider: 'codex', model: 'gpt-6.2-sol' });
+  const entries = [{ workspace: ws.id }];
+  const [preview] = await plan(world, entries, { enrollmentVersion: WORKSPACE_REGISTRATION });
+  const execute = executorsFor(world);
+  const { report } = await apply(world, entries, { authorization: createAuthorization([preview], CONFIG, { entries }), execute: (op, config) => {
+    chat.title = 'Steer B';
+    return execute(op, config);
+  } });
+  assert.equal(report[0].status, 'failed');
+  assert.match(report[0].error, /Steer tabs changed since enrollment preview/);
+  assert.equal(world.agents.length, 1);
+  assert.deepEqual(chat.labels, {});
+  assert.equal(ws.metadata[METADATA_KEY], undefined);
+});
+
+test('workspace registration explains duplicate titles, child tabs and provider restrictions', async () => {
+  const world = makeWorld();
+  const ws = addWorkspace(world, { path: '/p/demo', title: 'New workspace' });
+  const addTab = (slot, extra) => addAgent(world, { workspaceId: ws.id, title: `Steer ${slot}`, provider: 'codex', model: 'gpt-6.2-sol', ...extra });
+  const parent = addTab('B');
+  addTab('B');
+  addTab('C', { labels: { [PARENT_LABEL]: parent.id } });
+  addTab('D', { provider: 'muse' });
+  const [preview] = await plan(world, [{ workspace: ws.id }], { enrollmentVersion: WORKSPACE_REGISTRATION });
+  const messages = preview.conflicts.map(({ message }) => message).join('\n');
+  assert.equal(preview.status, 'conflict');
+  assert.match(messages, /Several tabs are named Steer B\. Rename or archive/);
+  assert.match(messages, /Steer C is a child agent\. Detach it in Paseo/);
+  assert.match(messages, /Steer D uses a provider restricted to public workspaces/);
+  assert.doesNotMatch(messages, /--|agent-\d+|wks_/);
 });
 
 test('default enrollment reuses a durable coordinator at an unconfigured letter', async () => {

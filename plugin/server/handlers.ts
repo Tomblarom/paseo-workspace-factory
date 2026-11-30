@@ -74,7 +74,7 @@ import { createGit } from "./core/local.mjs";
 import { formatCatalog, paseoRunFlags, resolveProfile, resolveWorkerPick, workerListRows, workerModelLine } from "./core/models.mjs";
 import { QUOTA_DEFAULTS, readProfileHealth, storeProfileFailure } from "./core/quota.mjs";
 import { applySteerAdd, formatSteerAddPreview, planSteerAdd } from "./core/steer-add.mjs";
-import { planHash } from "./core/planner.mjs";
+import { planHash, WORKSPACE_REGISTRATION } from "./core/planner.mjs";
 import { defaultCreateRewindClient } from "./core/rewind.mjs";
 import { deliverSteerBrief, stageSteerBrief } from "./steer-brief.js";
 import { formatWorkersPruneText, formatWorkersText, pruneWorkerRegister, readWorkers, staleWorkerEntries, workersReport } from "./core/supervision.mjs";
@@ -215,12 +215,23 @@ export async function getStatus(
   loader: ConfigLoader,
   quotaSource: QuotaDisplaySource = {},
 ): Promise<any> {
+  const snapshot: any = input.workspaceView && input.workspaceId && !input.repo && !input.agentId
+    ? await readPaseoState(paseo) : null;
+  if (snapshot) {
+    const workspace = snapshot.workspaces.find((entry: any) => entry.id === input.workspaceId && !entry.archivedAt);
+    if (!workspace) throw new Error("This workspace is unavailable. Open a workspace in Paseo and select Refresh.");
+    if (!listScopes(snapshot).some((scope: any) => scope.workspaceId === input.workspaceId)) {
+      return { repo: workspace.title ?? workspace.name ?? "Workspace", workspace: { id: workspace.id }, steers: [], workers: [], unregistered: true };
+    }
+  }
   const { config, scope, deprecatedAlias, status } = await discoverOne(
     paseo,
     loader,
     input.repo,
     input.workspaceId,
     input.agentId ?? null,
+    undefined,
+    snapshot,
   );
   const quota = status.steers.length ? await steerQuotaFormatter(config, quotaSource) : null;
   const result = {
@@ -818,7 +829,12 @@ export async function getPlan(
   input: RpcInput<typeof factoryPlan>,
   { paseo }: PluginHandlerContext,
   loader: ConfigLoader,
+  extra?: ZerosubHandlerExtra,
 ): Promise<any> {
+  const registration = input.registerWorkspace === true;
+  if (registration && (!input.workspaceId || Object.keys(input).some((key) => key !== "workspaceId" && key !== "registerWorkspace"))) {
+    throw new Error("Open Factory in the workspace you want to register.");
+  }
   const config = await loader.loadEffectiveConfig();
   const slots = checkedEnrollmentSlots(input.slots);
   const repos = input.repos ?? [];
@@ -858,7 +874,8 @@ export async function getPlan(
   });
   // No address: plan the scope of the current workspace (one shared snapshot).
   const snapshot: any = repos.length || localFlags.length || hubEntries.length ? null : await readPaseoState(paseo);
-  let entries: any[] = snapshot
+  let entries: any[] = registration ? [{ workspace: input.workspaceId }]
+    : snapshot
     ? [(await resolveEntryForAddress(paseo, undefined, input.workspaceId, snapshot)).target]
     : [...repos, ...localFlags.map((p) => ({ local: resolve(p) })), ...hubEntries];
   // Single-entry options attach in CLI order (name, main, domain); each helper
@@ -869,13 +886,14 @@ export async function getPlan(
   const adopt = normalizePlanAdopt(input.adopt ?? {}, entries.length);
   const adoptWorker = normalizePlanAdoptWorker(input.adoptWorker ?? {}, entries.length);
   const detach = input.detach ?? false;
-  const runnerOptions: any = { config, client: paseo, gh: createGh(), git: createGit(), getZerosub: readZerosubStateSafe };
+  const runnerOptions: any = { config, client: paseo, gh: createGh(), git: createGit(), getZerosub: () => readHandlerZerosub(extra) };
   const runner = createRunner(runnerOptions);
   const creationId = randomUUID();
-  const planOptions: any = { adopt, adoptWorker, detach, creationId, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}) };
+  const planOptions: any = { adopt, adoptWorker, detach, creationId, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}),
+    ...(registration ? { enrollmentVersion: WORKSPACE_REGISTRATION } : {}) };
   const plans = await runner.runPlans(entries, planOptions);
   const hash = planHash(plans, config);
-  if (plans.some((p: any) => p.ops.length)) {
+  if (registration ? plans[0].status === "pending" : plans.some((p: any) => p.ops.length)) {
     const authOptions: any = {
       entries,
       adopt,
@@ -903,9 +921,10 @@ async function discoverOne(
   workspaceId?: string,
   agentId?: string | null,
   settingsState?: HostSettingsState,
+  observedSnapshot?: any,
 ): Promise<any> {
   const config = await loader.loadEffectiveConfig(settingsState);
-  const snapshot: any = await readPaseoState(paseo);
+  const snapshot: any = observedSnapshot ?? await readPaseoState(paseo);
   const agent: any = agentId ? (snapshot.agents ?? []).find((a: any) => a?.id === agentId) ?? null : null;
   const workerWs = !repo && agentId && !agentScopeId(agent)
     ? (snapshot.workspaces ?? []).find((w: any) => (readWorkers as any)(w.metadata)[agentId]) ?? null

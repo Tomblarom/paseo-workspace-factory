@@ -29,6 +29,7 @@ export const factoryStatus = defineRpc({
     repo: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     agentId: z.string().min(1).optional(),
+    workspaceView: z.boolean().optional(),
   }),
   output: z.looseObject({
     repo: z.string(),
@@ -40,6 +41,7 @@ export const factoryStatus = defineRpc({
     pendingWorkerWakeCount: z.number().int().nonnegative().optional(),
     scope: z.unknown().optional(),
     deprecatedAlias: z.boolean().optional(),
+    unregistered: z.literal(true).optional(),
   }),
 });
 
@@ -103,6 +105,7 @@ export const factoryPlan = defineRpc({
   input: z.object({
     repos: z.array(z.string().min(1)).max(1).optional(),
     workspaceId: z.string().min(1).optional(),
+    registerWorkspace: z.boolean().optional(),
     slots: z.array(z.string()).optional(),
     adopt: z.record(z.string(), z.string()).optional(),
     local: z.array(z.string().min(1)).max(1).optional(),

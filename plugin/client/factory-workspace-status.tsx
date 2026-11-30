@@ -1,4 +1,3 @@
-import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { usePaseo, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { copyText, Icon, Modal, useToast } from "@getpaseo/plugin/client/ui";
@@ -6,19 +5,20 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, Text, View } from "react-native";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
-import { factoryFresh, factoryFreshPreview, factoryResume, factoryResumeApply, factoryStatus, type factoryPlan } from "../shared/factory.js";
+import { factoryFresh, factoryFreshPreview, factoryResume, factoryResumeApply, factoryStatus } from "../shared/factory.js";
 import { resumeFingerprint } from "../shared/preview.js";
 import { factorySteerMenuSettings, RESET_KEEP_HISTORY_UNAVAILABLE } from "../shared/settings.js";
 import { ActivateSteer } from "./activate-steer.js";
 import type { FactoryResultStyles } from "./factory-panel.js";
 import {
-  enrollmentPlan,
   handoverRouteLabel,
   label,
   pendingWorkspaceWork,
   record,
+  REGISTER_WORKSPACE,
   steerActionEligibility,
   steerConditions,
+  steerCreateAction,
   steerModelName,
   steerName,
   workspaceSteers,
@@ -48,7 +48,7 @@ interface Props extends Pick<PluginWorkspacePanelProps, "workspaceId" | "layout"
   statusFetching: boolean;
   offline: boolean;
   refresh: () => void;
-  setup: (plan: RpcInput<typeof factoryPlan>) => void;
+  setup: () => void;
   setupBusy: boolean;
   openView: (view: Surface, steerAgentId?: string) => void;
   focusedSteerId: string | null;
@@ -292,9 +292,10 @@ export function FactoryWorkspaceStatus({
   }, [observation]);
   const stale = offline || observation.disconnected || expired === observation;
   useEffect(() => {
-    if (stale) setOperation(null);
-  }, [stale]);
-  const setupPlan = enrollmentPlan(statusError, workspaceId);
+    if (stale) setOperation((current) => !offline && current?.kind === "create" ? current : null);
+  }, [offline, stale]);
+  const unregistered = status?.unregistered === true;
+  const createAction = steerCreateAction(status, offline || statusFetching || setupBusy || !!statusError);
   const state = record(status?.state);
   const checkpoint = record(status?.checkpoint);
   const task = label(checkpoint?.task);
@@ -308,9 +309,11 @@ export function FactoryWorkspaceStatus({
   const assignedSlot = label(state?.activeSteer);
   const { steers, controller, ambiguous, advisorAssigned } = workspaceSteers(observation.rows, workspaceId, assignedSlot);
   const pending = pendingWorkspaceWork(status, steers);
-  const controllerText = ambiguous ? "Membership unresolved"
-    : advisorAssigned ? "Advisor assigned"
-      : stale || !observation.rows || !status ? "Controller unknown" : assignedSlot ? `Steer ${assignedSlot} unavailable` : "Unassigned";
+  const controllerText = ambiguous ? "More than one tab may hold control. Open Steers to review them."
+    : advisorAssigned ? "An advisor holds the active slot. Open Steers to activate a coordinator."
+      : stale || !observation.rows || !status ? "The controller could not be verified. Select Refresh to check again."
+        : assignedSlot ? `Steer ${assignedSlot} is unavailable. Open Steers to review the available tabs.`
+          : steers.length ? "No active steer. Open Steers to activate one." : "No steers assigned. Open Steers and select Create Steer.";
   const hasFocusedRow = view === "Steers" && steers.some(({ agentId }) => agentId === focusedSteerId);
   useEffect(() => {
     if (hasFocusedRow && focusedRow.current) focusContent(focusedRow.current);
@@ -324,11 +327,11 @@ export function FactoryWorkspaceStatus({
   const card = { ...styles.card, gap: 8, padding: layout.compact ? 10 : 12 };
   const divider = { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 5 };
   const openAgent = navigation && ((steer: SteerPillRow) => navigation.openAgent({ agentId: steer.agentId, serverId: host.id }));
-  const assignedCount = observation.rows ? steers.length : null;
+  const assignedCount = unregistered ? 0 : observation.rows ? steers.length : null;
   const targets = controller ? handoffTargets(steers, controller.agentId)
     .filter((target) => target.agentId !== controller.agentId) : [];
   const hasHandoverTarget = targets.some(({ eligible }) => eligible);
-  const currentOperation = operation && !stale ? operation : null;
+  const currentOperation = operation && (!stale || (!offline && operation.kind === "create")) ? operation : null;
   const closeOperation = () => setOperation(null);
 
   function steerRow(steer: SteerPillRow, overview = false) {
@@ -446,12 +449,15 @@ export function FactoryWorkspaceStatus({
             <Action theme={theme} icon="RefreshCw" title={statusFetching ? "Checking…" : "Refresh"} name="Refresh workspace status"
               disabled={offline || statusFetching} onPress={refresh} />
           </View>
-          {setupPlan ? (
+          {unregistered ? (
             <View style={card}>
               <CardHeading theme={theme} icon="Factory">Set up this workspace</CardHeading>
               <Text style={styles.label}>Connect this workspace to Factory to coordinate its steers and workers.</Text>
-              <Action theme={theme} icon="Plus" title="Register workspace" emphasized
-                disabled={setupBusy || offline || statusFetching} onPress={() => setup(setupPlan)} />
+              {offline || statusError ? <Text accessibilityRole="alert" style={styles.conflict}>
+                {offline ? "Host disconnected. Reconnect to register this workspace." : "Workspace status could not be refreshed. Select Refresh to check again."}
+              </Text> : null}
+              <Action theme={theme} icon="Plus" title={REGISTER_WORKSPACE} emphasized
+                disabled={createAction !== "register"} onPress={setup} />
             </View>
           ) : (
             <>
@@ -540,8 +546,9 @@ export function FactoryWorkspaceStatus({
               {assignedCount !== null ? <Text style={styles.label}>{assignedCount} assigned</Text> : null}
             </View>
             <Action theme={theme} icon="Plus" title="Create Steer" emphasized
-              disabled={stale || !status}
-              hint={setupPlan ? "Register workspace in Overview" : undefined} onPress={() => setOperation({ kind: "create" })} />
+              disabled={!createAction}
+              hint={unregistered ? "Review workspace setup" : undefined}
+              onPress={() => { if (createAction === "register") setup(); else if (createAction === "create") setOperation({ kind: "create" }); }} />
           </View>
           {stale ? <Text accessibilityRole="alert" style={styles.conflict}>
             {offline ? steers.length ? "Host disconnected. Showing the last steer snapshot." : "Host disconnected. Steers unavailable."
@@ -549,7 +556,7 @@ export function FactoryWorkspaceStatus({
           </Text> : null}
           {!observation.rows && !stale ? <Text style={styles.label}>Waiting for live steer status…</Text> : null}
           {observation.rows && !steers.length && !stale ? (
-            <Text style={styles.label}>{setupPlan ? "No enrolled steers." : "No live steers in this workspace."}</Text>
+            <Text style={styles.label}>{unregistered ? "Select Create Steer to review workspace setup." : "No live steers in this workspace."}</Text>
           ) : null}
           {focusedSteerId && observation.rows && !hasFocusedRow ? (
             <Text accessibilityRole="alert" style={styles.conflict}>This steer is no longer in the workspace.</Text>

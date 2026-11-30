@@ -7,7 +7,7 @@ import type {
 } from "../shared/factory.js";
 import type { SteerFaceState } from "../shared/steer-state.js";
 import { steerRouteNames } from "../shared/model-label.js";
-import { steerContextFace, type SteerPillRow } from "./steer-pill.js";
+import { steerContextFace, steerMembershipProblem, type SteerPillRow } from "./steer-pill.js";
 
 export function activationMenuBehavior(
   { agentId, workspaceId }: Pick<SteerPillRow, "agentId" | "workspaceId">,
@@ -124,8 +124,8 @@ function handoverReason(
     return { eligible: false, reason: "Advisor steers never coordinate", needsRecovery: false };
   }
   if (opts.ambiguousSlot || unresolvedSteerStatus(row)) {
-    const detail = row.detail && row.detail !== "Not enough data" ? ` (${row.detail})` : "";
-    return { eligible: false, reason: `Ambiguous membership${detail}`, needsRecovery: false };
+    const member = opts.ambiguousSlot ? { ...row, detail: "Membership ambiguous" } : row;
+    return { eligible: false, reason: steerMembershipProblem(member) ?? "Factory could not verify this steer. Select Open Factory, then Refresh.", needsRecovery: false };
   }
   const live = (row.liveStatus ?? "").trim().toLowerCase();
   if (row.state === "running" || live === "running" || live === "initializing") {
@@ -212,8 +212,8 @@ export function resetSteerBlock(row: SteerPillRow): string | null {
   }
   if (row.permissionNeeded) return "A permission request is waiting. Answer it first.";
   if (row.state === "waiting") return `Busy (${row.detail}). Try again after it finishes.`;
-  if (unresolvedSteerStatus(row)) return `Steer status is unknown: ${row.detail}.`;
-  if (!row.scopeId || !row.slot) return "Steer membership is unavailable";
+  if (unresolvedSteerStatus(row)) return steerMembershipProblem(row) ?? "Steer status is unavailable. Select Open Factory, then Refresh.";
+  if (!row.scopeId || !row.slot) return "Factory could not verify this steer. Select Open Factory, then Refresh.";
   return null;
 }
 

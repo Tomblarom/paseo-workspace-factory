@@ -338,9 +338,38 @@ test("plan RPC normalizes one live bootstrap letter without consulting configure
   const context = { paseo: fakePaseo(world) };
   const entry = { local: [ws.workspaceDirectory] };
   await assert.rejects(handlers.getPlan({ ...entry, slots: ["A", "Z"] }, context, loader), /one live coordinator/);
-  const { plans: [preview] } = await handlers.getPlan({ ...entry, slots: [" z "] }, context, loader);
+  const { plans: [preview] } = await handlers.getPlan({ ...entry, slots: [" z "] }, context, loader, { getZerosub: async () => null });
   assert.equal(preview.status, "pending", JSON.stringify(preview.conflicts));
   assert.equal(preview.ops[0].params.metadata[METADATA_KEY].activeAgentId, steer.id);
+});
+
+test("the Factory workspace view reports unregistered status and previews adoption in that exact workspace", async () => {
+  const world = makeWorld();
+  const [ws] = world.workspaces;
+  ws.metadata = {};
+  ws.title = "Another workspace";
+  const candidate = { ...world.agents[0], title: "Greeting", labels: {} };
+  world.agents = [candidate];
+  const context = { paseo: fakePaseo(world) };
+  const status = await handlers.getStatus({ workspaceId: MAIN, workspaceView: true }, context, loader);
+  assert.deepEqual(status, { repo: "Another workspace", workspace: { id: MAIN }, steers: [], workers: [], unregistered: true });
+  await assert.rejects(handlers.getStatus({ workspaceId: MAIN }, context, loader), /not managed by the factory yet/);
+
+  const registration = () => handlers.getPlan({ workspaceId: MAIN, registerWorkspace: true }, context, loader, { getZerosub: async () => null });
+  const { plans: [creation] } = await registration();
+  assert.equal(creation.status, "pending", JSON.stringify(creation.conflicts));
+  assert.deepEqual(creation.ops.map(({ kind }) => kind), ["paseo.agent.create", "paseo.workspace.metadata"]);
+  assert.equal(creation.ops[0].params.config.provider, "codex/gpt-6.2-sol");
+
+  candidate.title = "Steer B";
+  const { plans: [preview] } = await registration();
+  assert.equal(preview.status, "pending", JSON.stringify(preview.conflicts));
+  assert.equal(preview.observed.mainWorkspace.id, MAIN);
+  assert.deepEqual(preview.ops.map(({ kind }) => kind), ["paseo.agent.adopt", "paseo.workspace.metadata"]);
+  assert.equal(preview.ops[0].params.agentId, candidate.id);
+  assert.equal(preview.ops[1].params.metadata[METADATA_KEY].activeSteer, "B");
+  assert.deepEqual(candidate.labels, {});
+  assert.deepEqual(ws.metadata, {});
 });
 
 function activationWorld() {

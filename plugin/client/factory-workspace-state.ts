@@ -1,9 +1,8 @@
-import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
+import type { RpcOutput } from "@getpaseo/plugin";
 import type { factoryPlan, factoryStatus } from "../shared/factory.js";
-import { parseFactoryArgs } from "../shared/factory-args.js";
 import { steerRouteNames, type SteerModel } from "../shared/model-label.js";
 import { steerQuotaConfirmation, resetSteerBlock } from "./steer-menu.js";
-import type { SteerPillRow } from "./steer-pill.js";
+import { steerMembershipProblem, type SteerPillRow } from "./steer-pill.js";
 
 export type WorkspaceStatus = RpcOutput<typeof factoryStatus>;
 
@@ -70,18 +69,88 @@ export function steerActionEligibility(row: SteerPillRow) {
   };
 }
 
-export function enrollmentPlan(error: Error | null, workspaceId: string): RpcInput<typeof factoryPlan> | undefined {
-  const message = error?.message.replace(/ requestType=plugin\.rpc\.invoke\.request code=handler_error$/, "");
-  const suggestion = message?.match(/ is not managed by the factory yet\. To set it up, preview a plan: \/factory (plan .+)$/)?.[1];
-  if (!suggestion) return;
-  try {
-    const plan = parseFactoryArgs(suggestion);
-    if (plan.command !== "plan") return;
-    if (plan.repos.length === 1 && plan.repos[0] === `workspace:${workspaceId}`) return { repos: plan.repos };
-    if (plan.local?.length === 1) return { local: plan.local };
-  } catch {
-    // Keep the refresh action available if the server could not format a plan hint.
+export const REGISTER_WORKSPACE = "Register workspace";
+export const UNREGISTERED_WORKSPACE = "Factory is not set up here. Select Register workspace in Overview to get started.";
+
+export function steerCreateAction(status: WorkspaceStatus | undefined, blocked: boolean) {
+  if (blocked || !status) return null;
+  return status.unregistered ? "register" : "create";
+}
+
+const retryRegistration = "Select Register workspace in Overview to review the current workspace.";
+
+export function planConflictMessage(conflict: unknown) {
+  const issue = record(conflict);
+  const message = label(issue?.message);
+  if (message) return message;
+  const reason = label(issue?.reason) ?? "";
+  const slot = label(issue?.key)?.match(/^steer\.([A-Z])$/)?.[1];
+  if (slot && /Several live agents are titled/.test(reason)) {
+    return `Several tabs are named Steer ${slot}. Rename or archive the extra tabs in Paseo, then select Plan again.`;
   }
+  if (slot && /unlabell?ed candidate/i.test(reason)) {
+    return `The tab named Steer ${slot} is not registered. Open Overview and select Register workspace to review it.`;
+  }
+  if (/live agents but no coordinating steer/.test(reason)) return UNREGISTERED_WORKSPACE;
+  return "Factory could not verify this plan for the workspace. Select Overview to check workspace status.";
+}
+
+export function registrationFailure(error: unknown, stage: "preview" | "apply") {
+  const detail = error instanceof Error ? error.message : label(error) ?? "";
+  if (/Factory settings|Set the .* in Factory settings/i.test(detail)) {
+    return `Factory settings need attention. Open Factory Settings and review the host and steer models. ${retryRegistration}`;
+  }
+  if (/exhausted|out of quota/i.test(detail)) {
+    return `The selected steer model is out of quota. Select Quota in Diagnostics to check when it is available. ${retryRegistration}`;
+  }
+  if (/public workspace|restricted to public code/i.test(detail)) {
+    return `The provider requires a public workspace. Review Steer models in Factory Settings. ${retryRegistration}`;
+  }
+  if (/changed|no longer|different|no saved plan|new dry-run/i.test(detail)) {
+    return `The workspace or settings changed after your review. ${retryRegistration}`;
+  }
+  return `${stage === "preview" ? "Factory could not prepare workspace setup." : "Factory could not verify that setup finished."} ${retryRegistration}`;
+}
+
+export function registrationPreview(plan: RpcOutput<typeof factoryPlan>, workspaceId: string) {
+  const [entry] = plan.plans;
+  const blocked = (message: string) => ({ status: "blocked" as const, message });
+  if (plan.plans.length !== 1 || !entry) return blocked(registrationFailure(null, "preview"));
+  if (record(record(entry.observed)?.mainWorkspace)?.id !== workspaceId) {
+    return blocked("Setup did not find this workspace. Open the workspace in Paseo and select Refresh.");
+  }
+  if (entry.status === "conflict") {
+    return blocked([...new Set(entry.conflicts.map(planConflictMessage))].join(" ") || registrationFailure(null, "preview"));
+  }
+  if (entry.status === "complete") return { status: "registered" as const };
+  let activeSlot: string | undefined;
+  const changes = entry.ops.flatMap((raw) => {
+    const op = record(raw);
+    const params = record(op?.params);
+    const labels = record(params?.labels);
+    const slot = label(labels?.["wsf.slot"]);
+    if (op?.kind === "paseo.agent.create" && slot) {
+      const config = record(params?.config);
+      const spec = label(config?.provider);
+      const model = spec?.slice(spec.indexOf("/") + 1);
+      const options = [model, label(config?.thinkingOptionId), label(config?.modeId),
+        ...Object.entries(record(config?.options) ?? {}).map(([name, value]) => `${name} ${String(value)}`)].filter(Boolean);
+      return [`Create Steer ${slot}${options.length ? ` (${options.join(", ")})` : ""}.`];
+    }
+    if (op?.kind === "paseo.agent.adopt" && slot) {
+      const role = labels?.["wsf.steer-role"] === "advisor" ? " as an advisor" : "";
+      return [`Adopt the existing Steer ${slot} tab${role}.`];
+    }
+    if (op?.kind === "paseo.workspace.metadata") {
+      activeSlot = label(record(record(params?.metadata)?.wsf)?.activeSteer);
+      return activeSlot ? [`Make Steer ${activeSlot} the active coordinator.`] : [];
+    }
+    return [];
+  });
+  if (entry.status !== "pending" || !activeSlot || changes.length !== entry.ops.length) {
+    return blocked(registrationFailure(null, "preview"));
+  }
+  return { status: "ready" as const, hash: plan.hash, changes };
 }
 
 export function workspaceSteers(rows: readonly SteerPillRow[] | null, workspaceId: string, assignedSlot?: string) {
@@ -107,9 +176,8 @@ function steerAttention(row: SteerPillRow): { kind: SteerAttention; detail: stri
   if (row.stagedBrief) items.push({ kind: "brief", detail: "Brief staged" });
   if (row.state === "waiting") items.push({ kind: "waiting", detail: row.detail || "Waiting to continue" });
   if (row.state === "needs-resume") items.push({ kind: "recovery", detail: row.detail || "Recovery pending" });
-  if (row.state === "unknown" && row.detail === "Membership ambiguous") {
-    items.push({ kind: "membership", detail: row.detail });
-  }
+  const membership = steerMembershipProblem(row);
+  if (membership) items.push({ kind: "membership", detail: membership });
   return items;
 }
 

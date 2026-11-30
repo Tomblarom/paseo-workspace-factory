@@ -8,14 +8,17 @@ register('./ts-resolve-hooks.mjs', import.meta.url);
 const { createFactoryResultStores } = await import('../client/factory-store.ts');
 const {
   createFactorySteerFeed,
-  enrollmentPlan,
   handoverRouteLabel,
   pendingWorkspaceWork,
+  registrationFailure,
+  registrationPreview,
   steerActionEligibility,
   steerConditions,
+  steerCreateAction,
   steerModelName,
   workspaceSteers,
 } = await import('../client/factory-workspace-state.ts');
+const { faceFor } = await import('../client/steer-pill.ts');
 
 const steer = (agentId, overrides = {}) => ({
   agentId, workspaceId: 'wks_main', scopeId: 'local/example', slot: 'A', active: false, advisor: false,
@@ -128,15 +131,45 @@ test('the existing steer feed retains the last rows through a disconnect', () =>
   assert.equal(updates, 2);
 });
 
-test('setup reuses the existing plan routes from the workspace status hint', () => {
-  const statusError = (hint) => new Error(`Workspace "New" is not managed by the factory yet. To set it up, preview a plan: /factory plan ${hint}`);
-  assert.deepEqual(enrollmentPlan(statusError('workspace:wks_main'), 'wks_main'), { repos: ['workspace:wks_main'] });
-  assert.deepEqual(enrollmentPlan(statusError('--local "/a workspace"'), 'wks_main'), { local: ['/a workspace'] });
-  const rpcError = new Error(`Request failed: ${statusError('workspace:wks_main').message} requestType=plugin.rpc.invoke.request code=handler_error`);
-  assert.deepEqual(enrollmentPlan(rpcError, 'wks_main'), { repos: ['workspace:wks_main'] });
-  assert.equal(enrollmentPlan(statusError('workspace:wks_other'), 'wks_main'), undefined);
-  assert.equal(enrollmentPlan(statusError('--local'), 'wks_main'), undefined);
-  assert.equal(enrollmentPlan(new Error('RPC disconnected'), 'wks_main'), undefined);
+test('Create Steer works with zero assigned steers and shares the unregistered setup action', () => {
+  const status = { workspace: { id: 'wks_main' }, steers: [], workers: [] };
+  assert.equal(steerCreateAction(status, false), 'create');
+  assert.equal(steerCreateAction({ ...status, unregistered: true }, false), 'register');
+  assert.equal(steerCreateAction({ ...status, unregistered: true }, true), null);
+  assert.equal(steerCreateAction(undefined, false), null);
+  const source = readFileSync(new URL('../client/factory-workspace-status.tsx', import.meta.url), 'utf8');
+  assert.match(source, /title=\{REGISTER_WORKSPACE\}[\s\S]*?onPress=\{setup\}/);
+  assert.match(source, /title="Create Steer"[\s\S]*?disabled=\{!createAction\}[\s\S]*?createAction === "register"\) setup\(\)/);
+});
+
+test('registration review describes the confirmed steps and confines failures to actionable copy', () => {
+  const entry = { status: 'pending', observed: { mainWorkspace: { id: 'wks_main' } }, ops: [
+    { kind: 'paseo.agent.create', params: { labels: { 'wsf.slot': 'A' }, config: { provider: 'codex/gpt-6.2-sol', thinkingOptionId: 'high' } } },
+    { kind: 'paseo.agent.adopt', params: { agentId: 'internal-id', labels: { 'wsf.slot': 'B', 'wsf.steer-role': 'advisor' } } },
+    { kind: 'paseo.workspace.metadata', params: { metadata: { wsf: { activeSteer: 'A' } } } },
+  ] };
+  const review = (overrides) => registrationPreview({ hash: 'abc', plans: [{ ...entry, ...overrides }] }, 'wks_main');
+  assert.deepEqual(review(), { status: 'ready', hash: 'abc', changes: [
+    'Create Steer A (gpt-6.2-sol, high).', 'Adopt the existing Steer B tab as an advisor.', 'Make Steer A the active coordinator.',
+  ] });
+  assert.equal(review({ status: 'complete', ops: [] }).status, 'registered');
+  assert.equal(review({ observed: { mainWorkspace: { id: 'wks_other' } } }).status, 'blocked');
+  const message = 'Several tabs are named Steer B. Rename or archive the extra tabs in Paseo, then select Register workspace again.';
+  assert.deepEqual(review({ status: 'conflict', conflicts: [{ reason: 'confirm with --adopt B=internal-id', message }] }), { status: 'blocked', message });
+  assert.match(registrationFailure(new Error('All codex accounts are exhausted'), 'apply'), /Select Quota in Diagnostics/);
+  assert.match(registrationFailure(new Error('State changed since the dry-run (fresh plan hash differs); run a new dry-run'), 'apply'), /Select Register workspace in Overview/);
+  assert.doesNotMatch(registrationFailure(new Error('Cannot adopt internal-id --adopt'), 'apply'), /--adopt|internal-id/);
+  const source = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
+  assert.match(source, /<Modal open title=\{REGISTER_WORKSPACE\}[\s\S]*?onPress=\{\(\) => confirmRegistration\.mutate\(registrationReview\.hash\)\}/);
+});
+
+test('the Factory panel and the pill explain a steer title conflict and how to resolve it', () => {
+  const row = steer('internal-id', { state: 'unknown', slot: 'B', detail: 'Membership ambiguous' });
+  const detail = pendingWorkspaceWork(undefined, [row]).steerItems.find(({ kind }) => kind === 'membership').detail;
+  assert.equal(faceFor(row).title, detail);
+  assert.match(detail, /More than one tab may hold Steer B\. Rename or archive/);
+  assert.match(detail, /select Refresh in Factory/);
+  assert.doesNotMatch(detail, /--|internal-id/);
 });
 
 test('a result goes to its originating workspace and host registration', () => {

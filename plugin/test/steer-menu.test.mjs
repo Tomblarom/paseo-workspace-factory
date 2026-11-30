@@ -130,9 +130,9 @@ test("handover reasons cover active, advisor and ambiguous rows", () => {
   const byId = Object.fromEntries(targets.map((t) => [t.agentId, t]));
   assert.equal(byId["steer-a"].reason, "Already active");
   assert.equal(byId["steer-b"].reason, "Advisor steers never coordinate");
-  assert.match(byId["steer-d1"].reason, /Ambiguous/);
-  assert.match(byId["steer-d2"].reason, /Ambiguous/);
-  assert.match(byId["steer-e"].reason, /Ambiguous membership \(Membership ambiguous\)/);
+  assert.match(byId["steer-d1"].reason, /More than one tab may hold Steer D/);
+  assert.match(byId["steer-d2"].reason, /More than one tab may hold Steer D/);
+  assert.match(byId["steer-e"].reason, /More than one tab may hold Steer E/);
   for (const t of targets) assert.equal(t.eligible, false);
 });
 
@@ -190,8 +190,8 @@ test("reset blocks busy tabs and incomplete membership", () => {
     [{ liveStatus: "initializing" }, /running/],
     [{ state: "waiting", detail: "Factory operation in progress" }, /Factory operation in progress/],
     [{ permissionNeeded: true }, /permission/],
-    [{ state: "unknown", detail: "Membership ambiguous" }, /Membership ambiguous/],
-    [{ scopeId: null }, /membership/],
+    [{ state: "unknown", detail: "Membership ambiguous" }, /Rename or archive/],
+    [{ scopeId: null }, /Select Open Factory, then Refresh/],
   ]) {
     assert.match(menu.resetSteerBlock(row("a", state)), reason);
   }
