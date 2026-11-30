@@ -163,7 +163,7 @@ function countTimers(fn) {
 // One shared timer per feed type, immediate push on events.
 // ---------------------------------------------------------------------------
 
-test("steer subscribers share one timer and update together on notify", async () => {
+test("steer subscribers share one timer and one observation of live tab renames", async () => {
   const { world, steer, paseo } = scopeWorld();
   world.workspaces[0].metadata[AGENTS_KEY] = {
     [steer.id]: { lastTurnEndedAt: new Date(NOW - 5 * MIN).toISOString() },
@@ -177,24 +177,59 @@ test("steer subscribers share one timer and update together on notify", async ()
     getConfig: async () => null,
     readSupervision: async () => ({ quotaSampleMinutes: 10 }),
   };
+  const listAgents = paseo.agents.list;
+  let observer;
+  let watches = 0;
+  let releases = 0;
+  paseo.agents.list = async (options) => {
+    if (!options.subscribe) return listAgents();
+    assert.equal(options.scope, "active");
+    assert.deepEqual(options.sync, {});
+    watches += 1;
+    return { subscription: {
+      subscribe(listener) {
+        observer = listener;
+        listener.snapshot({ entries: [{ agent: structuredClone(steer) }] });
+        return () => { observer = undefined; };
+      },
+      async release() { releases += 1; },
+    } };
+  };
+  const agentUpdate = (agent) => observer.update({
+    type: "agent_update", payload: { kind: "upsert", agent: structuredClone(agent) },
+  });
   const counts = await countTimers(async () => {
     const first = subscribeFeed(feed.serveSteerSubscription, paseo, deps);
     await flush();
+    const firstPushCount = first.pushes.length;
     const second = subscribeFeed(feed.serveSteerSubscription, paseo, deps);
     await flush();
-    assert.equal(first.pushes.length, 2, "initial push plus the second subscriber's refresh");
+    assert.equal(first.pushes.length, firstPushCount + 1);
     assert.equal(second.pushes.length, 1);
     assert.equal(first.pushes[0].steers[0].agentId, steer.id);
-    // One shared compute per event push, fresh settings every time.
+    assert.equal(watches, 1);
     const readsBefore = settingsReads;
+    agentUpdate({ ...steer, status: "running" });
+    await flush();
+    assert.equal(settingsReads, readsBefore, "an update with the same title does not refresh");
     steer.title = "Steer A · renamed";
-    feed.notifySteerFeed();
+    agentUpdate(steer);
     await flush();
     assert.equal(settingsReads, readsBefore + 1);
     assert.equal(first.pushes.at(-1).steers[0].title, "Steer A · renamed");
     assert.equal(second.pushes.at(-1).steers[0].title, "Steer A · renamed");
     first.abort();
+    assert.equal(releases, 0);
+    steer.title = "Regular tab";
+    agentUpdate(steer);
+    await flush();
+    assert.deepEqual(second.pushes.at(-1).steers, []);
+    steer.title = "Steer A";
+    agentUpdate(steer);
+    await flush();
+    assert.equal(second.pushes.at(-1).steers[0].title, "Steer A");
     second.abort();
+    assert.equal(releases, 1);
   });
   assert.equal(counts.created, 1, "two subscribers share one timer");
   assert.equal(counts.cleared, 1, "last unsubscribe stops the timer");

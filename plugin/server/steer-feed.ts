@@ -5,8 +5,9 @@ import { readStagedSteerBrief, readSteerAction } from "./core/steer-action.mjs";
 // reused quota sampling, no timeline fetches, no provider calls, no
 // per-agent polling for the face.
 import { AGENTS_KEY, currentFreshHint } from "./core/agent-state.mjs";
+import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import { isAdvisorSteer } from "./core/config.mjs";
-import { liveSlotHolders, resolveSteerHolders } from "./core/discovery.mjs";
+import { liveSlotHolders, resolveSteerHolders, steerTitleSlot } from "./core/discovery.mjs";
 import { scopeHolder } from "./core/scope-guard.mjs";
 import { METADATA_KEY, parentOf, readPaseoState } from "./core/paseo.mjs";
 import { QUOTA_DEFAULTS } from "./core/quota.mjs";
@@ -334,8 +335,50 @@ export interface SteerServeDeps {
 // K10: one shared timer broadcasts to all subscribers; every push re-reads settings.
 const steerPushes = new Set<(event: any) => Promise<void>>();
 let steerTimer: ReturnType<typeof setInterval> | null = null;
-let steerPaseo: any = null;
+let steerPaseo: PluginSubscriptionContext["paseo"] | null = null;
 let steerDeps: SteerServeDeps | null = null;
+let titleWatch: AbortController | null = null;
+let pushing = false;
+let refreshPending = false;
+
+/** Listen to the daemon's agent directory while the feed has subscribers. */
+async function watchSteerTitles(paseo: PluginSubscriptionContext["paseo"], signal: AbortSignal): Promise<void> {
+  try {
+    const { subscription } = await paseo.agents.list({ scope: "active", sync: {}, subscribe: {}, signal });
+    if (signal.aborted) {
+      await subscription.release();
+      return;
+    }
+    const titles = new Map<string, string>();
+    const unsubscribe = subscription.subscribe({
+      snapshot({ entries }) {
+        titles.clear();
+        for (const { agent } of entries) {
+          if (agent.title && steerTitleSlot(agent.title)) titles.set(agent.id, agent.title);
+        }
+        notifySteerFeed();
+      },
+      update(message) {
+        if (message.type !== "agent_update") return;
+        const update = message.payload;
+        const id = update.kind === "upsert" ? update.agent.id : update.agentId;
+        const previous = titles.get(id);
+        const title = update.kind === "upsert" && !update.agent.archivedAt ? update.agent.title : null;
+        const current = title && steerTitleSlot(title) ? title : undefined;
+        if (previous === current) return;
+        if (current) titles.set(id, current);
+        else titles.delete(id);
+        notifySteerFeed();
+      },
+    });
+    signal.addEventListener("abort", () => {
+      unsubscribe();
+      void subscription.release().catch(() => {});
+    }, { once: true });
+  } catch (error) {
+    if (!signal.aborted) console.error("[factory] steer title observation failed", error);
+  }
+}
 
 async function pushSteerFeed(): Promise<void> {
   const paseo = steerPaseo, deps = steerDeps;
@@ -363,8 +406,22 @@ async function pushSteerFeed(): Promise<void> {
   }
 }
 
-/** Immediate shared push for lifecycle events; no-op without subscribers. */
-export function notifySteerFeed(): void { if (steerPushes.size > 0) void pushSteerFeed(); }
+/** Coalesce refreshes arriving during a push and publish snapshots in order. */
+export function notifySteerFeed(): void {
+  if (steerPushes.size === 0) return;
+  if (pushing) {
+    refreshPending = true;
+    return;
+  }
+  pushing = true;
+  void pushSteerFeed().finally(() => {
+    pushing = false;
+    if (refreshPending) {
+      refreshPending = false;
+      notifySteerFeed();
+    }
+  });
+}
 
 /**
  * Serves the factory.steers subscription: pushes the host-wide projection on
@@ -374,16 +431,18 @@ export function notifySteerFeed(): void { if (steerPushes.size > 0) void pushSte
  */
 export function serveSteerSubscription(
   _input: unknown,
-  context: { paseo: any; push: (event: any) => Promise<void>; signal: AbortSignal },
+  context: PluginSubscriptionContext<any>,
   deps: SteerServeDeps,
 ): void {
   steerPaseo = context.paseo;
   steerDeps = deps;
   const push = context.push;
   steerPushes.add(push);
-  void pushSteerFeed();
+  notifySteerFeed();
   if (!steerTimer) {
-    steerTimer = setInterval(() => void pushSteerFeed(), deps.intervalMs ?? CACHE_CHECK_INTERVAL_MS);
+    titleWatch = new AbortController();
+    void watchSteerTitles(context.paseo, titleWatch.signal);
+    steerTimer = setInterval(notifySteerFeed, deps.intervalMs ?? CACHE_CHECK_INTERVAL_MS);
     if (typeof (steerTimer as unknown as { unref?: unknown }).unref === "function") {
       (steerTimer as unknown as { unref: () => void }).unref();
     }
@@ -392,7 +451,12 @@ export function serveSteerSubscription(
     "abort",
     () => {
       steerPushes.delete(push);
-      if (steerPushes.size === 0 && steerTimer) { clearInterval(steerTimer); steerTimer = null; }
+      if (steerPushes.size === 0 && steerTimer) {
+        clearInterval(steerTimer);
+        steerTimer = null;
+        titleWatch?.abort();
+        titleWatch = null;
+      }
     },
     { once: true },
   );
