@@ -319,19 +319,19 @@ test("the active steer menu lists direct handover targets in slot order with con
   const active = { ...self(), stagedBrief: true };
   const warmup = row("steer-b", { slot: "B", state: "running", warmth: "cooling" });
   const recovery = row("steer-c", { slot: "C", state: "needs-resume", warmth: "cold", large: true,
-    handoverRoute: "GPT-6.2 Sol High Work Codex" });
+    handoverRoute: "GPT-6.2 Sol, High, Work Codex" });
   const items = menu.describeSteerMenu(active, [active, recovery, warmup]);
   assert.deepEqual(items.map((entry) => entry.title ?? entry.kind), [
-    "Handover to Steer B · cooling · GPT-6.2 Sol Default thinking ZeroSub account unknown",
-    "Handover to Steer C · large · GPT-6.2 Sol High Work Codex", "Reset Steer", "separator", "Copy current brief", "Open Factory",
+    "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown",
+    "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Reset Steer", "separator", "Copy current brief", "Open Factory",
   ]);
   const [busy, eligible, reset] = items;
   assert.deepEqual(busy, {
-    kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol Default thinking ZeroSub account unknown",
+    kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown",
     icon: "ArrowRight", disabled: true, target: { slot: "B", agentId: "steer-b" },
   });
   assert.deepEqual(eligible, {
-    kind: "handover", id: "handover-steer-c", title: "Handover to Steer C · large · GPT-6.2 Sol High Work Codex",
+    kind: "handover", id: "handover-steer-c", title: "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex",
     icon: "ArrowRight", disabled: false, target: { slot: "C", agentId: "steer-c" },
   });
   assert.deepEqual(reset, { kind: "reset", id: "reset", title: "Reset Steer", disabled: false, icon: "ListRestart" });

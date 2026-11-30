@@ -121,7 +121,7 @@ test("a live steer projects a warm row with identity and flags", () => {
     title: "Steer A",
     provider: "codex",
     model: "gpt-6.2-sol",
-    handoverRoute: "GPT-6.2 Sol Default thinking ZeroSub account unknown",
+    handoverRoute: "GPT-6.2 Sol, Default thinking, ZeroSub account unknown",
     liveStatus: "idle",
     advisor: false,
     active: true,

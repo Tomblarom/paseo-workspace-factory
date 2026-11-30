@@ -175,7 +175,7 @@ export function handoffTargets(
       agentId: row.agentId,
       provider: row.provider,
       model: row.model,
-      route: row.handoverRoute ?? `${modelName} ${thinkingName} ${row.accountAlias ? `ZeroSub ${row.accountAlias}` : "ZeroSub account unknown"}`,
+      route: row.handoverRoute ?? `${modelName}, ${thinkingName}, ${row.accountAlias ? `ZeroSub ${row.accountAlias}` : "ZeroSub account unknown"}`,
       state: row.state,
       context: steerContextFace(row),
       eligible: verdict.eligible,

@@ -284,7 +284,7 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
       provider,
       model,
       ...(accountAlias ? { accountAlias } : {}),
-      handoverRoute: `${route.modelName} ${route.thinkingName} ${accountName || (accountAlias ? `ZeroSub ${accountAlias}` : "ZeroSub account unknown")}`,
+      handoverRoute: `${route.modelName}, ${route.thinkingName}, ${accountName || (accountAlias ? `ZeroSub ${accountAlias}` : "ZeroSub account unknown")}`,
       liveStatus: status,
       advisor: slot !== null && isAdvisorSteer(deps.config, agent.labels, agent.metadata),
       active,
