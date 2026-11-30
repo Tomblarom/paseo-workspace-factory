@@ -47,8 +47,32 @@ export async function loadSdk(cliPath = paseoBinary()) {
 export async function connectPluginRpc({ url = runtime().paseo.url, cliPath = paseoBinary(), clientId = 'paseo-workspace-factory-rpc' } = {}) {
   const require = createRequire(realpathSync(cliPath));
   const { DaemonClient } = await import(pathToFileURL(require.resolve('@getpaseo/client/internal/daemon-client')).href);
-  const daemon = new DaemonClient({ url, password: daemonPassword(), clientId, logger: SILENT, reconnect: { enabled: false } });
-  await daemon.connect();
+  const password = daemonPassword();
+  const endpoint = new URL(url);
+  let localCredential;
+  if (!password && ['ws:', 'wss:'].includes(endpoint.protocol) && endpoint.pathname === '/ws') {
+    // Reuse Paseo's endpoint check and home selection before offering its local credential.
+    let controlPath;
+    try {
+      controlPath = require.resolve('@getpaseo/server/daemon-control');
+    } catch (error) {
+      if (error.code !== 'MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
+    }
+    if (controlPath) {
+      const { readLocalCredentialForTarget, resolvePaseoHome } = await import(pathToFileURL(controlPath).href);
+      if (readLocalCredentialForTarget && resolvePaseoHome) {
+        const home = resolvePaseoHome();
+        localCredential = () => readLocalCredentialForTarget(home, endpoint.host) ?? undefined;
+      }
+    }
+  }
+  const daemon = new DaemonClient({ url, password, localCredential, clientId, logger: SILENT, reconnect: { enabled: false } });
+  try {
+    await daemon.connect();
+  } catch (error) {
+    await daemon.close().catch(() => {});
+    throw error;
+  }
   return daemon;
 }
 
