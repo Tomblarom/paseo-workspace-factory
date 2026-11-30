@@ -203,6 +203,19 @@ test('discovery maps the continuation to the origin slot; the active steer follo
   assert.equal(status.workers[0].parentSlot, 'E');
 });
 
+test('a continuation origin renamed to another slot stays its own steer', () => {
+  const world = dirWorld();
+  const steer = { [LABEL.repo]: 'proj', [LABEL.scope]: 'proj', [LABEL.role]: 'steer' };
+  world.origin = { ...world.origin, title: 'Steer B', labels: { ...steer, [LABEL.slot]: 'B' } };
+  world.cont = { ...world.cont, labels: { ...steer, [LABEL.slot]: 'E', [CONTINUED_FROM_LABEL]: 'agent-origin' } };
+  const discovery = discoverDirWorld(world);
+  assert.deepEqual(discovery.steers.labelled.map((a) => [a.labels[LABEL.slot], a.id]).sort(),
+    [['B', 'agent-origin'], ['E', 'agent-cont']]);
+  const viaSwitch = resolveContinuations([world.origin, { ...world.cont, labels: { ...steer, [LABEL.slot]: 'E' } }],
+    [{ agentId: 'agent-origin', continuedIn: 'agent-cont' }]);
+  assert.deepEqual(viaSwitch.superseded, []);
+});
+
 test('discovery follows timeline switches the same way', () => {
   const world = dirWorld();
   const cont2 = { ...world.cont, id: 'agent-cont2', title: 'Something else', labels: {} };

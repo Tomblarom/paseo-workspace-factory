@@ -258,6 +258,18 @@ function pushEdge(map, origin, target) {
  * origin -> live-end map, the sorted superseded origin ids, and the sorted
  * live-end ids. Pure; timeline reads stay with the caller.
  */
+/**
+ * A continuation edge between two steer tabs that carry different explicit
+ * slots no longer describes one conversation: the user gave the origin its own
+ * slot (for example after an account move), so both tabs count as steers.
+ */
+function separateSteerSlots(origin, target) {
+  const slotOf = (agent) => agent?.labels?.[LABEL.role] === 'steer' ? text(agent.labels?.[LABEL.slot]) : null;
+  const from = slotOf(origin);
+  const to = slotOf(target);
+  return Boolean(from && to && from !== to);
+}
+
 export function resolveContinuations(agents, switches = []) {
   const byId = new Map();
   for (const agent of agents ?? []) {
@@ -268,6 +280,7 @@ export function resolveContinuations(agents, switches = []) {
     if (agent.archivedAt) continue; // an archived tab never supersedes its origin
     const origin = continuedFromId(agent);
     if (!origin || origin === agent.id || !byId.has(origin)) continue;
+    if (separateSteerSlots(byId.get(origin), agent)) continue;
     pushEdge(labelChildren, origin, agent.id);
   }
   const switchChildren = new Map();
@@ -277,6 +290,7 @@ export function resolveContinuations(agents, switches = []) {
     if (!origin || !target || origin === target) continue;
     if (!byId.has(origin) || !byId.has(target)) continue;
     if (byId.get(target).archivedAt) continue;
+    if (separateSteerSlots(byId.get(origin), byId.get(target))) continue;
     pushEdge(switchChildren, origin, target);
   }
   const children = new Map(labelChildren);
