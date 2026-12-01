@@ -130,7 +130,7 @@ test('fails closed when the internal DaemonClient cannot be loaded', async (t) =
   t.after(broken.cleanup);
   await assert.rejects(
     lookupCreationReceipt('workspace', 'key-1', { cliPath: broken.cliPath }),
-    /receipt lookup failed: the installed @getpaseo\/client exports no DaemonClient constructor; refusing to create without a receipt/,
+    /receipt lookup failed:.*exports no DaemonClient constructor.*refusing to create without a receipt/,
   );
 });
 

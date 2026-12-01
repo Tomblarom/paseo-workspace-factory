@@ -17,11 +17,8 @@
 // injectable for tests ({ url, cliPath } -> { fetchAgentTimeline, rewindAgent,
 // sendMessage?, close? }); production callers pass defaultCreateRewindClient.
 // Never call this from unit tests without an injected factory.
-import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
-import { daemonPassword, paseoBinary } from './paseo.mjs';
+import { connectPluginRpc, paseoBinary } from './paseo.mjs';
 import { runtime } from './runtime.mjs';
 
 /**
@@ -92,17 +89,7 @@ async function findRewindPoint(client, agentId, previousBriefId = null, { keepBr
  * fake instead.
  */
 export async function defaultCreateRewindClient({ url, cliPath }) {
-  const require = createRequire(realpathSync(cliPath));
-  const { DaemonClient } = await import(pathToFileURL(require.resolve('@getpaseo/client/internal/daemon-client')).href);
-  const daemon = new DaemonClient({
-    url,
-    password: daemonPassword(),
-    clientId: 'paseo-workspace-factory-rewind',
-    logger: { debug() {}, info() {}, warn() {}, error() {} },
-    reconnect: { enabled: false },
-  });
-  await daemon.connect();
-  return daemon;
+  return connectPluginRpc({ url, cliPath, clientId: 'paseo-workspace-factory-rewind' });
 }
 
 /**

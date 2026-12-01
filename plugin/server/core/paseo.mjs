@@ -43,10 +43,10 @@ export async function loadSdk(cliPath = paseoBinary()) {
   return import(pathToFileURL(require.resolve('@getpaseo/client')).href);
 }
 
-/** The public SDK has no plugin RPC surface. Use the internal client from the installed CLI. */
-export async function connectPluginRpc({ url = runtime().paseo.url, cliPath = paseoBinary(), clientId = 'paseo-workspace-factory-rpc' } = {}) {
+async function createDaemonClient({ url, cliPath, clientId }) {
   const require = createRequire(realpathSync(cliPath));
   const { DaemonClient } = await import(pathToFileURL(require.resolve('@getpaseo/client/internal/daemon-client')).href);
+  if (typeof DaemonClient !== 'function') throw new Error('The installed @getpaseo/client exports no DaemonClient constructor');
   const password = daemonPassword();
   const endpoint = new URL(url);
   let localCredential;
@@ -66,7 +66,12 @@ export async function connectPluginRpc({ url = runtime().paseo.url, cliPath = pa
       }
     }
   }
-  const daemon = new DaemonClient({ url, password, localCredential, clientId, logger: SILENT, reconnect: { enabled: false } });
+  return new DaemonClient({ url, password, localCredential, clientId, logger: SILENT, reconnect: { enabled: false } });
+}
+
+/** Connect for operations outside the public SDK, including plugin RPCs. */
+export async function connectPluginRpc({ url = runtime().paseo.url, cliPath = paseoBinary(), clientId = 'paseo-workspace-factory-rpc' } = {}) {
+  const daemon = await createDaemonClient({ url, cliPath, clientId });
   try {
     await daemon.connect();
   } catch (error) {
@@ -243,17 +248,12 @@ function checkedReceiptSnapshot(response, kind, idempotencyKey) {
  * service); see "Version binding" in docs/configuration.md.
  */
 export async function lookupCreationReceipt(kind, idempotencyKey, { url = runtime().paseo.url, cliPath = paseoBinary() } = {}) {
-  let DaemonClient;
+  let daemon;
   try {
-    const require = createRequire(realpathSync(cliPath));
-    ({ DaemonClient } = await import(pathToFileURL(require.resolve('@getpaseo/client/internal/daemon-client')).href));
+    daemon = await createDaemonClient({ url, cliPath, clientId: 'paseo-workspace-factory-receipt' });
   } catch (error) {
     throw new Error(`receipt lookup failed: cannot load the internal DaemonClient (${error.message}); refusing to create without a receipt`);
   }
-  if (typeof DaemonClient !== 'function') {
-    throw new Error('receipt lookup failed: the installed @getpaseo/client exports no DaemonClient constructor; refusing to create without a receipt');
-  }
-  const daemon = new DaemonClient({ url, password: daemonPassword(), clientId: 'paseo-workspace-factory-receipt', logger: SILENT, reconnect: { enabled: false } });
   for (const method of ['connect', 'sendCorrelatedSessionRequest', 'getLastServerInfoMessage', 'close']) {
     if (typeof daemon[method] !== 'function') {
       throw new Error(`receipt lookup failed: the installed DaemonClient lacks ${method}(), which the receipt lookup needs; refusing to create without a receipt`);
