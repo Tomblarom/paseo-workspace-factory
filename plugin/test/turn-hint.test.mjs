@@ -180,6 +180,36 @@ const finish = (world, agent) => handleTurnAfter(
   turnDeps(world),
 );
 
+test("handoff reuses a processed briefing only in the same provider session", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  ws.metadata[CHECKPOINT_KEY] = { task: "current task", tests: ["passed"], next: "verify", epoch: 3 };
+  steers.B.persistence = { sessionId: "initial-session" };
+  const preview = () => switchSteer({
+    client: fakeClient(world), toSlot: "B", language: "en", workerModel: "Worker model: example",
+    promptOptions: { factoryRoot: "/srv/factory" },
+    discovery: { forkName: REPO, scope: ws.metadata[METADATA_KEY].scope, mainWorkspace: ws,
+      steers: { labelled: world.agents }, workers: [] },
+  });
+
+  const first = await preview();
+  assert.match(first.packet, /triple-backtick CHECKPOINT block/);
+  assert.match(first.packet, /Worker model: example/);
+  setTurn(world, steers.B.id, checkpointOf("received", null));
+  world.timelines[steers.B.id][0].item.text = first.packet;
+  await finish(world, steers.B);
+
+  ws.metadata[CHECKPOINT_KEY].task = "newer task";
+  const reused = await preview();
+  assert.match(reused.packet, /Steer B .* is now active/);
+  assert.match(reused.packet, /Task: newer task/);
+  assert.doesNotMatch(reused.packet, /triple-backtick|Worker model:|FINDINGS\.md/);
+  assert.ok(reused.packetChars < first.packetChars);
+
+  steers.B.persistence.sessionId = "new-session";
+  assert.match((await preview()).packet, /triple-backtick CHECKPOINT block/);
+});
+
 test("turn end adopts a continuation chain and only its live end holds authority", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);

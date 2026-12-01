@@ -15,6 +15,7 @@
 //     (cleared, actionVerified, lastActionFailed, refreshed, freshHint) and
 //     an optional cleanup intent.
 //   previousSessions: bounded history of pre-clear sessions (kept: UI + import)
+//   briefedSessionId: provider session that processed the current steer briefing
 //   settingsBaseline: { provider, model, thinking, speed, sessionId, turnId, at } | null
 //   settingsConfirmed: { provider, model, thinking, speed, fingerprint, at } | null
 // interrupted.reason is "daemon-restart" | "planned-restart" for restart
@@ -26,6 +27,11 @@ import { actionFact, mergeActionFacts } from './action-facts.mjs';
 
 export const AGENTS_KEY = `${METADATA_KEY}.agents`;
 export const CHECKPOINT_AGENTS_KEY = `${METADATA_KEY}.checkpoint`;
+
+export function hasSteerBrief(agent, entry) {
+  const sessionId = agent?.persistence?.sessionId;
+  return typeof sessionId === 'string' && sessionId.length > 0 && sessionId === entry?.briefedSessionId;
+}
 
 /** Stored bounds from the data model: entries are clipped, never rejected. */
 export const NOTE_MAX = 1500;

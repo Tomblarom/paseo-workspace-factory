@@ -328,7 +328,7 @@ export async function getResume(
  * workspace address.
  */
 export function createResumeBriefBuilder(loader: ConfigLoader, quotaSource: ZerosubSource = {}) {
-  return async (paseo: any, workspaceId: string, agentId: string): Promise<string> => {
+  return async (paseo: any, workspaceId: string, agentId: string, options?: { briefed?: boolean }): Promise<string> => {
     const { config, discovery, scope, status, snapshot } = await discoverOne(paseo, loader, undefined, workspaceId, agentId);
     const metadata = discovery.mainWorkspace?.metadata;
     status.openWorkers = await filterStaleWorkerEvents(paseo, metadata,
@@ -336,6 +336,7 @@ export function createResumeBriefBuilder(loader: ConfigLoader, quotaSource: Zero
     const git = createGit();
     const briefOptions: any = {
       agentId,
+      briefed: options?.briefed,
       workerLastAnswer: await workerResumeAnswer(paseo, status, agentId),
       promptOptions: await loader.loadPromptOptions(paseo),
       agentState: metadata?.[AGENTS_KEY] ?? null,

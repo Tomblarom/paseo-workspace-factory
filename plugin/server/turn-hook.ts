@@ -17,6 +17,7 @@ import {
   parseCheckpointBlock,
   readGitSnapshot,
 } from "./core/steer.mjs";
+import { STEER_CHECKPOINT_RULE } from "./core/role-prompts.mjs";
 import { buildSettingsBaseline, updateAgentEntry } from "./core/agent-state.mjs";
 import { speedOfLiveOptions } from "../shared/steer-settings.js";
 import { captureSweepPaseo, noteEffectFailure } from "./cold-sweep.js";
@@ -537,6 +538,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       ...(quotaSuccess && !(Date.parse(prev.quotaSuccess?.at ?? "") > Date.parse(quotaSuccess.at)) ? { quotaSuccess } : {}),
       ...(turnUsage ? { usage: mergeTurnUsage(prev.usage, turnUsage) } : {}),
       ...(settingsBaseline ? { settingsBaseline } : {}),
+      ...(kind === "completed" && identity.role === "steer" && liveSessionId &&
+        firstUserText(exactTurn)?.split("\n").includes(STEER_CHECKPOINT_RULE)
+        ? { briefedSessionId: liveSessionId } : {}),
       ...(newerTurnOpen ? { openTurnId: prev.openTurnId, turnStartedAt: prev.turnStartedAt } : {}),
     };
     if (decision.resolvePending) {

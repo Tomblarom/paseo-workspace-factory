@@ -797,6 +797,24 @@ test("automatic delivery observes a pause that happens while preparing its brief
   assert.equal(sendsTo(world, steer.id).length, 1);
 });
 
+test("activation reuses briefing instructions only for a matching live session", async () => {
+  for (const sessionId of ["briefed", "renewed"]) {
+    const { ws, steer, world, client } = deliveryFixture();
+    steer.persistence = { sessionId };
+    Object.assign(ws.metadata[AGENTS_KEY][steer.id], {
+      briefedSessionId: "briefed",
+      action: { kind: "activate", wakeId: "activation", epoch: 3, phase: "ready",
+        renewal: "send", queuedAt: at(NOW), note: "Continue as active steer" },
+    });
+    const result = await finishSteerDelivery(client, { workspaceId: ws.id, agentId: steer.id }, {
+      lock: noLock, confirmActivationQuota: "unknown", buildBrief: async (_paseo, _workspaceId, _agentId, options) =>
+        options?.briefed ? "Current checkpoint only" : "Full briefing",
+    });
+    assert.equal(result.status, "sent", result.detail);
+    assert.match(sendsTo(world, steer.id)[0], sessionId === "briefed" ? /Current checkpoint only/ : /Full briefing/);
+  }
+});
+
 test("recovery releases an expired optional compact and does not restore its cleanup record", async () => {
   const { ws, steer, world, client } = deliveryFixture({ minutesIdle: 6 });
   ws.metadata[AGENTS_KEY][steer.id].action = {

@@ -21,7 +21,7 @@ import { buildSteerCreate, checkedCreationReceipt, confirmCreationReceipt, idemp
 import { createExecutors } from './apply.mjs';
 import { resolveScope, scopeToEntry, sameScopeId, domainOfScope } from './scope.mjs';
 import { STEER_TITLE, activeMarker, discoveredRepoPublic, liveSlotHolders, markSteerTitle, stripActiveMarker } from './discovery.mjs';
-import { AGENTS_KEY, currentFreshHint, updateAgentEntry } from './agent-state.mjs';
+import { hasSteerBrief, AGENTS_KEY, currentFreshHint, updateAgentEntry } from './agent-state.mjs';
 import { parseCheckpointBlock } from '../../shared/checkpoint-block.mjs';
 import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
@@ -426,9 +426,9 @@ function appendCheckpointGitNotice(lines, checkpoint, git, text) {
  * Deterministic handoff text from Paseo/git state. No model call is made to build
  * it; the receiving steer still reads it as normal input on its next turn.
  */
-export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLastChars = 800, language = 'en', workerModel = null, promptOptions, budget }) {
+export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLastChars = 800, language = 'en', workerModel = null, promptOptions, budget, briefed = false }) {
   const t = TEXT[language] ?? TEXT.en;
-  const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), STEER_CHECKPOINT_RULE, clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : t.noGit, 220)];
+  const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), ...(briefed ? [] : [STEER_CHECKPOINT_RULE]), clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : t.noGit, 220)];
   const truncated = packetCheckpoint(lines, status.checkpoint, epoch, t);
   appendCheckpointGitNotice(lines, status.checkpoint, git, t);
   appendPacketPaths(lines, git);
@@ -442,13 +442,15 @@ export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLas
     const sorted = [...status.workers].sort((a, b) => Number(supervised.has(b.id)) - Number(supervised.has(a.id)));
     for (const e of [...supervised.values()].filter((entry) => !status.workers.some((w) => w.id === entry.id))) lines.push(`- ${e.id} (agent not live) · supervised ${e.state}: ${clip(e.task ?? '', 120) || '(no task)'}`);
     for (const w of sorted) lines.push(`- ${w.id} „${clip(w.title, 100)}“ ${w.provider}/${w.model} · ${w.status}${w.parentSlot ? ` · ${t.parent} ${w.parentSlot}` : ''}${!w.parentSlot && w.parentCandidate ? ` · ${t.parent} candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ''}${w.owner && !w.parentSlot ? ` · owner ${w.owner}` : ''}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${supervisedSuffix(w.id)}`);
-  } else {
+  } else if (!briefed) {
     lines.push(t.noWorkers);
   }
-  if (workerModel) lines.push(workerModel);
-  const findings = findingsPassage(promptOptions);
-  if (findings) lines.push(findings);
-  if (lastMessage) lines.push(t.hint(from.slot), clip(lastMessage, maxLastChars));
+  if (!briefed) {
+    if (workerModel) lines.push(workerModel);
+    const findings = findingsPassage(promptOptions);
+    if (findings) lines.push(findings);
+    if (lastMessage) lines.push(t.hint(from.slot), clip(lastMessage, maxLastChars));
+  }
   return boundBrief(lines, { budget, truncated });
 }
 
@@ -665,7 +667,7 @@ function ageAgo(when, now) {
  * the last turn had no CHECKPOINT) enable the heuristic restart guess; without
  * them only plugin-marked interruptions are shown.
  */
-export function buildResumeBrief(status, { agentId = null, agentState = null, workerLastAnswer = null, git = null, scope = null, now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, showSteerQuota = null, promptOptions, budget = BRIEF_BUDGET, assignments = [] } = {}) {
+export function buildResumeBrief(status, { agentId = null, agentState = null, workerLastAnswer = null, git = null, scope = null, now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, showSteerQuota = null, promptOptions, budget = BRIEF_BUDGET, assignments = [], briefed = false } = {}) {
   const id = scope?.id ?? status.repo;
   const kind = scope?.kind ?? 'unknown';
   const epoch = status.state?.epoch ?? '?';
@@ -678,9 +680,9 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   const callerWorker = !callerSteer && agentId ? (status.workers ?? []).find((w) => w.id === agentId) ?? null : null;
   if (callerSteer && (callerSteer.advisor ?? isAdvisorSlot(config, callerSteer.slot))) lines.push('You are an advisor steer: answer only, never coordinate or take over.');
   else if (callerSteer) {
-    lines.push(callerSteer.id === active?.id ? 'You are the active steer of this scope.' : 'You are not active: answer only, do not coordinate.', STEER_CHECKPOINT_RULE);
-  }
-  else if (callerWorker) lines.push(`You are worker "${clip(callerWorker.title, 100)}"; your owner is Steer ${callerWorker.owner ?? callerWorker.parentSlot ?? '?'} — continue from the checkpoint below.`);
+    lines.push(callerSteer.id === active?.id ? 'You are the active steer of this scope.' : 'You are not active: answer only, do not coordinate.');
+    if (!briefed) lines.push(STEER_CHECKPOINT_RULE);
+  } else if (callerWorker) lines.push(`You are worker "${clip(callerWorker.title, 100)}"; your owner is Steer ${callerWorker.owner ?? callerWorker.parentSlot ?? '?'} — continue from the checkpoint below.`);
   else lines.push('Caller unknown; treat this brief as read-only context.');
   if (callerWorker) {
     lines.push(WORKER_EFFICIENCY_LINE);
@@ -691,13 +693,15 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
     if (findings) lines.push(findings);
     return boundBrief(lines, { worker: true, truncated, budget });
   }
-  if (workerModel) lines.push(workerModel);
-  const findings = findingsPassage(promptOptions);
-  if (findings) lines.push(findings);
-  if (showSteerQuota) {
+  if (!briefed) {
+    if (workerModel) lines.push(workerModel);
+    const findings = findingsPassage(promptOptions);
+    if (findings) lines.push(findings);
+  }
+  if (showSteerQuota && !briefed) {
     const subject = agentId ? callerSteer : active;
     if (subject && !subject.superseded) lines.push(`Quota: ${showSteerQuota(subject)}`);
-  } else {
+  } else if (!briefed) {
     const quotaLine = active && formatQuotaLine(config, quotaSnapshot, { agent: active, warnPct: quotaWarnPct, zerosub, now: now() });
     if (quotaLine) lines.push(quotaLine);
   }
@@ -723,9 +727,11 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       lines.push(`! Checkpoint is stale: from epoch ${cp.epoch}, scope is at epoch ${status.state.epoch} — verify before continuing.`);
     }
     if (cp.interrupted && typeof cp.interrupted === 'object') {
-      lines.push(`! Interrupted: ${cp.interrupted.agentId ?? 'unknown agent'} at ${cp.interrupted.at ?? 'unknown time'} — last answer tail:`);
-      const excerpt = agents[cp.interrupted.agentId]?.interrupted?.excerpt;
-      lines.push(typeof excerpt === 'string' && excerpt ? clip(excerpt, 800) : '(no excerpt recorded)');
+      lines.push(`! Interrupted: ${cp.interrupted.agentId ?? 'unknown agent'} at ${cp.interrupted.at ?? 'unknown time'}${briefed ? '.' : ' — last answer tail:'}`);
+      if (!briefed) {
+        const excerpt = agents[cp.interrupted.agentId]?.interrupted?.excerpt;
+        lines.push(typeof excerpt === 'string' && excerpt ? clip(excerpt, 800) : '(no excerpt recorded)');
+      }
     }
   }
   if (assignments.length) {
@@ -747,7 +753,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       }
       if (pendingAssignments.length > 5) lines.push(`- … +${pendingAssignments.length - 5} more; inspect source assignments.`);
     }
-    if (processedCount > 0) {
+    if (processedCount > 0 && !briefed) {
       lines.push(`Outgoing assignments: ${processedCount} ${processedCount === 1 ? 'report' : 'reports'} processed.`);
     }
   }
@@ -777,7 +783,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   const supervised = new Map((status.openWorkers ?? []).map((e) => [e.id, e]));
   const registerOnly = [...supervised.values()].filter((e) => !workers.some((w) => w.id === e.id));
   if (!workers.length && !registerOnly.length) {
-    lines.push('Workers: none.');
+    if (!briefed) lines.push('Workers: none.');
   } else {
     lines.push('Workers (reuse by agent id):');
     for (const w of workers.slice(0, BRIEF_WORKERS_SHOWN)) {
@@ -798,7 +804,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
     lines.push('Open hub items:');
     for (const item of escalations.slice(0, 10)) lines.push(`- ${clip(item, 200)}`);
     if (escalations.length > 10) lines.push(`- … +${escalations.length - 10} more hub items`);
-  } else {
+  } else if (!briefed) {
     lines.push('Open hub items: none.');
   }
   // Domain routing (only when the scope has a domain or escalated to one, so
@@ -810,7 +816,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       lines.push(`Open domain items (escalated to the domain steer${domain ? ` ${domain}` : ''}):`);
       for (const item of domainItems.slice(0, 10)) lines.push(`- ${clip(item, 200)}`);
       if (domainItems.length > 10) lines.push(`- … +${domainItems.length - 10} more domain items`);
-    } else {
+    } else if (!briefed) {
       lines.push('Open domain items: none.');
     }
   }
@@ -844,6 +850,7 @@ function handoffWithBrief(status, args, { discovery, git, language, config = nul
     assignments: discovery?.assignmentRecords ?? [],
     budget: 5000,
     promptOptions,
+    briefed: args.briefed,
   });
   const line = language === 'de'
     ? `Der vorherige Steer wurde um ${at ?? 'unbekannter Zeit'} unterbrochen; Git-Stand vor dem Weitermachen prüfen.`
@@ -853,7 +860,7 @@ function handoffWithBrief(status, args, { discovery, git, language, config = nul
     (TEXT[language] ?? TEXT.en).active(args.to, args.from),
     ...(status.checkpoint?.interrupted ? [clip(line, 200)] : []),
     brief,
-    ...(args.lastMessage ? [(TEXT[language] ?? TEXT.en).hint(args.from.slot), clip(args.lastMessage, args.maxLastChars ?? 800)] : []),
+    ...(!args.briefed && args.lastMessage ? [(TEXT[language] ?? TEXT.en).hint(args.from.slot), clip(args.lastMessage, args.maxLastChars ?? 800)] : []),
   ]);
 }
 
@@ -941,8 +948,10 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
   if (!selfTakeover && BUSY.has(to.status)) throw new SwitchRefused(`Steer ${toSlot} is ${to.status}`);
   if (from && BUSY.has(from.status)) throw new SwitchRefused(`Active Steer ${from.slot} is ${from.status}; stop it or wait for its turn to end first`);
 
+  const targetEntry = discovery.mainWorkspace?.metadata?.[AGENTS_KEY]?.[to.id];
+  const briefed = !activation && hasSteerBrief(discovery.steers.labelled.find((agent) => agent.id === to.id), targetEntry);
   let lastMessage = null;
-  if (from && !activation) {
+  if (from && !activation && !briefed) {
     try {
       lastMessage = lastAssistantText(await client.agents.ref(from.id).timeline.refetch({ direction: 'tail', limit: 20 }));
     } catch {
@@ -951,7 +960,7 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
   }
   const fromInfo = from ?? { slot: expected.activeSteer, id: 'unknown' };
   const gitSnapshot = git && !activation ? readGitSnapshot(git, status.workspace.directory, status.checkpoint?.git ?? null) : null;
-  const packet = activation ? '' : handoffWithBrief(status, { from: fromInfo, to, epoch: expected.epoch, git: gitSnapshot, lastMessage, language }, { discovery, git, language, config, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
+  const packet = activation ? '' : handoffWithBrief(status, { from: fromInfo, to, epoch: expected.epoch, git: gitSnapshot, lastMessage, language, briefed }, { discovery, git, language, config, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
   const result = {
     repo: status.repo, workspaceId: status.workspace.id, from: fromInfo.slot, to: toSlot,
     fromId: from?.id ?? null, toId: to.id, epoch: expected.epoch + 1, packet,
@@ -996,6 +1005,9 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
     const liveTarget = scopeHolder({ agents, workspaceId: status.workspace.id, scopeId: expected.scope?.id ?? status.repo, slot: toSlot, aliases: discoveryScopeAliases(discovery) });
     if (isAdvisorSteer(config, liveTarget.labels, liveTarget.metadata)) throw new SwitchRefused(`Steer ${toSlot} is an advisor and cannot coordinate`);
     if (liveTarget.id !== to.id || (!selfTakeover && (BUSY.has(liveTarget.status) || liveTarget.activeTurn))) throw new SwitchRefused(`Steer ${toSlot} changed or is running; rerun the switch`);
+    if (briefed && !hasSteerBrief(liveTarget, entries[to.id])) {
+      throw new SwitchRefused('The target session changed while preparing the handoff. Preview the handoff again.');
+    }
     const wake = await activation?.check({ target: liveTarget, holder, entries, metadata });
     const admission = admitTarget ? await admitTarget(liveTarget) : steerPrivacyAdmission(config, liveTarget, discoveredRepoPublic(discovery));
     if (!admission.allowed) throw new SwitchRefused(`Steer ${toSlot} cannot receive a handoff: ${admission.reason}.`);

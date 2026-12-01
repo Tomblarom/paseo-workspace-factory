@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
-import { AGENTS_KEY } from "./core/agent-state.mjs";
+import { AGENTS_KEY, hasSteerBrief } from "./core/agent-state.mjs";
 import { readSteerAction, readCleanupAction, readEffectReceipt, effectReceiptKey, unsettledAccountMove, admittedAccountMoveReplan, actionEntry, newSteerAction, reconcileSteerSend } from "./core/steer-action.mjs";
 import { reconcileSteerAccountMove } from "./core/steer-account-move.mjs";
 import { actionFact, mergeActionFacts } from "./core/action-facts.mjs";
@@ -45,7 +45,7 @@ export interface SteerDeliveryDeps extends ZerosubSource, AdmissionDeps {
   getCleanupSettings?: () => Promise<CleanupSettings | null>;
   getResumeSettings?: () => Promise<ResumeClearSettings | null>;
   keepChatHistory?: () => Promise<boolean>;
-  buildBrief?: (paseo: any, workspaceId: string, agentId: string) => Promise<string>;
+  buildBrief?: (paseo: any, workspaceId: string, agentId: string, options?: { briefed?: boolean }) => Promise<string>;
   runCleanupFn?: typeof runCleanup;
   rewindClient?: typeof defaultCreateRewindClient;
   lock?: Lock;
@@ -781,9 +781,10 @@ export async function finishSteerDelivery(
       return deliverSteer(paseo, { ...input, actionId: pending.wakeId, text: pending.packet, renewalNote: pending.note,
         batch: pending.batch, sendOptions: pending.sendOptions, intent: pending.routing?.intent, epoch: pending.epoch ?? undefined }, deps);
     }
+    let snapshot: any;
     if (pending.phase !== "sent") {
       if (await assignmentIsQuiet(paseo, pending, input.workspaceId, deps)) return deferred("Assignment report waits for boot or drain.");
-      const snapshot = (await agent.refresh())?.agent;
+      snapshot = (await agent.refresh())?.agent;
       if (!snapshot || snapshot.archivedAt || snapshot.background === true) {
         return blocked("The delivery target is unavailable; its action remains recorded.", cleared);
       }
@@ -904,8 +905,10 @@ export async function finishSteerDelivery(
     try {
       if (pending.phase !== "sent") {
         const buildPacket = !sent.packet;
+        const briefed = buildPacket && pending.kind === "activate" && pending.renewal === "send" &&
+          hasSteerBrief(snapshot, entry);
         if (buildPacket) {
-          const brief = await deps.buildBrief?.(paseo, input.workspaceId, input.agentId);
+          const brief = await deps.buildBrief?.(paseo, input.workspaceId, input.agentId, briefed ? { briefed } : undefined);
           if (!brief) return { status: "pending", cleared, detail: "The renewed steer is waiting for its brief." };
           const full = pending.note ? `${brief}
 
@@ -929,7 +932,9 @@ ${pending.note}` : brief;
           }
         }
         if (!pending.attemptedAt && !await staleBatchStillValid(paseo, pending.batch)) return deferred("Worker events changed while preparing the brief.");
-        if (hasActiveAgentWork((await agent.refresh())?.agent, currentEntry)) return deferred();
+        const currentAgent = (await agent.refresh())?.agent;
+        if (hasActiveAgentWork(currentAgent, currentEntry)) return deferred();
+        if (briefed && !hasSteerBrief(currentAgent, currentEntry)) return deferred("The target session changed while preparing continuation.");
         if (buildPacket && !await changeEntry(paseo, input, lock, (current) => {
           const action = readSteerAction(current);
           if (action?.wakeId !== pending.wakeId || action.phase !== pending.phase ||
