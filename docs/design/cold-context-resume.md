@@ -216,10 +216,11 @@ New field `wsf.agents[id].needsResume = {reason, at}`, reasons `daemon-restart |
 
 Only real `user_message` entries are rewind points. A brief sent via `paseo send` from inside an agent (with `PASEO_AGENT_ID`) arrives as a `tool_call` (`paseo-agent-message`), and rewinding to it fails ("could not find user message"). The brief after a rewind therefore goes through `DaemonClient.sendMessage` with an explicit `messageId` and WITHOUT a caller agent id, so it arrives as `user_message` and the next refresh rewinds to exactly that brief. The brief's message id is recorded in `refreshed.briefMessageId` when it landed. (Keeping earlier agents' history in the tab is a later package; not implemented.)
 
-Reset Steer requires a usable rewind point. When rewind is unavailable, a
-separate Fresh preview can offer a replacement. The user confirms the route
-and archival of the previous agent. A rewind failure after dispatch is
-uncertain and leaves the brief available for recovery. A repeated reset
+Reset Steer offers a same-tab rewind when a usable rewind point is available
+and chat history retention is off. Otherwise its preview can offer a
+replacement. The user confirms the route and archival of the previous agent.
+A rewind failure after dispatch is uncertain and leaves the brief available
+for recovery. A repeated reset
 without an intervening turn is idempotent. The rewind adapter lives in
 [rewind.mjs](../../plugin/server/core/rewind.mjs).
 
