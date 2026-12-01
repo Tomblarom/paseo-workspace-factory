@@ -88,7 +88,9 @@ import {
   createPaseoCli,
   daemonPassword,
   lookupCreationReceipt,
+  parentOf,
   paseoBinary,
+  readPaseoAgents,
   readPaseoState,
 } from "./core/paseo.mjs";
 import { daemonHost, runtime } from "./core/runtime.mjs";
@@ -119,7 +121,6 @@ import { withWorkspaceLock } from "./core/lock.mjs";
 import { readZerosubStateSafe, resolveZerosub, zerosubAccountAliases, type ZerosubSource } from "./zerosub-runtime.js";
 import { readZerosubState } from "./core/zerosub.mjs";
 import { workerIdentityFromMetadata } from "../shared/supervise.js";
-import { RESET_KEEP_HISTORY_UNAVAILABLE } from "../shared/settings.js";
 import { filterStaleWorkerEvents } from "./worker-wakes.js";
 import { loadCatalog } from "./models-rpc.js";
 import { applySteerSettings, previewSteerSettings, revertSteerSettings } from "./steer-settings.js";
@@ -447,10 +448,15 @@ type FreshDeps = SteerDeliveryDeps & {
   readResetHistorySetting?: () => Promise<boolean>;
 };
 
-async function requireResetHistoryPermission(input: FreshInput, deps?: FreshDeps) {
-  if (input.resetQuota === undefined) return;
+async function readResetHistory(deps?: FreshDeps) {
   if (!deps?.readResetHistorySetting) throw new Error("Reset Steer could not read the chat history setting.");
-  if (await deps.readResetHistorySetting()) throw new Error(RESET_KEEP_HISTORY_UNAVAILABLE);
+  return deps.readResetHistorySetting();
+}
+
+function requireResetReplacementSafe(sourceId: unknown, agents: any[]) {
+  if (agents.some((agent) => parentOf(agent) === sourceId)) {
+    throw new Error("Reset would archive this steer while it still has attached agents. Finish or detach those agents before replacing the steer.");
+  }
 }
 
 async function freshPolicy(paseo: any, loader: ConfigLoader, deps: FreshDeps | undefined, discovery: any, config?: any) {
@@ -469,21 +475,21 @@ async function freshPolicy(paseo: any, loader: ConfigLoader, deps: FreshDeps | u
 }
 
 async function freshRpcOptions(input: FreshInput, paseo: any, loader: ConfigLoader, deps?: FreshDeps) {
-  await requireResetHistoryPermission(input, deps);
+  const resetting = input.resetQuota !== undefined;
+  const resetHistory = resetting ? await readResetHistory(deps) : null;
   const found = await discoverOne(paseo, loader, input.repo, input.workspaceId, input.workerId);
   const { config, discovery } = found;
   if (input.resetQuota !== undefined && (!input.slot || input.workerId)) {
     throw new Error("Reset Steer requires a steer slot.");
   }
-  const resetting = input.resetQuota !== undefined;
-  if (resetting && (input.keepChatHistory === true || input.provider || input.model)) {
-    throw new Error("Reset Steer rewinds this tab. Use /factory fresh to preview and confirm a replacement.");
+  if (resetting && (input.keepChatHistory !== undefined || input.provider || input.model)) {
+    throw new Error("Reset Steer uses the current chat history setting and provider route.");
   }
   const policy = await freshPolicy(paseo, loader, deps, discovery, config);
   const options: any = {
     client: paseo, discovery, config, slot: input.slot ?? null, workerId: input.workerId ?? null,
     provider: input.provider ?? null, model: input.model ?? null,
-    ...(resetting ? { requireRefreshMode: "rewind" } : input.keepChatHistory === true ? { requireRefreshMode: "new-agent" } : {}),
+    ...(resetHistory || input.keepChatHistory === true ? { requireRefreshMode: "new-agent" } : {}),
     git: createGit(), rewindClient: deps?.rewindClient ?? defaultCreateRewindClient,
     promptOptions: await loader.loadPromptOptions(paseo), admitTarget: freshPrivacyReader(paseo, loader, deps),
     quotaSnapshot: policy.quotaSnapshot, zerosub: policy.zerosub, repoPublic: policy.repoPublic,
@@ -491,7 +497,7 @@ async function freshRpcOptions(input: FreshInput, paseo: any, loader: ConfigLoad
     lookupReceipt: deps?.lookupFreshReceipt ?? lookupCreationReceipt,
     ...(deps?.lock ? { lock: deps.lock } : {}),
   };
-  return { ...found, options };
+  return { ...found, options, resetHistory };
 }
 
 async function confirmResetQuota(
@@ -516,6 +522,9 @@ export async function previewFresh(
 ): Promise<any> {
   const found = await freshRpcOptions(input, paseo, loader, deps);
   const dry: any = await freshSteer(found.options);
+  if (input.resetQuota !== undefined && dry.refreshMode === "new-agent") {
+    requireResetReplacementSafe(dry.from, found.snapshot.agents);
+  }
   await confirmResetQuota(input, dry.from, found, paseo, deps);
   const { scope, deprecatedAlias } = found;
   return {
@@ -597,7 +606,8 @@ export async function applyFresh(
   };
   const dry: any = await freshSteer(dryOptions);
   if (Boolean(input.archivePrevious) !== (dry.refreshMode === "new-agent")) {
-    throw new Error("Confirm the archive action shown in the Fresh preview.");
+    throw new Error(input.resetQuota === undefined ? "Confirm the archive action shown in the Fresh preview." :
+      "Something changed since the Reset Steer preview. Review the current rewind or archive action and confirm again.");
   }
   confirmPreview(dry);
   await confirmResetQuota(input, dry.from, found, paseo, deps);
@@ -610,8 +620,16 @@ export async function applyFresh(
     ...dryOptions, apply: true,
     confirmPreview: input.resetQuota === undefined ? confirmPreview : async (candidate: any) => {
       confirmPreview(candidate);
-      await requireResetHistoryPermission(input, deps);
+      if (await readResetHistory(deps) !== found.resetHistory) {
+        throw new Error("Something changed since the Reset Steer preview. Review the current chat history setting and confirm again.");
+      }
+      if (candidate.refreshMode === "new-agent") {
+        requireResetReplacementSafe(candidate.from, await readPaseoAgents(paseo));
+      }
     },
+    ...(input.resetQuota !== undefined && dry.refreshMode === "new-agent" ? {
+      beforeArchive: async (agentId: string) => requireResetReplacementSafe(agentId, await readPaseoAgents(paseo)),
+    } : {}),
     send: !stage,
     stageRewind: stage,
     ...(stage ? { stageReplacement: (args: { workspaceId: string; agentId: string; packet: string; epoch: number }) =>

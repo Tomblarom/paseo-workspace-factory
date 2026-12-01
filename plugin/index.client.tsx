@@ -177,9 +177,12 @@ export default function contribute(client: PluginClientContext) {
     { result, afterReset }: Awaited<ReturnType<typeof resetSteer>>,
   ) {
     const summary = result.idempotent ? "Steer already reset" : "Steer reset";
-    const chat = result.idempotent ? "" : "The context was reset in this tab.";
+    const chat = result.idempotent ? "" : result.refreshMode === "new-agent"
+      ? "A new steer tab was created and the previous chat was archived."
+      : "The context was reset in this tab.";
     const brief = result.idempotent ? "" : await briefResult(source.workspaceId, result, afterReset);
-    reportSteerResult(source, summary, [`${summary}.`, chat, brief].filter(Boolean).join(" "));
+    const destination = typeof result.to === "string" && result.to ? { ...source, agentId: result.to } : source;
+    reportSteerResult(destination, summary, [`${summary}.`, chat, brief].filter(Boolean).join(" "));
   }
 
   const steerActions = {

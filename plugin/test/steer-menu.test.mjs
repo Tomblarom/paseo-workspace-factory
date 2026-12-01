@@ -432,13 +432,18 @@ test("Reset applies the bound rewind using afterReset and stages at unknown or d
   }
 });
 
-test("Reset stops on a stale holder or a replacement preview", async () => {
+test("Reset refuses stale holders and explicitly confirms archiving for replacement previews", async () => {
   const source = self();
   const plan = { workspaceId: source.workspaceId, from: source.agentId, slot: source.slot,
     fingerprint: "reset-fingerprint", refreshMode: "rewind" };
   const apply = async () => assert.fail("reset applied");
   await assert.rejects(menu.resetSteer(source, { ...plan, from: "new-holder" }, "continue", apply, "available"), /steer changed/);
-  await assert.rejects(menu.resetSteer(source, { ...plan, refreshMode: "new-agent" }, "continue", apply, "available"), /preview and confirm a replacement/);
+  await menu.resetSteer(source, { ...plan, refreshMode: "new-agent" }, "continue", async (input) => {
+    assert.equal(input.archivePrevious, true);
+    assert.equal(input.fingerprint, plan.fingerprint);
+    assert.equal(input.deliver, "send");
+    return { applied: true, refreshMode: "new-agent" };
+  }, "available");
 });
 
 const menuSource = readFileSync(new URL("../client/steer-menu-content.tsx", import.meta.url), "utf8");
@@ -447,15 +452,15 @@ const workspaceStatusSource = readFileSync(new URL("../client/factory-workspace-
 
 test("the Reset dialog checks rewind availability and wires focusable Cancel and Reset buttons", () => {
   assert.match(menuSource, /queryFn:[\s\S]*?callPreview\(\{ workspaceId, slot: slot \?\? undefined, resetQuota \}\)/);
-  assert.match(menuSource, /canReset = plan\?\.refreshMode === "rewind"/);
+  assert.match(menuSource, /canReset = Boolean\(plan\)/);
   assert.match(menuSource, /<Pressable accessibilityRole="button" disabled=\{busy\} onPress=\{close\}[\s\S]*?>Cancel</);
-  assert.match(menuSource, /<Pressable accessibilityRole="button"[^]*?disabled=\{!canReset\}\s+onPress=\{\(\) => void confirmReset\(\)\}[^]*?>Reset</);
+  assert.match(menuSource, /<Pressable accessibilityRole="button"[^]*?disabled=\{!canReset\}\s+onPress=\{\(\) => void confirmReset\(\)\}[^]*?"Replace steer" : "Reset"/);
 });
 
-test("both reset dialogs surface history protection before any quota confirmation", () => {
-  assert.match(menuSource, /const blocked = keepHistory \? RESET_KEEP_HISTORY_UNAVAILABLE/);
+test("both reset dialogs show the confirmed effects and quota state", () => {
+  assert.match(menuSource, /preserves this conversation in the archive/);
   assert.match(menuSource, /\{failure \? \([\s\S]*?\) : plan && settings\.status === "ready" \? \([\s\S]*?resetQuotaConfirmationText/);
-  assert.match(workspaceStatusSource, /const blocked = historyBlocked \? RESET_KEEP_HISTORY_UNAVAILABLE/);
+  assert.match(workspaceStatusSource, /preserves this conversation in the archive/);
   assert.match(workspaceStatusSource, /details\?\.kind === "reset" && ready && !blocked && !error && !preview\.isFetching \? \([\s\S]*?resetQuotaConfirmationText/);
 });
 

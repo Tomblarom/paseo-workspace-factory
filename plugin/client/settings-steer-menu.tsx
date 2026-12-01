@@ -55,7 +55,7 @@ export function SteerMenuSettingsSection() {
         />
         <SettingsSwitch
           label="Keep chat history"
-          hint="Preserve steer chats during automatic delivery and cleanup. Reset Steer is unavailable on Paseo versions that require discarding messages."
+          hint="Preserve steer chats during automatic delivery and cleanup. Reset Steer opens a new tab and archives the current chat."
           value={values.keepChatHistory}
           onValueChange={(keepChatHistory) =>
             void save((current) => ({ ...current, keepChatHistory }))

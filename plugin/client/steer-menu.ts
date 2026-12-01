@@ -347,10 +347,8 @@ export async function resetSteer(
   if (plan.workspaceId !== workspaceId || plan.from !== agentId || plan.slot !== slot) {
     throw new Error("The steer changed. Open Reset Steer again for the current holder.");
   }
-  if (plan.refreshMode !== "rewind") {
-    throw new Error("An in-place rewind is unavailable. Use /factory fresh to preview and confirm a replacement.");
-  }
   const result = await apply({ workspaceId, slot, resetQuota, fingerprint: plan.fingerprint,
+    ...(plan.refreshMode === "new-agent" ? { archivePrevious: true } : {}),
     deliver: afterReset === "continue" && resetQuota === "available" ? "send" : "stage" });
   return { result, afterReset };
 }

@@ -7,7 +7,7 @@ import { Pressable, Text, View } from "react-native";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
 import { factoryFresh, factoryFreshPreview, factoryResume, factoryResumeApply, factoryStatus } from "../shared/factory.js";
 import { resumeFingerprint } from "../shared/preview.js";
-import { factorySteerMenuSettings, RESET_KEEP_HISTORY_UNAVAILABLE } from "../shared/settings.js";
+import { factorySteerMenuSettings } from "../shared/settings.js";
 import { ActivateSteer } from "./activate-steer.js";
 import type { FactoryResultStyles } from "./factory-panel.js";
 import {
@@ -25,7 +25,7 @@ import {
   type FactorySteerFeed,
   type WorkspaceStatus,
 } from "./factory-workspace-state.js";
-import { copyCurrentBrief, describeSteerMenu, handoffTargets, isExpiredPreviewError, normalizeAfterReset, quotaConfirmationText, resetQuotaConfirmationText, STEER_MENU_LABELS, steerQuotaConfirmation, type HandoffTarget } from "./steer-menu.js";
+import { copyCurrentBrief, describeSteerMenu, handoffTargets, isExpiredPreviewError, normalizeAfterReset, quotaConfirmationText, resetQuotaConfirmationText, resetSteer, STEER_MENU_LABELS, steerQuotaConfirmation, type HandoffTarget } from "./steer-menu.js";
 import { FactorySteerOperation } from "./factory-steer-operation.js";
 import type { SteerPillRow } from "./steer-pill.js";
 
@@ -144,14 +144,13 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
   const menuSettings = useSettings(factorySteerMenuSettings);
   const [renewedPreview, setRenewedPreview] = useState(false);
   const applying = useRef(false);
-  const historyBlocked = kind === "reset" && menuSettings.status === "ready" && menuSettings.values.keepChatHistory;
-  const blocked = historyBlocked ? RESET_KEEP_HISTORY_UNAVAILABLE :
-    liveSteer ? steerActionEligibility(liveSteer)[kind] : "This steer is no longer available.";
+  const keepHistory = kind === "reset" && menuSettings.status === "ready" && menuSettings.values.keepChatHistory;
+  const blocked = liveSteer ? steerActionEligibility(liveSteer)[kind] : "This steer is no longer available.";
   const ready = kind !== "reset" || menuSettings.status === "ready";
   const quota = liveSteer ? steerQuotaConfirmation(liveSteer) : null;
   const resetQuota = quota ?? "available";
   const preview = useQuery({
-    queryKey: ["workspace-factory", "steer-action", host.id, workspaceId, agentId, kind, resetQuota],
+    queryKey: ["workspace-factory", "steer-action", host.id, workspaceId, agentId, kind, resetQuota, keepHistory],
     queryFn: async () => {
       if (blocked || !liveSteer || !slot) throw new Error(blocked ?? "Steer slot is unavailable.");
       if (kind === "reset") {
@@ -159,7 +158,7 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
         if (details.workspaceId !== workspaceId || details.from !== agentId || details.slot !== slot) {
           throw new Error("The steer changed. Open Reset Steer again for the current holder.");
         }
-        if (details.refreshMode !== "rewind") {
+        if (details.refreshMode !== "rewind" && details.refreshMode !== "new-agent") {
           throw new Error("Factory could not verify how the reset would change this tab.");
         }
         return { kind, details } as const;
@@ -196,11 +195,11 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
       }
       const { details } = preview.data;
       const afterReset = normalizeAfterReset(menuSettings.status === "ready" ? menuSettings.values.afterReset : undefined);
-      const result = await callFresh({ workspaceId, slot: details.slot, fingerprint: details.fingerprint,
-        resetQuota, deliver: !quota && afterReset === "continue" ? "send" : "stage" });
+      const { result } = await resetSteer({ workspaceId, agentId, slot: details.slot }, details, afterReset, callFresh, resetQuota);
       const error = label(result.deliveryError) ?? label(result.stagingError);
       if (!result.applied && result.idempotent !== true) throw new Error(error ?? "Factory could not confirm the reset.");
-      const completed = result.idempotent ? "This reset was already applied." : "Steer reset.";
+      const completed = result.idempotent ? "This reset was already applied." :
+        result.refreshMode === "new-agent" ? "Replacement steer created. Previous chat archived." : "Steer reset.";
       return { tone: error ? "statusWarning" : "statusSuccess", stagedTo: result.staged ? result.stagedTo : null,
         detail: `${completed}${error ? ` ${error}` : result.staged ? " The continuation brief is staged."
           : result.delivered ? " The continuation brief was sent." : ""}` } as const;
@@ -234,7 +233,11 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
           {details?.kind === "reset" && ready && !blocked && !error && !preview.isFetching ? (
             <>
               {quota ? <Text style={styles.conflict}>{resetQuotaConfirmationText(quota, liveSteer)}</Text> : null}
-              <Text style={styles.body}>This rewinds the conversation and removes later messages from this tab.</Text>
+              <Text style={styles.body}>{details.details.refreshMode === "rewind"
+                ? "This rewinds the conversation and removes later messages from this tab."
+                : "This starts a new steer tab and preserves this conversation in the archive."}</Text>
+              {details.details.refreshMode === "new-agent" && typeof details.details.provider === "string" && typeof details.details.model === "string"
+                ? <Text style={styles.label}>{details.details.provider}/{details.details.model}. Paseo may use a different account.</Text> : null}
               <Text style={styles.label}>{details.details.packetChars.toLocaleString()} characters in the continuation brief
                 {details.details.checkpoint ? " · includes checkpoint" : ""}</Text>
               {details.details.warnings?.map((warning) => <Text key={warning} style={styles.conflict}>{warning}</Text>)}
@@ -247,7 +250,9 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
             </>
           ) : null}
           {details && !error && !blocked ? <Action theme={theme} icon={kind === "reset" ? "ListRestart" : "RotateCcw"}
-            title={confirmation.isPending ? "Applying…" : kind === "reset" ? "Confirm reset" : "Confirm resume"}
+            title={confirmation.isPending ? "Applying…" : details.kind === "reset"
+              ? details.details.refreshMode === "new-agent" ? "Replace steer" : "Confirm reset"
+              : "Confirm resume"}
             emphasized disabled={!ready || preview.isFetching || confirmation.isPending} onPress={() => {
               if (applying.current) return;
               applying.current = true;

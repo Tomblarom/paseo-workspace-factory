@@ -4,7 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useRef, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import { factoryFresh, factoryFreshPreview } from "../shared/factory.js";
-import { factorySteerMenuSettings, RESET_KEEP_HISTORY_UNAVAILABLE } from "../shared/settings.js";
+import { factorySteerMenuSettings } from "../shared/settings.js";
 import type { FactorySteerFeed } from "./factory-workspace-state.js";
 import { isExpiredPreviewError, normalizeAfterReset, resetQuotaConfirmationText, resetSteer, resetSteerBlock, steerQuotaConfirmation } from "./steer-menu.js";
 
@@ -23,20 +23,19 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
   const { rows, disconnected } = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
   const row = disconnected ? undefined : rows?.find((entry) => entry.agentId === agentId && entry.workspaceId === workspaceId);
   const keepHistory = settings.status === "ready" && settings.values.keepChatHistory;
-  const blocked = keepHistory ? RESET_KEEP_HISTORY_UNAVAILABLE :
-    row ? resetSteerBlock(row) : "This steer is no longer available.";
+  const blocked = row ? resetSteerBlock(row) : "This steer is no longer available.";
   const quota = row ? steerQuotaConfirmation(row) : null;
   const resetQuota = quota ?? "available";
   const slot = row?.slot;
   const preview = useQuery({
-    queryKey: ["workspace-factory", "reset-steer", host.id, workspaceId, agentId, slot, resetQuota],
+    queryKey: ["workspace-factory", "reset-steer", host.id, workspaceId, agentId, slot, resetQuota, keepHistory],
     queryFn: async () => {
       const plan = await callPreview({ workspaceId, slot: slot ?? undefined, resetQuota });
       if (plan.from !== agentId || plan.workspaceId !== workspaceId || plan.slot !== slot) {
         throw new Error("The steer changed. Open Reset Steer again for the current holder.");
       }
-      if (plan.refreshMode !== "rewind") {
-        throw new Error("An in-place rewind is unavailable. Use /factory fresh to preview and confirm a replacement.");
+      if (plan.refreshMode !== "rewind" && plan.refreshMode !== "new-agent") {
+        throw new Error("Factory could not verify how the reset would change this tab.");
       }
       return plan;
     },
@@ -48,11 +47,12 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
   });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [renewedPreview, setRenewedPreview] = useState(false);
   const running = useRef(false);
   const plan = preview.data;
-  const canReset = plan?.refreshMode === "rewind" && settings.status === "ready" && !preview.isFetching && !blocked && !busy;
+  const canReset = Boolean(plan) && settings.status === "ready" && !preview.isFetching && !preview.error && !blocked && !busy;
   const settingsError = settings.status === "error" || settings.status === "invalid" ? settings.error : null;
-  const failure = blocked ?? error ?? preview.error?.message ?? settingsError;
+  const failure = blocked ?? preview.error?.message ?? settingsError;
   const foreground = { color: theme.colors.foreground };
   const button = { minHeight: 36, paddingHorizontal: 12, borderRadius: 8, justifyContent: "center" } as const;
 
@@ -71,8 +71,12 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
       await onReset(source, outcome);
       close();
     } catch (thrown) {
-      setError(thrown instanceof Error ? thrown.message : String(thrown));
-      if (isExpiredPreviewError(thrown)) void preview.refetch();
+      if (isExpiredPreviewError(thrown)) {
+        setRenewedPreview(true);
+        void preview.refetch();
+      } else {
+        setError(thrown instanceof Error ? thrown.message : String(thrown));
+      }
     } finally {
       running.current = false;
       setBusy(false);
@@ -81,16 +85,23 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
 
   return (
     <View style={{ gap: 4 }}>
+      {error && !failure ? <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>{error}</Text> : null}
       {failure ? (
         <Text accessibilityRole="alert" style={{ color: theme.colors.statusDanger }}>{failure}</Text>
       ) : preview.isFetching ? (
-        <Text style={foreground}>Checking rewind availability…</Text>
+        <Text style={foreground}>Preparing reset preview…</Text>
       ) : plan && settings.status === "ready" ? (
         <>
+          {renewedPreview ? <Text style={foreground}>The preview changed. Review the new preview.</Text> : null}
           {quota ? <Text style={{ color: theme.colors.statusWarning }}>{resetQuotaConfirmationText(quota, row)}</Text> : null}
           <Text style={{ color: theme.colors.foregroundMuted }}>
-            This rewinds the conversation and removes later messages from this tab.
+            {plan.refreshMode === "rewind"
+              ? "This rewinds the conversation and removes later messages from this tab."
+              : "This starts a new steer tab and preserves this conversation in the archive."}
           </Text>
+          {plan.refreshMode === "new-agent" && typeof plan.provider === "string" && typeof plan.model === "string" ? (
+            <Text style={foreground}>{plan.provider}/{plan.model}. Paseo may use a different account.</Text>
+          ) : null}
         </>
       ) : null}
       <View style={{ flexDirection: "row", justifyContent: "flex-end", gap: 8 }}>
@@ -100,7 +111,7 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
         <Pressable accessibilityRole="button" accessibilityState={{ busy }} disabled={!canReset}
           onPress={() => void confirmReset()}
           style={[button, { backgroundColor: theme.colors.accent, opacity: canReset ? 1 : 0.55 }]}>
-          <Text style={{ color: theme.colors.accentForeground }}>Reset</Text>
+          <Text style={{ color: theme.colors.accentForeground }}>{plan?.refreshMode === "new-agent" ? "Replace steer" : "Reset"}</Text>
         </Pressable>
       </View>
     </View>

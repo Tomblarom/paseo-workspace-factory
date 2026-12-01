@@ -206,9 +206,6 @@ export const factoryResumeSettings = defineSettings({
   }),
 });
 
-export const RESET_KEEP_HISTORY_UNAVAILABLE =
-  "Keep chat history is on. This version of Paseo cannot start a new provider session in this tab while preserving the chat.";
-
 const steerMenuSchema = z.object({
   afterReset: z.enum(["continue", "composer", "wait"]).default("continue"),
   keepChatHistory: z.boolean().default(true),

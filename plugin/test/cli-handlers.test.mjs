@@ -1505,8 +1505,8 @@ test("Reset Steer rewinds the live proxy tuple in place and stages the brief at 
   }
 });
 
-test("Reset Steer refuses to rewind when the live setting keeps chat history", async () => {
-  const { world, workspace, active, paseo } = activationWorld();
+test("Reset Steer requires fresh confirmation when the chat history setting changes", async () => {
+  const { world, workspace, active, worker, paseo } = activationWorld();
   active.capabilities = { supportsRewindConversation: true };
   const context = { paseo };
   const input = { workspaceId: workspace.id, slot: "A", resetQuota: "unknown" };
@@ -1530,8 +1530,9 @@ test("Reset Steer refuses to rewind when the live setting keeps chat history", a
       };
     },
   };
-  const denied = /Keep chat history is on.*cannot start a new provider session in this tab/;
-  await assert.rejects(handlers.previewFresh(input, context, loader, deps), denied);
+  await assert.rejects(handlers.previewFresh(input, context, loader, deps), /still has attached agents/);
+  delete worker.labels[PARENT_LABEL];
+  assert.equal((await handlers.previewFresh(input, context, loader, deps)).refreshMode, "new-agent");
   await assert.rejects(handlers.previewFresh(input, context, loader, {
     ...deps, readResetHistorySetting: undefined,
   }), /could not read the chat history setting/);
@@ -1540,38 +1541,14 @@ test("Reset Steer refuses to rewind when the live setting keeps chat history", a
   assert.equal(preview.refreshMode, "rewind");
   const confirmation = { ...input, fingerprint: preview.fingerprint };
   keepHistory = true;
-  await assert.rejects(handlers.applyFresh(confirmation, context, loader, deps), denied);
+  await assert.rejects(handlers.applyFresh(confirmation, context, loader, deps), /current rewind or archive action/);
   assert.deepEqual(workspace.metadata, metadata);
   keepHistory = false;
   enableOnLastTimelineRead = true;
-  await assert.rejects(handlers.applyFresh(confirmation, context, loader, deps), denied);
+  await assert.rejects(handlers.applyFresh(confirmation, context, loader, deps), /chat history setting/);
   assert.equal(keepHistory, true);
   assert.deepEqual(workspace.metadata[METADATA_KEY], metadata[METADATA_KEY]);
   assert.equal(workspace.metadata[AGENTS_KEY]?.[active.id]?.action, null);
-  assert.equal(world.agents.length, 4);
-  assert.deepEqual(world.sent, []);
-});
-
-test("Reset without a rewind route requires a separate Fresh confirmation even with an existing replacement fingerprint", async () => {
-  const { world, workspace, active, paseo } = activationWorld();
-  active.capabilities = { supportsRewindConversation: false };
-  const deps = {
-    zerosub: null,
-    readResetHistorySetting: async () => false,
-    rewindClient: async () => assert.fail("the live capability rejects rewind before timeline lookup"),
-    lookupFreshReceipt: async () => assert.fail("neither preview nor Reset may start a replacement"),
-  };
-  const input = { workspaceId: workspace.id, slot: "A" };
-  const alternative = await handlers.previewFresh(input, { paseo }, loader, deps);
-  assert.equal(alternative.refreshMode, "new-agent");
-  await assert.rejects(handlers.previewFresh({ ...input, resetQuota: "unknown" }, { paseo }, loader, deps),
-    /in-place rewind is unavailable.*preview and confirm a replacement/);
-  await assert.rejects(handlers.applyFresh({ ...input, resetQuota: "unknown", fingerprint: alternative.fingerprint },
-    { paseo }, loader, deps), /in-place rewind is unavailable/);
-  await assert.rejects(handlers.applyFresh({ ...input, resetQuota: "unknown", keepChatHistory: true, fingerprint: alternative.fingerprint },
-    { paseo }, loader, deps), /Reset Steer rewinds this tab/);
-  assert.equal(workspace.metadata[METADATA_KEY].epoch, 3);
-  assert.equal(workspace.metadata[AGENTS_KEY], undefined);
   assert.equal(world.agents.length, 4);
   assert.deepEqual(world.sent, []);
 });
@@ -1594,8 +1571,10 @@ test("a worker Resume RPC with no rewind point preserves the worker and offers a
   assert.deepEqual(world.sent, []);
 });
 
-test("Fresh RPC can keep chat history by replacing a steer whose tab supports rewind", async () => {
-  const { world, workspace, active, paseo } = activationWorld();
+for (const keepHistory of [null, true, false]) test(`Fresh replacement with history policy ${keepHistory}`, async () => {
+  const { world, workspace, active, worker, paseo } = activationWorld();
+  if (keepHistory !== null) delete worker.labels[PARENT_LABEL];
+  active.capabilities = { supportsRewindConversation: keepHistory !== false };
   const created = [];
   const archived = [];
   world.archiveAgent = (agent) => { archived.push(agent.id); };
@@ -1608,23 +1587,36 @@ test("Fresh RPC can keep chat history by replacing a steer whose tab supports re
     return { refresh: async () => ({ agent }) };
   };
   const deps = {
-    rewindClient: async () => ({
-      fetchAgentTimeline: async () => ({ entries: [{ item: { type: "user_message", messageId: "point" } }] }),
-      rewindAgent: async () => assert.fail("The original chat must not be rewound"),
-    }),
+    readResetHistorySetting: async () => keepHistory,
+    rewindClient: async () => assert.fail("Replacement preview must skip rewind"),
     lookupFreshReceipt: async () => null,
   };
-  const input = { workspaceId: workspace.id, slot: "A", keepChatHistory: true };
+  const input = { workspaceId: workspace.id, slot: "A",
+    ...(keepHistory === null ? { keepChatHistory: true } : { resetQuota: "unknown" }) };
+  const confirmation = { ...input, deliver: "stage", archivePrevious: true };
   const preview = await handlers.previewFresh(input, { paseo }, loader, deps);
   assert.equal(preview.refreshMode, "new-agent");
   await assert.rejects(handlers.applyFresh({ ...input, fingerprint: preview.fingerprint }, { paseo }, loader, deps),
-    /Confirm the archive action/);
+    /Confirm the archive action|current rewind or archive action/);
   assert.equal(world.agents.length, 4);
   assert.deepEqual(archived, []);
-  await assert.rejects(handlers.applyFresh({ ...input, archivePrevious: true, keepChatHistory: false, fingerprint: preview.fingerprint },
+  await assert.rejects(handlers.applyFresh({ ...input, archivePrevious: true, fingerprint: "stale" },
     { paseo }, loader, deps), /Something changed|Confirm the archive action/);
-  const result = await handlers.applyFresh({ ...input, fingerprint: preview.fingerprint, deliver: "stage", archivePrevious: true },
-    { paseo }, loader, deps);
+  if (keepHistory !== null) {
+    worker.labels[PARENT_LABEL] = active.id;
+    await assert.rejects(handlers.applyFresh({ ...confirmation, fingerprint: preview.fingerprint }, { paseo }, loader, deps),
+      /still has attached agents/);
+    delete worker.labels[PARENT_LABEL];
+    let reads = 0;
+    await assert.rejects(handlers.applyFresh({ ...confirmation, fingerprint: preview.fingerprint }, { paseo }, loader, {
+      ...deps,
+      readResetHistorySetting: async () => ++reads === 1 ? keepHistory : !keepHistory,
+    }), /chat history setting/);
+    assert.deepEqual(created, []);
+    assert.deepEqual(archived, []);
+    assert.equal(workspace.metadata[AGENTS_KEY], undefined);
+  }
+  const result = await handlers.applyFresh({ ...confirmation, fingerprint: preview.fingerprint }, { paseo }, loader, deps);
   assert.equal(result.applied, true);
   assert.equal(result.refreshMode, "new-agent");
   assert.equal(result.to, "steer-replacement");
