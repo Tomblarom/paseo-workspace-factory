@@ -60,6 +60,7 @@ export interface SteerPillRow {
   advisor: boolean;
   active: boolean;
   activationEpoch: number | null;
+  activationMarkerOnly?: boolean;
   permissionNeeded: boolean;
   stagedBrief: boolean;
   successor: string | null;
@@ -149,6 +150,7 @@ export function steerRowsOf(event: unknown): SteerPillRow[] {
       advisor: row.advisor === true,
       active: row.active === true,
       activationEpoch: finiteOrNull(row.activationEpoch),
+      activationMarkerOnly: row.activationMarkerOnly === true,
       permissionNeeded: row.permissionNeeded === true,
       stagedBrief: row.stagedBrief === true,
       successor: textOrNull(row.successor),

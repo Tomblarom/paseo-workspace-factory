@@ -274,14 +274,14 @@ export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): Ste
   const targets = handoffTargets(rows, self.agentId);
   if (self.slot && self.scopeId && !self.advisor && self.activationEpoch != null) {
     const target = handoffTargets(rows, self.agentId, true).find((entry) => entry.agentId === self.agentId);
-    const disabled = target?.eligible !== true;
-    const quotaConfirmation = steerQuotaConfirmation(self);
-    const label = self.active ? STEER_MENU_LABELS.retryActivation : STEER_MENU_LABELS.activate;
+    const disabled = !self.activationMarkerOnly && target?.eligible !== true;
+    const quotaConfirmation = self.activationMarkerOnly ? null : steerQuotaConfirmation(self);
+    const label = self.active && !self.activationMarkerOnly ? STEER_MENU_LABELS.retryActivation : STEER_MENU_LABELS.activate;
     items.push({
       kind: "activate", id: "activate", icon: "ArrowRight", disabled, activationEpoch: self.activationEpoch,
       title: disabled ? `${label} (${target?.reason ?? "unavailable"})` : label,
       quotaConfirmation,
-      activationAlternatives: targets.filter((entry) => entry.eligible && entry.agentId !== self.agentId)
+      activationAlternatives: self.activationMarkerOnly ? [] : targets.filter((entry) => entry.eligible && entry.agentId !== self.agentId)
         .map(({ agentId, slot }) => ({ agentId, slot })),
     });
   }

@@ -67,6 +67,7 @@ export interface SteerFeedRow {
   advisor: boolean;
   active: boolean;
   activationEpoch: number | null;
+  activationMarkerOnly: boolean;
   permissionNeeded: boolean;
   /** A brief is staged for this tab (initialize it from the steer menu). */
   stagedBrief: boolean;
@@ -261,7 +262,7 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
     const active = agent.id === activeHolder;
     let activationEpoch: number | null = null;
     if (reads.epoch !== null && !agent.background && !parentOf(agent) && agent.workspaceId === reads.mainId) {
-      if (reads.activeSteer && slot !== reads.activeSteer) activationEpoch = reads.epoch;
+      if (active || reads.activeSteer && slot !== reads.activeSteer) activationEpoch = reads.epoch;
       if (active && action?.kind === "activate" && action.epoch === reads.epoch && action.phase !== "done" && reads.epoch > 0) {
         activationEpoch = reads.epoch - 1;
       }
@@ -290,6 +291,7 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
       advisor: slot !== null && isAdvisorSteer(deps.config, agent.labels, agent.metadata),
       active,
       activationEpoch,
+      activationMarkerOnly: active && activationEpoch === reads.epoch,
       permissionNeeded,
       stagedBrief: readStagedSteerBrief(entry) !== null,
       successor: null,

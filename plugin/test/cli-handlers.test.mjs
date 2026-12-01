@@ -398,6 +398,32 @@ function activationWorld() {
   return { world, workspace, active, target, worker, alternative, paseo, activate };
 }
 
+test("activating the current running steer only restores its title marker", async () => {
+  const { world, workspace, active, paseo } = activationWorld();
+  active.status = "running";
+  const before = structuredClone(workspace.metadata);
+  const renames = [];
+  const activate = () => handlers.activateSteer({
+    workspaceId: workspace.id, agentId: active.id, epoch: 3,
+  }, { paseo }, { ...loader, loadEffectiveConfig: async () => ({
+    ...CONFIG, steers: { ...CONFIG.steers, activeMarker: "▷" },
+  }) }, {
+    lock: async (_name, fn) => fn({ verify() {} }),
+    workerHandoverCli: (args) => {
+      renames.push(args);
+      active.title = args[4];
+    },
+    buildBrief: async () => assert.fail("marker repair needs no briefing"),
+    getZerosub: async () => assert.fail("marker repair needs no quota check"),
+  });
+  assert.equal((await activate()).status, "sent");
+  assert.equal(active.title, "▷ Steer A");
+  assert.equal((await activate()).status, "sent");
+  assert.equal(renames.length, 1);
+  assert.deepEqual(workspace.metadata, before);
+  assert.deepEqual(world.sent, []);
+});
+
 test("activation records the new open turn and settles transient contention after send", async () => {
   const { workspace, target, paseo, activate } = activationWorld();
   const { handleTurnBefore } = await import("../server/turn-hook.ts");
@@ -520,7 +546,7 @@ test("own-tab activation retries a lost delivery receipt with the same target, e
   assert.match(sends[0].text, /Check tests/);
   assert.match(sends[0].text, /Delegated build/);
   assert.equal(childMetadata[`${METADATA_KEY}.assignment`].reportActionId, "build-report");
-  assert.equal(collectSteerStates(world, {}).find((row) => row.agentId === target.id).activationEpoch, null);
+  assert.equal(collectSteerStates(world, {}).find((row) => row.agentId === target.id).activationEpoch, 4);
 });
 
 test("activation prepares the selected cold tab while another standby is ready", async () => {
@@ -646,7 +672,7 @@ test("activation refuses stale epochs, other workspaces, and non-steer or ambigu
   await assert.rejects(activate(target.id, 2), /authority changed/);
   await assert.rejects(activate(target.id, 3, "wks_other"), /Unknown workspace/);
   await assert.rejects(activate(worker.id), /no longer a live steer/);
-  await assert.rejects(activate(active.id), /already active/);
+  assert.equal((await activate(active.id)).status, "sent");
   assert.equal((await activate(alternative.id)).status, "sent");
   await assert.rejects(activate(target.id, 3), /authority changed/);
   world.agents.push({ ...target, id: "duplicate-b" });

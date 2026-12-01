@@ -64,7 +64,7 @@ import {
   withApplyLock,
 } from "./core/apply.mjs";
 import { assignmentCheckpointHash, assignScope, saveAssignmentPreview, withAssignmentConfirmation } from "./core/assign.mjs";
-import { discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords } from "./core/discovery.mjs";
+import { activeMarker, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords } from "./core/discovery.mjs";
 import { collectCleanupCandidates } from "./core/cleanup.mjs";
 import { isAdvisorSteer, isSensitiveProfile, workerPriority } from "./core/config.mjs";
 import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs";
@@ -78,7 +78,7 @@ import { planHash, WORKSPACE_REGISTRATION } from "./core/planner.mjs";
 import { defaultCreateRewindClient } from "./core/rewind.mjs";
 import { deliverSteerBrief, stageSteerBrief } from "./steer-brief.js";
 import { formatWorkersPruneText, formatWorkersText, pruneWorkerRegister, readWorkers, staleWorkerEntries, workersReport } from "./core/supervision.mjs";
-import { discoveryScopeAliases, scopeHolder } from "./core/scope-guard.mjs";
+import { discoveryScopeAliases, guardScope, scopeHolder } from "./core/scope-guard.mjs";
 import { readSteerAction } from "./core/steer-action.mjs";
 import { startScopedWorker } from "./core/workers.mjs";
 import { formatStatus, scopeCandidates, scopeRows } from "./core/scopes-view.mjs";
@@ -101,6 +101,7 @@ import { hasActiveAgentWork } from "./agent-context.js";
 import { defaultPickAddress, listScopes, scopeToEntry } from "./core/scope.mjs";
 import { AGENTS_KEY } from "./core/agent-state.mjs";
 import {
+  applyActiveMarker,
   buildResumeBrief,
   freshSteer,
   lastAssistantText,
@@ -117,7 +118,7 @@ import {
 import type { ConfigLoader, HostSettingsReader, HostSettingsState } from "./config.js";
 import { getQuotaSampledAt, getQuotaSnapshot } from "./quota.js";
 import { formatSteerQuota, shapeWorkspaceResources, type WorkspaceResources } from "./resources-rpc.js";
-import { withWorkspaceLock } from "./core/lock.mjs";
+import { withLock, workspaceLockName, withWorkspaceLock } from "./core/lock.mjs";
 import { readZerosubStateSafe, resolveZerosub, zerosubAccountAliases, type ZerosubSource } from "./zerosub-runtime.js";
 import { readZerosubState } from "./core/zerosub.mjs";
 import { workerIdentityFromMetadata } from "../shared/supervise.js";
@@ -1023,6 +1024,19 @@ async function applySteerActivation(
     slot: target.slot, aliases: discoveryScopeAliases(discovery) });
   if (live.id !== agentId || live.background || isAdvisorSteer(config, live.labels, live.metadata)) {
     throw new Error("Only a live coordinator steer can be activated in its own tab.");
+  }
+  if (scope.epoch === epoch && scope.activeSteer === target.slot &&
+      (!scope.activeAgentId || scope.activeAgentId === agentId)) {
+    return (delivery?.lock ?? withLock)(workspaceLockName(workspaceId), async (held: any) => {
+      const { holder } = await (guardScope as any)({ client: paseo, held, workspaceId,
+        scopeId: scope.scope?.id ?? status.repo, epoch, agentId, slot: target.slot,
+        aliases: discoveryScopeAliases(discovery), config });
+      held.verify();
+      const error = applyActiveMarker({ paseoCli: delivery?.workerHandoverCli ?? createPaseoCli(),
+        marker: activeMarker(config), mark: { id: agentId, slot: target.slot, title: holder.title }, unmark: null });
+      if (error) throw new Error(`Could not update the active steer title: ${error}`);
+      return { status: "sent", detail: `Steer ${target.slot} is active. Tab marker updated.` };
+    });
   }
   const deps = { ...delivery, confirmActivationQuota: input.confirmQuota, getConfig: () => loader.loadEffectiveConfig(),
     buildBrief: delivery?.buildBrief ?? createResumeBriefBuilder(loader, delivery) };

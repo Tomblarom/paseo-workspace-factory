@@ -1016,6 +1016,7 @@ const steerStateRow = z.looseObject({
   advisor: z.boolean().optional(),
   active: z.boolean().optional(),
   activationEpoch: z.number().int().nonnegative().nullable().optional(),
+  activationMarkerOnly: z.boolean().optional(),
   /** A permission request is waiting on this tab ("Review request"). */
   permissionNeeded: z.boolean().optional(),
   /** A brief is staged for this tab (initialize it from the steer menu). */

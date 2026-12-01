@@ -337,6 +337,16 @@ test("the active steer menu lists direct handover targets in slot order with con
   assert.deepEqual(reset, { kind: "reset", id: "reset", title: "Reset Steer", disabled: false, icon: "ListRestart" });
 });
 
+test("the active running steer can restore its marker without quota confirmation", () => {
+  const own = { ...self(), state: "running", liveStatus: "running", activationEpoch: 3,
+    activationMarkerOnly: true, quotaConfirmation: "depleted", limited: true };
+  const activation = menu.describeSteerMenu(own, [own]).find((entry) => entry.kind === "activate");
+  assert.equal(activation.title, "Activate Steer");
+  assert.equal(activation.disabled, false);
+  assert.equal(activation.quotaConfirmation, null);
+  assert.deepEqual(activation.activationAlternatives, []);
+});
+
 test("standby menus have a visible, disabled Handover action", () => {
   const standby = row("steer-b", { slot: "B", activationEpoch: 3, state: "needs-resume" });
   const items = menu.describeSteerMenu(standby, [self(), standby, row("steer-c", { slot: "C" })]);

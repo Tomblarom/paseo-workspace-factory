@@ -164,7 +164,9 @@ Every steer tab carries a Factory pill with its context state. The active
 steer's menu lists its Handover destinations with context, model, thinking
 and ZeroSub profile. When the target has processed its briefing in the current
 provider session, Handover sends the current checkpoint and coordination state
-without repeating the briefing instructions. A standby can use **Activate Steer**. **Reset Steer** opens
+without repeating the briefing instructions. **Activate Steer** on the controlling
+steer restores its tab-name marker, including during a running turn. A standby
+can use **Activate Steer** to take control. **Reset Steer** opens
 a confirmation in the Factory panel. It offers a same-tab rewind when one
 is available and **Keep chat history** is off. Otherwise it can offer a new
 steer tab and ask you to confirm archiving the outgoing tab with its chat.
