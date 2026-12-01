@@ -197,6 +197,17 @@ test("collapsed face shows slot and state with role, context and quota", () => {
   assert.equal(face.accessibilityLabel, "Steer A · Active · warm · 5,000 tokens");
 });
 
+test("a running turn takes priority over retained cold, unknown or large context in the pill", () => {
+  for (const warmth of ["warm", "cooling", "cold", "unknown"]) {
+    for (const large of [false, true]) {
+      const face = pill.faceFor(row("a1", { state: "running", liveStatus: "running", warmth, large }));
+      assert.equal(face.label, "A · running");
+      assert.equal(face.icon, "Activity");
+      assert.match(face.title, /Active · running/);
+    }
+  }
+});
+
 test("face title covers limited, awaiting and percent quota states", () => {
   const limited = pill.faceFor(
     row("b", { slot: "B", active: false, state: "limited", tokens: null, limited: true }),

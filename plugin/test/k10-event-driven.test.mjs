@@ -163,7 +163,7 @@ function countTimers(fn) {
 // One shared timer per feed type, immediate push on events.
 // ---------------------------------------------------------------------------
 
-test("steer subscribers share one timer and one observation of live tab renames", async () => {
+test("steer subscribers share one timer and observe live state and title changes", async () => {
   const { world, steer, paseo } = scopeWorld();
   world.workspaces[0].metadata[AGENTS_KEY] = {
     [steer.id]: { lastTurnEndedAt: new Date(NOW - 5 * MIN).toISOString() },
@@ -209,13 +209,19 @@ test("steer subscribers share one timer and one observation of live tab renames"
     assert.equal(first.pushes[0].steers[0].agentId, steer.id);
     assert.equal(watches, 1);
     const readsBefore = settingsReads;
-    agentUpdate({ ...steer, status: "running" });
+    steer.status = "running";
+    agentUpdate(steer);
     await flush();
-    assert.equal(settingsReads, readsBefore, "an update with the same title does not refresh");
+    assert.equal(settingsReads, readsBefore + 1, "native running updates refresh immediately");
+    assert.equal(first.pushes.at(-1).steers[0].state, "running");
+    assert.equal(second.pushes.at(-1).steers[0].state, "running");
+    agentUpdate(steer);
+    await flush();
+    assert.equal(settingsReads, readsBefore + 1, "unchanged snapshots do not refresh");
     steer.title = "Steer A · renamed";
     agentUpdate(steer);
     await flush();
-    assert.equal(settingsReads, readsBefore + 1);
+    assert.equal(settingsReads, readsBefore + 2);
     assert.equal(first.pushes.at(-1).steers[0].title, "Steer A · renamed");
     assert.equal(second.pushes.at(-1).steers[0].title, "Steer A · renamed");
     first.abort();

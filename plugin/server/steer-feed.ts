@@ -337,24 +337,31 @@ const steerPushes = new Set<(event: any) => Promise<void>>();
 let steerTimer: ReturnType<typeof setInterval> | null = null;
 let steerPaseo: PluginSubscriptionContext["paseo"] | null = null;
 let steerDeps: SteerServeDeps | null = null;
-let titleWatch: AbortController | null = null;
+let agentWatch: AbortController | null = null;
 let pushing = false;
 let refreshPending = false;
 
+/** Fields whose native updates can change the pill without a completed turn. */
+function steerAgentObservation(agent: any): string {
+  return JSON.stringify([agent.title, agent.status, agent.activeTurn, agent.pendingPermissions,
+    agent.provider, agent.model, agent.effectiveThinkingOptionId, agent.thinkingOptionId,
+    agent.options, agent.persistence?.sessionId, agent.lastUsage, agent.labels]);
+}
+
 /** Listen to the daemon's agent directory while the feed has subscribers. */
-async function watchSteerTitles(paseo: PluginSubscriptionContext["paseo"], signal: AbortSignal): Promise<void> {
+async function watchSteerAgents(paseo: PluginSubscriptionContext["paseo"], signal: AbortSignal): Promise<void> {
   try {
     const { subscription } = await paseo.agents.list({ scope: "active", sync: {}, subscribe: {}, signal });
     if (signal.aborted) {
       await subscription.release();
       return;
     }
-    const titles = new Map<string, string>();
+    const observed = new Map<string, string>();
     const unsubscribe = subscription.subscribe({
       snapshot({ entries }) {
-        titles.clear();
+        observed.clear();
         for (const { agent } of entries) {
-          if (agent.title && steerTitleSlot(agent.title)) titles.set(agent.id, agent.title);
+          if (agent.title && steerTitleSlot(agent.title)) observed.set(agent.id, steerAgentObservation(agent));
         }
         notifySteerFeed();
       },
@@ -362,12 +369,13 @@ async function watchSteerTitles(paseo: PluginSubscriptionContext["paseo"], signa
         if (message.type !== "agent_update") return;
         const update = message.payload;
         const id = update.kind === "upsert" ? update.agent.id : update.agentId;
-        const previous = titles.get(id);
+        const previous = observed.get(id);
         const title = update.kind === "upsert" && !update.agent.archivedAt ? update.agent.title : null;
-        const current = title && steerTitleSlot(title) ? title : undefined;
+        const current = update.kind === "upsert" && title && steerTitleSlot(title)
+          ? steerAgentObservation(update.agent) : undefined;
         if (previous === current) return;
-        if (current) titles.set(id, current);
-        else titles.delete(id);
+        if (current) observed.set(id, current);
+        else observed.delete(id);
         notifySteerFeed();
       },
     });
@@ -376,7 +384,7 @@ async function watchSteerTitles(paseo: PluginSubscriptionContext["paseo"], signa
       void subscription.release().catch(() => {});
     }, { once: true });
   } catch (error) {
-    if (!signal.aborted) console.error("[factory] steer title observation failed", error);
+    if (!signal.aborted) console.error("[factory] steer agent observation failed", error);
   }
 }
 
@@ -440,8 +448,8 @@ export function serveSteerSubscription(
   steerPushes.add(push);
   notifySteerFeed();
   if (!steerTimer) {
-    titleWatch = new AbortController();
-    void watchSteerTitles(context.paseo, titleWatch.signal);
+    agentWatch = new AbortController();
+    void watchSteerAgents(context.paseo, agentWatch.signal);
     steerTimer = setInterval(notifySteerFeed, deps.intervalMs ?? CACHE_CHECK_INTERVAL_MS);
     if (typeof (steerTimer as unknown as { unref?: unknown }).unref === "function") {
       (steerTimer as unknown as { unref: () => void }).unref();
@@ -454,8 +462,8 @@ export function serveSteerSubscription(
       if (steerPushes.size === 0 && steerTimer) {
         clearInterval(steerTimer);
         steerTimer = null;
-        titleWatch?.abort();
-        titleWatch = null;
+        agentWatch?.abort();
+        agentWatch = null;
       }
     },
     { once: true },

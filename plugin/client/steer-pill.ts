@@ -269,7 +269,9 @@ export function faceFor(row: SteerPillRow): SteerPillFace {
   const slot = row.slot ?? "?";
   const problem = steerMembershipProblem(row);
   if (problem) return { label: `${slot} · check steer`, title: problem, icon: "CircleAlert", accessibilityLabel: problem };
-  const context = steerContextFace(row);
+  const context = row.state === "running"
+    ? { state: "running", icon: STEER_PILL_ICONS.running }
+    : steerContextFace(row);
   const first = [`Steer ${slot}`, steerRole(row), pillStateWord(row.state)].join(" · ");
   const second = secondTitleLine(row);
   const title = second ? `${first}\n${second}` : first;
