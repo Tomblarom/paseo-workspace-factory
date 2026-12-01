@@ -92,7 +92,7 @@ Keep briefs short and aim for roughly 50 tool calls per bounded worker package. 
 
 ## Answer format
 
-The CHECKPOINT block is a real Markdown code block (triple backticks). Every factory-generated text (handoff, `switch`/`/factory fresh`/`assign` delivery) carries the checkpoint in this form, and every steer/worker answer ends with it:
+The CHECKPOINT block is a real Markdown code block (triple backticks). Every factory-generated text (handoff, `switch`/`/factory fresh`/`assign` delivery) carries the checkpoint in this form, and the final steer/worker reply of each turn ends with exactly one block. Progress updates stay checkpoint-free:
 
 ````text
 <short result>

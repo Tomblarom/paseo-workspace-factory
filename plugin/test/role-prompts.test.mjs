@@ -141,9 +141,16 @@ test('CLI name renders once per host: installed plugin CLI when known, else pase
   assert.equal(withFactoryCli(ADVISOR_ROLE_PROMPT, { pluginDir: '/srv/factory/plugin' }), ADVISOR_ROLE_PROMPT);
 });
 
+test('checkpoint instructions apply only to the final reply of a turn', () => {
+  assert.match(STEER_ROLE_PROMPT, /End only the final reply of each turn with one triple-backtick CHECKPOINT block/);
+  assert.match(STEER_ROLE_PROMPT, /Keep progress updates checkpoint-free/);
+  assert.match(WORKER_ROLE_PROMPT, /End only your final reply of each turn with one fenced CHECKPOINT block/);
+  assert.doesNotMatch(STEER_ROLE_PROMPT, /End task updates/);
+});
+
 test('steer and advisor texts end with the stable role-rules identifier', () => {
-  assert.equal(ROLE_RULES_ID, 'wsf-role-9');
-  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-9'));
+  assert.equal(ROLE_RULES_ID, 'wsf-role-10');
+  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-10'));
   assert.doesNotMatch(STEER_ROLE_PROMPT, /status <owner>\/<repo>/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory status`/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);

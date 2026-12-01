@@ -326,7 +326,7 @@ const TEXT = {
 
 /**
  * Renders checkpoint fields as the fenced CHECKPOINT block: the one form every
- * factory-generated text carries and every steer/worker answer must end with.
+ * factory-generated text carries and the final steer/worker reply of each turn must end with.
  * Field names stay fixed English so parseCheckpointBlock reads them back in any
  * handoff language; empty values become "none".
  */
@@ -337,7 +337,7 @@ const TEXT = {
  */
 export function checkpointRules({ reportTo = null } = {}) {
   return [
-    'Factory rules for this scope: end every answer that changes the task state with exactly this fenced block (keys in English, values in any language; status is done, partial or blocked):',
+    'Factory rules for this scope: end only the final reply of each turn with exactly one fenced block (keys in English, values in any language; status is done, partial or blocked):',
     '```text',
     'CHECKPOINT',
     'task: <one line>',
@@ -347,7 +347,7 @@ export function checkpointRules({ reportTo = null } = {}) {
     'status: done | partial | blocked',
     '```',
     'Do not replace it with a heading such as "## CHECKPOINT" or prose; the factory parses this block.',
-    'Tell every worker you start to end its answer with the same block (status included), and archive a worker once you have accepted its result.',
+    'Keep progress updates checkpoint-free. Tell every worker to end only its final reply with the same block (status included), and archive it once accepted.',
     ...(reportTo ? [`When the status is done or blocked, the factory sends this block to the requester ${reportTo} automatically; do not message it yourself.`] : []),
   ].join('\n');
 }
