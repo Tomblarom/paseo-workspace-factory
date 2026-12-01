@@ -102,6 +102,7 @@ test('brief header names scope, role and activity', () => {
   const active = buildResumeBrief(status, { agentId: steers.A.id, scope, now: () => NOW, promptOptions: { factoryRoot: '/srv/factory' } });
   assert.match(active, new RegExp(`Resume brief for ${REPO.replace('/', '\\/')} \\(github\\) · epoch 3 · active steer A`));
   assert.match(active, /You are the active steer of this scope\./);
+  assert.match(active, /triple-backtick CHECKPOINT block.*task:, tests:, blockers:, next:/);
   assert.match(active, /FINDINGS\.md/);
   const withoutFindings = buildResumeBrief(status, { promptOptions: { findingsInPrompts: false } });
   assert.doesNotMatch(withoutFindings, /FINDINGS\.md/);
@@ -352,6 +353,7 @@ test('handoff and refresh bound the packet while keeping the checkpoint, paths a
   const args = { from: { id: 'a', slot: 'A' }, to: { id: 'b', slot: 'B' }, epoch: 3, git: { branch: 'main', sha: 'abc', changes: 1, paths: ['src/board.ts'] } };
   for (const packet of [buildHandoff(status, args), buildRefreshPacket(status, { ...args, kind: 'steer', slot: 'A' })]) {
     assert.ok(packet.length <= BRIEF_BUDGET);
+    assert.match(packet, /triple-backtick CHECKPOINT block.*task:, tests:, blockers:, next:/);
     assert.match(packet, /See the stored scope CHECKPOINT/);
     assert.match(packet, /\[…brief truncated to 6000 characters\]$/);
     assert.match(packet, /src\/board\.ts/);
@@ -508,6 +510,7 @@ test('switch handoff carries a single brief for interruptions or recorded assign
   });
   const dry = await runSwitch({ client: fakeClient(world), discovery: discoveryOf(world), toSlot: 'B', git: fakeGit({}), lock: noLock, promptOptions: { factoryRoot: '/srv/factory' } });
   assert.match(dry.packet, /Previous steer was interrupted at .*; verify git state before continuing\./);
+  assert.match(dry.packet, /triple-backtick CHECKPOINT block.*task:, tests:, blockers:, next:/);
   assert.equal((dry.packet.match(/Task checkpoint/g) ?? []).length, 1);
   assert.match(dry.packet, /Resume brief for/);
   assert.match(dry.packet, /epoch 4 · active steer B/);

@@ -26,6 +26,7 @@ import { parseCheckpointBlock } from '../../shared/checkpoint-block.mjs';
 import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
 import { readRewindPoint, rewindAndBrief } from './rewind.mjs';
+import { STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
 import { findingsPassage } from './findings.mjs';
 import { readSteerAction, readStagedSteerBrief, readCleanupAction, readEffectReceipt, effectReceiptKey, actionEntry, newSteerAction, reconcileSteerSend, unsettledAccountMove } from './steer-action.mjs';
 import { actionFact } from './action-facts.mjs';
@@ -427,7 +428,7 @@ function appendCheckpointGitNotice(lines, checkpoint, git, text) {
  */
 export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLastChars = 800, language = 'en', workerModel = null, promptOptions, budget }) {
   const t = TEXT[language] ?? TEXT.en;
-  const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : t.noGit, 220)];
+  const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), STEER_CHECKPOINT_RULE, clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : t.noGit, 220)];
   const truncated = packetCheckpoint(lines, status.checkpoint, epoch, t);
   appendCheckpointGitNotice(lines, status.checkpoint, git, t);
   appendPacketPaths(lines, git);
@@ -482,6 +483,7 @@ export function buildRefreshPacket(status, { kind, slot = null, owner = null, ti
     git ? t.git(git) : t.noGit,
   ].map((line) => clip(line, 450));
   if (kind === 'worker') lines.push(WORKER_EFFICIENCY_LINE);
+  else if (!from.advisor) lines.splice(2, 0, STEER_CHECKPOINT_RULE);
   const worker = kind === 'worker' ? workerCheckpoint(status, from.id, { note, lastMessage, interrupted }) : null;
   const truncated = worker ? appendWorkerCheckpoint(lines, worker, t, epoch) : packetCheckpoint(lines, status.checkpoint, epoch, t);
   if (!worker) appendCheckpointGitNotice(lines, status.checkpoint, git, t);
@@ -675,8 +677,9 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   const callerSteer = agentId ? status.steers.find((s) => s.id === agentId) ?? null : null;
   const callerWorker = !callerSteer && agentId ? (status.workers ?? []).find((w) => w.id === agentId) ?? null : null;
   if (callerSteer && (callerSteer.advisor ?? isAdvisorSlot(config, callerSteer.slot))) lines.push('You are an advisor steer: answer only, never coordinate or take over.');
-  else if (callerSteer && callerSteer.id === active?.id) lines.push('You are the active steer of this scope.');
-  else if (callerSteer) lines.push('You are not active: answer only, do not coordinate.');
+  else if (callerSteer) {
+    lines.push(callerSteer.id === active?.id ? 'You are the active steer of this scope.' : 'You are not active: answer only, do not coordinate.', STEER_CHECKPOINT_RULE);
+  }
   else if (callerWorker) lines.push(`You are worker "${clip(callerWorker.title, 100)}"; your owner is Steer ${callerWorker.owner ?? callerWorker.parentSlot ?? '?'} — continue from the checkpoint below.`);
   else lines.push('Caller unknown; treat this brief as read-only context.');
   if (callerWorker) {

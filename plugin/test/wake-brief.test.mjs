@@ -441,14 +441,14 @@ test("wake and resume briefs distinguish completed, incomplete, actionable and u
   ];
   for (const [fields, en, de] of cases) {
     status.checkpoint = { task: "Test handover", ...fields };
-    const brief = buildResumeBrief(status, { agentId: steer.id, budget: 650 });
+    const brief = buildResumeBrief(status, { agentId: steer.id, budget: 825 });
     assert.match(brief.split("\n").find((line) => line.startsWith("- Next step:")), en);
     assert.match(brief, new RegExp(workerId + ".*missing assignment"));
     assert.match(brief, /stale-worker.*missing assignment/);
-    assert.ok(brief.length <= 650);
-    const packet = buildRefreshPacket(status, { kind: "steer", slot: "A", from: steer, to: steer, epoch: 3, rewound: true, language: "de", budget: 1000 });
+    assert.ok(brief.length <= 825);
+    const packet = buildRefreshPacket(status, { kind: "steer", slot: "A", from: steer, to: steer, epoch: 3, rewound: true, language: "de" });
     assert.match(packet.split("\n").find((line) => line.startsWith("- Nächster Schritt:")), de);
-    assert.ok(packet.length <= 1000);
+    assert.ok(packet.length <= 1175);
     const wake = formatWakeMessage({ scopeId: REPO, epoch: 3, events: [{ workerId, state: "done" }], metadata: { [CHECKPOINT_KEY]: status.checkpoint } });
     assert.match(wake, /result reported/);
     if (en.test("Derive the next step") || en.test("User decision needed")) assert.match(wake, en);
