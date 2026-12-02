@@ -1042,6 +1042,7 @@ const steerStateRow = z.looseObject({
     "limited",
     "waiting",
     "needs-resume",
+    "resetted",
     "ready",
     "cold",
     "large",

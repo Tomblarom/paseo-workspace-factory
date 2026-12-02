@@ -8,6 +8,7 @@ import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const { collectSteerStates } = await import("../server/steer-feed.ts");
+const { factorySteers } = await import("../shared/factory.ts");
 const { steerRowsOf } = await import("../client/steer-pill.ts");
 const { applySteerTitleLabels } = await import("../server/steer-title-labels.ts");
 const { CLEANUP_DEFAULTS } = await import("../shared/idle-cleanup.ts");
@@ -389,4 +390,24 @@ test("rows sort by scope, slot and agent", () => {
     ),
   );
   assert.deepEqual(rows.map((row) => row.agentId), ["steer-a1", "steer-a2", "steer-b"]);
+});
+
+
+test("verified reset remains resetted until another turn, empty sessions stay ready", () => {
+  const entry = { ...TURN, action: { kind: "memory", phase: "done", wakeId: "reset", facts: { cleared: { at: iso(NOW - MIN) }, actionVerified: true } } };
+  const resetFeed = (entry, status = "idle") => feed(paseoState([agent("steer-a", { status })], { entries: { "steer-a": entry } }))[0];
+  assert.equal(resetFeed(entry).state, "resetted");
+  assert.equal(factorySteers.event.safeParse({ steers: [resetFeed(entry)], updatedAt: iso(NOW) }).success, true);
+  assert.equal(resetFeed({ ...entry, lastTurnEndedAt: null }).state, "resetted");
+  assert.equal(resetFeed(entry, "running").state, "running");
+  assert.equal(resetFeed({ ...entry, lastTurnEndedAt: iso(NOW) }).state, "warm");
+  assert.equal(resetFeed({}).state, "ready");
+});
+
+
+test("replacement reset evidence survives composer transfer and expires after a turn", () => {
+  const entry = { action: { kind: "memory", phase: "done", wakeId: "reset", facts: { refreshed: { at: iso(NOW - MIN), mode: "new-agent" } } } };
+  const state = (entry) => feed(paseoState([agent("replacement")], { entries: { replacement: entry } }))[0].state;
+  assert.equal(state(entry), "resetted");
+  assert.equal(state({ ...entry, lastTurnEndedAt: iso(NOW) }), "warm");
 });

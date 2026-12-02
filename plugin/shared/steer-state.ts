@@ -32,6 +32,7 @@ export const STEER_STATES = [
   "limited",
   "waiting",
   "needs-resume",
+  "resetted",
   "ready",
   "cold",
   "large",
@@ -48,6 +49,7 @@ export const STEER_STATE_LABELS: Record<SteerFaceState, string> = {
   limited: "Limited",
   waiting: "Waiting",
   "needs-resume": "Needs resume",
+  resetted: "Resetted",
   ready: "Ready",
   cold: "Cold",
   large: "Large",
@@ -842,10 +844,13 @@ export function projectSteer(input: SteerProjectionInput): SteerProjection {
     else if (needsResume === "limit") detail = "Usage limit hit · recovery pending";
     return finish("needs-resume", detail, "preview-recovery");
   }
-  if (input.historyFree === true || input.resetAwaitingBrief === true) {
+  if (input.resetAwaitingBrief === true) {
+    return finish("resetted", "Context reset · brief to stage", "focus-or-deliver");
+  }
+  if (input.historyFree === true) {
     return finish(
       "ready",
-      input.historyFree === true ? "Empty session · ready" : "Context reset · brief to stage",
+      "Empty session · ready",
       "focus-or-deliver",
     );
   }

@@ -1683,6 +1683,14 @@ async function finishFreshReplacement({ client, workspaceId, sourceId, result, s
     result.stageId = stageId;
   }
   await archiveFreshSource(client, sourceId, beforeArchive);
+  try {
+    await retryOnLockBusy(() => updateAgentEntry({ client, workspaceId, agentId, lock, patch: (entry) =>
+      entry?.lastTurnEndedAt || actionFact(entry, 'refreshed')?.mode === 'new-agent' ? null
+        : { refreshed: { at: new Date().toISOString(), mode: 'new-agent' } },
+    }));
+  } catch (error) {
+    result.resetStatusError = error.message;
+  }
   if (actionId) {
     try {
       const delivery = await reconcileFreshDelivery({ client, workspaceId, agentId, actionId, lock, checkPrivacy });

@@ -193,6 +193,7 @@ export const STEER_PILL_ICONS: Record<SteerFaceState, string> = {
   limited: "Gauge",
   waiting: "Clock",
   "needs-resume": "RotateCcw",
+  resetted: "RotateCcw",
   ready: "CircleCheck",
   cold: "Snowflake",
   large: "Layers",
@@ -271,8 +272,8 @@ export function faceFor(row: SteerPillRow): SteerPillFace {
   const slot = row.slot ?? "?";
   const problem = steerMembershipProblem(row);
   if (problem) return { label: `${slot} · check steer`, title: problem, icon: "CircleAlert", accessibilityLabel: problem };
-  const context = row.state === "running"
-    ? { state: "running", icon: STEER_PILL_ICONS.running }
+  const context = row.state === "running" || row.state === "resetted"
+    ? { state: row.state, icon: STEER_PILL_ICONS[row.state] }
     : steerContextFace(row);
   const first = [`Steer ${slot}`, steerRole(row), pillStateWord(row.state)].join(" · ");
   const second = secondTitleLine(row);
@@ -321,6 +322,7 @@ export function steerStateColor(
     case "large":
     case "cooling":
       return colors.statusWarning;
+    case "resetted":
     case "ready":
     case "warm":
       return colors.statusSuccess;

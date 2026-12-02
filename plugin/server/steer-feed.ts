@@ -1,3 +1,4 @@
+import { actionFact } from "./core/action-facts.mjs";
 import { readStagedSteerBrief, readSteerAction } from "./core/steer-action.mjs";
 // Host-wide steer-state feed (docs/design/steer-menu.md, step 1): one small
 // projection per known steer tab for the persistent composer pill (the pill
@@ -218,6 +219,10 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
     const needsResume = isNeedsResumeReason(asRecord(entry?.needsResume)?.reason)
       ? ((asRecord(entry?.needsResume)?.reason as "daemon-restart" | "limit" | "failed" | "cold"))
       : null;
+    const refreshed = asRecord(actionFact(entry, "refreshed"));
+    const replacementReset = refreshed?.mode === "new-agent" &&
+      typeof refreshed.at === "string" &&
+      (lastTurnEndedAt === null || Date.parse(refreshed.at) >= Date.parse(lastTurnEndedAt));
     const projection = projectSteer({
       membership,
       liveStatus: status,
@@ -227,7 +232,7 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
       freshHint: status === "idle" ? currentFreshHint(entry) : null,
       queuedWake: queuedWakeFor(agent.id),
       historyFree: lastTurnEndedAt === null && !openTurn && status === "idle",
-      resetAwaitingBrief: cleanedAfter && !context.pendingOperation && !openTurn && status === "idle",
+      resetAwaitingBrief: (cleanedAfter || replacementReset) && !context.pendingOperation && !openTurn && status === "idle",
       needsResume,
       needsResumeAt: typeof asRecord(entry?.needsResume)?.at === "string"
         ? (asRecord(entry?.needsResume)?.at as string)

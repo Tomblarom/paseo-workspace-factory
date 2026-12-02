@@ -56,7 +56,7 @@ function exhaustedPool(over = {}) {
 // ---------------------------------------------------------------------------
 
 test("face priority follows the state table top to bottom", () => {
-  // Cold, large context with a staged reset: Ready and below lose to it.
+  // Verified reset takes priority over stale context size and cache age.
   const low = {
     lastTurnEndedAt: iso(NOW - 60 * MIN),
     liveUsedTokens: 70000,
@@ -67,7 +67,7 @@ test("face priority follows the state table top to bottom", () => {
     ["limited", { ...low, needsResume: "failed", queuedWake: true, ...exhaustedPool() }, "handoff-or-reset"],
     ["waiting", { ...low, needsResume: "failed", queuedWake: true }, "view-operation"],
     ["needs-resume", { ...low, needsResume: "failed" }, "preview-recovery"],
-    ["ready", low, "focus-or-deliver"],
+    ["resetted", low, "focus-or-deliver"],
   ];
   for (const [state, over, action] of cases) {
     const got = projectSteer(base(over));

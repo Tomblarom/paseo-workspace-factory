@@ -103,6 +103,9 @@ function fakeClient(world) {
     refresh: async () => structuredClone(findWs(id)),
     setMetadata: async (patch) => {
       world.calls.push(['workspace.setMetadata', id, patch]);
+      if (world.hooks?.resetMarkerFails && Object.values(patch[AGENTS_KEY] ?? {}).some((entry) => entry.action?.facts?.refreshed?.mode === 'new-agent')) {
+        throw new Error('reset marker write failed');
+      }
       Object.assign(findWs(id).metadata, structuredClone(patch));
     },
     agents: {
@@ -347,6 +350,7 @@ test('fresh with send:false creates without sending and returns the packet', asy
   assert.ok(applied.packet.length > 0);
   assert.deepEqual(world.calls.filter((c) => c[0] === 'agent.send'), []);
   assert.notEqual(applied.to, steers.A.id);
+  assert.equal(world.workspaces[0].metadata[AGENTS_KEY][applied.to].action.facts.refreshed.mode, 'new-agent');
 });
 
 test('fresh --slot honors send:false and notifyPrevious:false', async () => {
@@ -451,4 +455,20 @@ test('switch commits the target handoff intent in the epoch write before deliver
   assert.equal(ws.metadata['wsf.agents'][steers.B.id].action.phase, 'reserved');
   assert.match(result.deliveryError, /connection lost/);
   assert.equal(sendsTo(world, steers.B.id).length, 0);
+});
+
+
+test('replacement marker recording failure preserves the completed reset and brief delivery', async () => {
+  const world = makeWorld();
+  const { steers } = provisioned(world);
+  world.hooks = { resetMarkerFails: true };
+  const applied = await freshSteer({ archivePrevious: true, paseoCli: fakePaseoCli(world),
+    client: fakeClient(world), discovery: discoveryOf(world), config: CONFIG, apply: true,
+    git: fakeGit(), lock: testLock, lookupReceipt: fakeLookup(world), language: 'en',
+  });
+  assert.equal(applied.applied, true);
+  assert.equal(applied.delivered, true);
+  assert.match(applied.resetStatusError, /reset marker write failed/);
+  assert.ok(world.agents.find((agent) => agent.id === steers.A.id).archivedAt);
+  assert.equal(sendsTo(world, applied.to).length, 1);
 });

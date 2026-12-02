@@ -260,6 +260,7 @@ test("face icons pin one Lucide name per state-table row", () => {
     limited: "Gauge",
     waiting: "Clock",
     "needs-resume": "RotateCcw",
+    resetted: "RotateCcw",
     ready: "CircleCheck",
     cold: "Snowflake",
     large: "Layers",
@@ -681,4 +682,12 @@ test("new UI text and pill summaries are English", () => {
   ]) {
     assert.ok(submitSource.includes(english), `factory-submit.ts contains ${english}`);
   }
+});
+
+
+test("verified reset is visible without cache usage and running replaces it", () => {
+  const reset = row("a", { state: "resetted", warmth: "unknown", tokens: null });
+  assert.equal(pill.faceFor(reset).label, "A · resetted");
+  assert.equal(pill.faceFor(reset).icon, "RotateCcw");
+  assert.equal(pill.faceFor({ ...reset, state: "running" }).label, "A · running");
 });

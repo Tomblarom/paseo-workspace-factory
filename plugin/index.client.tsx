@@ -151,24 +151,27 @@ export default function contribute(client: PluginClientContext) {
     stagedTo?: string | null;
     deliveryError?: unknown;
     stagingError?: unknown;
-  }, afterReset: AfterReset): Promise<string> {
-    if (result.delivered) return "The continuation brief was sent.";
+    resetStatusError?: unknown;
+  }, afterReset: AfterReset): Promise<{ detail: string; failed: boolean }> {
+    const warning = result.resetStatusError;
+    const feedback = (detail: string) => ({ detail: [detail, warning].filter(Boolean).join(" "), failed: Boolean(warning) });
     const error = result.deliveryError ?? result.stagingError;
+    if (result.delivered && !error) return feedback("The continuation brief was sent.");
     const { stageId, stagedTo } = result;
-    if (!stageId || !stagedTo) return String(error ?? "");
+    if (!stageId || !stagedTo) return { detail: String(error ?? warning ?? ""), failed: Boolean(error ?? warning) };
     const staged = "Review the staged brief in Factory.";
-    if (error) return `${error} ${staged}`;
-    if (afterReset !== "composer") return staged;
+    if (error) return { detail: `${error} ${staged}`, failed: true };
+    if (afterReset !== "composer") return feedback(staged);
     const composer = () => client.composers({ agentId: stagedTo })[0];
-    if (!composer()) return staged;
+    if (!composer()) return feedback(staged);
     try {
       const claimId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36)}`;
       await transferStagedBrief((input) => client.rpc(factorySteerBrief, input),
         { workspaceId, agentId: stagedTo, stageId, epoch: result.epoch }, composer, { claimId, placed: false }, true);
       void composer()?.focus().catch(() => {});
-      return "The continuation brief was placed in the destination composer.";
+      return feedback("The continuation brief was placed in the destination composer.");
     } catch (thrown) {
-      return `${thrown instanceof Error ? thrown.message : String(thrown)} ${staged}`;
+      return { detail: `${thrown instanceof Error ? thrown.message : String(thrown)} ${staged}`, failed: true };
     }
   }
 
@@ -176,13 +179,12 @@ export default function contribute(client: PluginClientContext) {
     source: Pick<SteerPillRow, "workspaceId" | "agentId">,
     { result, afterReset }: Awaited<ReturnType<typeof resetSteer>>,
   ) {
-    const summary = result.idempotent ? "Steer already reset" : "Steer reset";
-    const chat = result.idempotent ? "" : result.refreshMode === "new-agent"
-      ? "A new steer tab was created and the previous chat was archived."
-      : "The context was reset in this tab.";
-    const brief = result.idempotent ? "" : await briefResult(source.workspaceId, result, afterReset);
-    const destination = typeof result.to === "string" && result.to ? { ...source, agentId: result.to } : source;
-    reportSteerResult(destination, summary, [`${summary}.`, chat, brief].filter(Boolean).join(" "));
+    if (result.idempotent) return;
+    const brief = await briefResult(source.workspaceId, result, afterReset);
+    if (brief.failed) {
+      const destination = typeof result.to === "string" && result.to ? { ...source, agentId: result.to } : source;
+      reportSteerResult(destination, "Continuation needs attention", brief.detail);
+    }
   }
 
   const steerActions = {
@@ -200,7 +202,7 @@ export default function contribute(client: PluginClientContext) {
         const detail = result.workerHandoverPending ? "Worker transfer is pending."
           : result.deliveryPending ? "The brief is queued pending context renewal."
           : result.deliveryBlocked ? String(result.deliveryError ?? "Continuation is blocked. Review recovery in Factory.")
-            : await briefResult(source.workspaceId, result, "wait");
+            : (await briefResult(source.workspaceId, result, "wait")).detail;
         const summary = `Steer ${result.to} active`;
         reportSteerResult(source, summary, [`Steer ${result.to} is now active (epoch ${result.epoch}).`, detail].filter(Boolean).join(" "));
       } catch (thrown) {

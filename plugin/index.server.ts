@@ -228,9 +228,13 @@ export default function contribute(server: PluginServerContext) {
     },
   };
   server.handle(factoryFreshPreview, (input, ctx) => previewFresh(input, ctx, loader, freshDeps));
-  server.handle(factoryFresh, (input, ctx) => {
+  server.handle(factoryFresh, async (input, ctx) => {
     bootOnce(ctx.paseo);
-    return applyFresh(input, ctx, loader, freshDeps);
+    try {
+      return await applyFresh(input, ctx, loader, freshDeps);
+    } finally {
+      notifySteerFeed();
+    }
   });
   server.handle(factoryHistoryOpen, openHistory);
   server.handle(factoryWorkers, (input, ctx) => getWorkers(input, ctx, loader));
