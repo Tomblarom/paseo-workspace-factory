@@ -37,14 +37,38 @@ export function daemonPassword() {
   return file ? readFileSync(file, 'utf8').trim() : undefined;
 }
 
+/** Resolve SDK modules beside the CLI, including npm installs behind Desktop launchers. */
+function sdkRequire(cliPath) {
+  const primary = createRequire(realpathSync(cliPath));
+  try {
+    primary.resolve('@getpaseo/client/internal/daemon-client');
+    return primary;
+  } catch (error) {
+    if (!['MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(error.code) ||
+        runtime().paseo.bin !== 'paseo' || cliPath !== paseoBinary()) throw error;
+    for (const dir of (process.env.PATH ?? '').split(delimiter)) {
+      const candidate = join(dir, 'paseo');
+      if (!dir || !existsSync(candidate)) continue;
+      const require = createRequire(realpathSync(candidate));
+      try {
+        require.resolve('@getpaseo/client/internal/daemon-client');
+        return require;
+      } catch (candidateError) {
+        if (!['MODULE_NOT_FOUND', 'ERR_PACKAGE_PATH_NOT_EXPORTED'].includes(candidateError.code)) throw candidateError;
+      }
+    }
+    throw error;
+  }
+}
+
 /** Loads the SDK that ships with the installed CLI, so both always match the daemon release. */
 export async function loadSdk(cliPath = paseoBinary()) {
-  const require = createRequire(realpathSync(cliPath));
+  const require = sdkRequire(cliPath);
   return import(pathToFileURL(require.resolve('@getpaseo/client')).href);
 }
 
 async function createDaemonClient({ url, cliPath, clientId }) {
-  const require = createRequire(realpathSync(cliPath));
+  const require = sdkRequire(cliPath);
   const { DaemonClient } = await import(pathToFileURL(require.resolve('@getpaseo/client/internal/daemon-client')).href);
   if (typeof DaemonClient !== 'function') throw new Error('The installed @getpaseo/client exports no DaemonClient constructor');
   const password = daemonPassword();

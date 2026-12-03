@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CREATION_SNAPSHOT_PHASES, lookupCreationReceipt } from '../plugin/server/core/paseo.mjs';
+import { CREATION_SNAPSHOT_PHASES, lookupCreationReceipt, paseoBinary } from '../plugin/server/core/paseo.mjs';
 
 const DAEMON = { version: '0.17.4', features: { creationLifecycle: true } };
 const SNAPSHOT = { kind: 'workspace', idempotencyKey: 'key-1', revision: 3, phase: 'completed', workspaceId: 'wks_test', agentId: null, error: null };
@@ -187,4 +187,18 @@ test('fails closed on an unrecognized receipt shape', async (t) => {
       },
     );
   }
+});
+
+
+test('SDK fallback preserves the Desktop CLI executable selection', async (t) => {
+  const desktop = fixture({ withDaemonClient: false });
+  const npm = fixture();
+  t.after(desktop.cleanup);
+  t.after(npm.cleanup);
+  const previousPath = process.env.PATH;
+  t.after(() => { process.env.PATH = previousPath; });
+  process.env.PATH = [desktop.cliPath.slice(0, -6), npm.cliPath.slice(0, -6)].join(process.platform === 'win32' ? ';' : ':');
+  assert.equal(paseoBinary('paseo'), desktop.cliPath);
+  assert.deepEqual(await lookupCreationReceipt('workspace', 'key-1', { cliPath: paseoBinary() }), SNAPSHOT);
+  assert.equal(paseoBinary('paseo'), desktop.cliPath);
 });
