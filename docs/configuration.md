@@ -316,43 +316,32 @@ Setup, model configuration, and maintenance (`plan`, `apply`, `fresh`, `steer`, 
 
 The macOS Desktop launcher has no Node-resolvable SDK beside its executable.
 Factory resolves SDK imports from an official npm CLI on the same host when the
-default launcher lacks them. Ordinary CLI commands keep using the first launcher
-on PATH. An explicit runtime CLI override remains authoritative.
+default launcher lacks them. Keep that CLI at the daemon version. Ordinary CLI
+commands keep using the first launcher on PATH. An explicit runtime CLI override
+remains authoritative.
 
-The owner authorized the Mac update and reset repair on 2026-12-03. The accepted
-SDK resolver change is covered by a fixture with a Desktop launcher before the
-npm CLI, the receipt suite, the full suite, typecheck and snapshot build, plus an
-independent review by Steer B. On the Mac, the read-only creation receipt probe
-returns `null` successfully after updating Desktop and the npm CLI to 0.19.0.
+### Verified Mac reset repair, 2026-12-03
 
+The owner's instruction “Ja mac aktualisieren” authorized the Desktop update and
+required restart as part of the reset repair for agent
+`903cdd89-d3c2-4b2c-b7ef-63f193ea6412`. Desktop and the official npm CLI were
+updated to 0.19.0. Factory SDK resolution was fixed in `7ee2074`.
 
-Live repair status on 2026-12-03: Mac host `srv_C-lxveMVF8tl` runs Desktop and
-npm CLI 0.19.0 with Factory `7ee2074`. Creation receipt lookup succeeds. Factory
-RPCs, including invalid `factory.scopes(null)`, time out on that host while
-`zerosub.state` responds. Reload and disable/enable did not resolve it. The
-subsequent owner-authorized Desktop relaunch left the host unreachable over the
-registered relay connection. The owner has been asked to open Paseo directly.
-Reset of agent `903cdd89-d3c2-4b2c-b7ef-63f193ea6412` has not been executed.
+A native sample then identified the remaining Factory RPC hang in synchronous
+`uv_fs_scandir`. Existing-scope operations now skip recursive checkout-root scans
+and preserve the known project/workspace checkout checks (`4fabee2`). Full tests,
+typecheck, snapshot build and independent review passed. The Mac reset preview
+and subsequent RPCs respond successfully.
 
-Independent control by Steer B on an isolated official npm 0.19.0 daemon with
-an empty home passed both Factory scopes probes, a minimal plugin with an SDK
-read, and the receipt lookup. The isolated daemon was stopped. Resume live
-Mac diagnosis after connectivity returns, then verify the reset through its
-normal RPC and feed. Avoid downgrading the existing 0.19 data directory without
-verified storage compatibility.
+The steer mistakenly used `launchctl submit` for a one-time app relaunch. Its
+restart behavior repeatedly invoked the quit command. The owner removed both
+steer-created jobs, `factory.paseo.relaunch.0190` and
+`factory.paseo.update.0190`, and confirmed the loop stopped. Job absence and
+restored host access were then verified remotely.
 
-
-Recovery correction on 2026-12-03: the steer incorrectly used `launchctl submit`
-for a one-time app relaunch. The submitted job can be restarted by launchd and
-repeat its `osascript` quit command. The owner reports repeated "Quitting Paseo".
-Remove both steer-created jobs from the normal Mac Terminal before continuing:
-
-```sh
-launchctl remove factory.paseo.relaunch.0190
-launchctl remove factory.paseo.update.0190
-```
-
-The owner confirmed both commands were executed and the loop stopped. The
-registered relay remains unavailable until Paseo is opened again on the Mac.
-Remote verification of job absence and stable app operation is pending.
-Do not submit another relaunch job during this recovery.
+The requested reset completed through `factory.fresh` with the saved replacement
+mode and staged delivery. The original chat is archived. New agent
+`feaf38c1-8264-4622-9add-f78633a994de` holds active Steer B in epoch 5. The live
+`factory.steers` subscription reports `resetted`, `active: true`, and
+`stagedBrief: true`. The continuation brief is staged in Factory. No continuation
+turn was started by the repair.
