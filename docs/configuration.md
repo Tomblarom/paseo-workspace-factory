@@ -352,6 +352,7 @@ launchctl remove factory.paseo.relaunch.0190
 launchctl remove factory.paseo.update.0190
 ```
 
-A remote cleanup attempt is prepared, but the registered relay and SSH access
-are currently unavailable. Job removal and app stability still require live
-verification. Do not submit another relaunch job during this recovery.
+The owner confirmed both commands were executed and the loop stopped. The
+registered relay remains unavailable until Paseo is opened again on the Mac.
+Remote verification of job absence and stable app operation is pending.
+Do not submit another relaunch job during this recovery.
