@@ -26,7 +26,7 @@ Factory configuration lives in Paseo under Settings → Plugins → Factory. The
 | `wsf.profileHealth` (workspace metadata) | Runtime-only profile failure marks, written under the workspace lock from a fresh read as their own top-level key (never inside the `wsf` scope state, so a concurrent switch/epoch is kept). `worker pick --failed <profile> --reason <text>` records the failure; the profile is skipped for 10 minutes with its classified reason, without changing config or the provider catalog. A legacy nested `profileHealth` field inside the `wsf` scope state is still read. |
 | `runtime.stateDir` | Plans, progress, journals and locks (default `$XDG_STATE_HOME/paseo-workspace-factory`, override with `PASEO_FACTORY_STATE_DIR`). Not in the plugin settings. |
 | `runtime.paseo.url` | Daemon WebSocket URL (default `ws://127.0.0.1:6767/ws`, override with `PASEO_WS_URL`). Not in the plugin settings. |
-| `runtime.paseo.bin` | `paseo` CLI (default `paseo` on PATH, override with `PASEO_FACTORY_PASEO_BIN`); its installation also provides the SDK. Not in the plugin settings. |
+| `runtime.paseo.bin` | `paseo` CLI (default `paseo` on PATH, override with `PASEO_FACTORY_PASEO_BIN`); its npm installation also provides the SDK. With a bundled Desktop launcher first on PATH, SDK resolution can use a later official npm CLI installation. Keep that CLI at the daemon version. Not in the plugin settings. |
 | `runtime.paseo.passwordFile` | File with the daemon password, if the daemon requires one (override with `PASEO_PASSWORD_FILE` or `PASEO_PASSWORD`). Not in the plugin settings. |
 
 Enrollment creates Steer A in an empty workspace using an eligible profile from the steer priority. If several registered coordinators are available, `plan <scope> --slots D` selects one existing letter as the initial holder. An enrolled scope changes its holder through Handover or Activate Steer.
@@ -310,3 +310,17 @@ paseo-factory worker list [scope] [--json]
 ```
 
 Setup, model configuration, and maintenance (`plan`, `apply`, `fresh`, `steer`, `model`, `models`, `scopes`, `cleanup`, `drain`) live in `/factory` in the Paseo composer and Settings → Plugins → Factory.
+
+
+### Desktop SDK resolution
+
+The macOS Desktop launcher has no Node-resolvable SDK beside its executable.
+Factory resolves SDK imports from an official npm CLI on the same host when the
+default launcher lacks them. Ordinary CLI commands keep using the first launcher
+on PATH. An explicit runtime CLI override remains authoritative.
+
+The owner authorized the Mac update and reset repair on 2026-12-03. The accepted
+SDK resolver change is covered by a fixture with a Desktop launcher before the
+npm CLI, the receipt suite, the full suite, typecheck and snapshot build, plus an
+independent review by Steer B. On the Mac, the read-only creation receipt probe
+returns `null` successfully after updating Desktop and the npm CLI to 0.19.0.
