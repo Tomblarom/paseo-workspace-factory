@@ -340,3 +340,18 @@ read, and the receipt lookup. The isolated daemon was stopped. Resume live
 Mac diagnosis after connectivity returns, then verify the reset through its
 normal RPC and feed. Avoid downgrading the existing 0.19 data directory without
 verified storage compatibility.
+
+
+Recovery correction on 2026-12-03: the steer incorrectly used `launchctl submit`
+for a one-time app relaunch. The submitted job can be restarted by launchd and
+repeat its `osascript` quit command. The owner reports repeated "Quitting Paseo".
+Remove both steer-created jobs from the normal Mac Terminal before continuing:
+
+```sh
+launchctl remove factory.paseo.relaunch.0190
+launchctl remove factory.paseo.update.0190
+```
+
+A remote cleanup attempt is prepared, but the registered relay and SSH access
+are currently unavailable. Job removal and app stability still require live
+verification. Do not submit another relaunch job during this recovery.
