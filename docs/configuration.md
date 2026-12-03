@@ -324,3 +324,19 @@ SDK resolver change is covered by a fixture with a Desktop launcher before the
 npm CLI, the receipt suite, the full suite, typecheck and snapshot build, plus an
 independent review by Steer B. On the Mac, the read-only creation receipt probe
 returns `null` successfully after updating Desktop and the npm CLI to 0.19.0.
+
+
+Live repair status on 2026-12-03: Mac host `srv_C-lxveMVF8tl` runs Desktop and
+npm CLI 0.19.0 with Factory `7ee2074`. Creation receipt lookup succeeds. Factory
+RPCs, including invalid `factory.scopes(null)`, time out on that host while
+`zerosub.state` responds. Reload and disable/enable did not resolve it. The
+subsequent owner-authorized Desktop relaunch left the host unreachable over the
+registered relay connection. The owner has been asked to open Paseo directly.
+Reset of agent `903cdd89-d3c2-4b2c-b7ef-63f193ea6412` has not been executed.
+
+Independent control by Steer B on an isolated official npm 0.19.0 daemon with
+an empty home passed both Factory scopes probes, a minimal plugin with an SDK
+read, and the receipt lookup. The isolated daemon was stopped. Resume live
+Mac diagnosis after connectivity returns, then verify the reset through its
+normal RPC and feed. Avoid downgrading the existing 0.19 data directory without
+verified storage compatibility.
