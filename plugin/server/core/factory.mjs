@@ -33,7 +33,7 @@ function resolvePlanEntry(entry, paseoState) {
 }
 
 export function createRunner({ config, client, gh, git, readState = readPaseoState, scan = scanCheckouts, realpath = realpathSync, existsDir, getZerosub = null } = {}) {
-  async function discoverAll(entries, { state = null, exactWorkspace = false } = {}) {
+  async function discoverAll(entries, { state = null, exactWorkspace = false, scanRoots = true } = {}) {
     const paseo = state ?? await readState(client);
     const liveScopes = listScopes(paseo);
     const resolved = exactWorkspace ? entries : entries.map((e) => resolvePlanEntry(e, paseo));
@@ -47,7 +47,7 @@ export function createRunner({ config, client, gh, git, readState = readPaseoSta
       ...paseo.projects.map((p) => p.projectRootPath),
       ...paseo.workspaces.map((w) => w.workspaceDirectory),
     ];
-    const checkouts = scan({ roots, knownDirs, git });
+    const checkouts = scan({ roots: scanRoots ? roots : [], knownDirs, git });
     return resolved.map((entry) => discoverRepository(entry, { config, gh, git, checkouts, paseo, realpath, liveScopes, ...(existsDir ? { existsDir } : {}) }));
   }
   return {

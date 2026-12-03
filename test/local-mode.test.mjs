@@ -349,3 +349,29 @@ test('CLI usage points plan to /factory', () => {
   const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
   assert.match(out, /Setup and management commands .*\/factory/);
 });
+
+test('existing scope discovery can avoid recursive checkout roots', async () => {
+  const world = makeWorld();
+  const { ws } = provisionedLocal(world);
+  const config = { ...CONFIG, checkoutRoot: '/blocked-volume' };
+  const scanned = [];
+  const runner = createRunner({
+    config,
+    gh: strictGh(world),
+    git: fakeGit(world),
+    readState: async () => structuredClone(world),
+    scan: (options) => {
+      scanned.push(options);
+      assert.deepEqual(options.roots, [], 'no recursive filesystem traversal for an existing scope');
+      assert.ok(options.knownDirs.includes(ws.workspaceDirectory));
+      return worldScan(world)();
+    },
+    realpath: (path) => path,
+    existsDir: fakeExistsDir(world),
+  });
+  const [discovery] = await runner.discoverAll(['demo'], { scanRoots: false });
+  assert.equal(discovery.mainWorkspace.id, ws.id);
+  assert.equal(discovery.scope.id, 'demo');
+  assert.equal(steerStatus(discovery).steers.length, 2);
+  assert.equal(scanned.length, 1);
+});

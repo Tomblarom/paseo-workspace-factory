@@ -952,7 +952,7 @@ async function discoverOne(
   const address = repo?.trim() || (agent ? agentScopeId(agent) ?? (workerWs ? `workspace:${workerWs.id}` : undefined) : undefined);
   const { target, scope, deprecatedAlias } = await resolveEntryForAddress(paseo, address, workspaceId, snapshot);
   const runner = createRunner({ config, client: paseo, gh: createGh(), git: createGit() } as any);
-  const [discovery] = await runner.discoverAll([target], { state: snapshot });
+  const [discovery] = await runner.discoverAll([target], { state: snapshot, scanRoots: !scope });
   return {
     config,
     runner,
