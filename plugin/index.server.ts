@@ -13,6 +13,7 @@ import {
   confirmAssign,
   createResumeBriefBuilder,
   deliverSteerBriefRpc,
+  finishQueuedSwitch,
   getCleanup,
   getModelsCatalog,
   getPlan,
@@ -387,7 +388,9 @@ export default function contribute(server: PluginServerContext) {
     return { ...request, appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
   });
   const stopCleanupTimer = startCleanupTimer({ isFactoryPaused, readSettings, getZerosub, getQuotaSettings: readQuotaSettings, keepChatHistory: delivery.keepChatHistory });
-  const stopSupervisionTimer = startSupervisionTimer({ ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief });
+  const stopSupervisionTimer = startSupervisionTimer({ ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
+    finishQueuedSwitch: (paseo, workspaceId) => finishQueuedSwitch(paseo, workspaceId, loader, delivery),
+  });
   const stopQuotaTimer = startQuotaTimer({ getSettings: readQuotaSettings });
   return () => {
     removeTurnBefore();

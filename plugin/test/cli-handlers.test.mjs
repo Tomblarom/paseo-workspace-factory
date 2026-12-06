@@ -1410,6 +1410,88 @@ test("checkpoint, self-takeover switch, and assign preserve caller guards", asyn
   assert.deepEqual(world.sent, []);
 });
 
+test("an outgoing steer can queue its own handoff until the exact checkpoint and idle are both observed", async () => {
+  const { handleTurnAfter } = await import("../server/turn-hook.ts");
+  const { flushAllScopes } = await import("../server/supervise.ts");
+  for (const order of ["checkpoint first", "idle first", "no checkpoint", "malformed checkpoint", "missed hook",
+    "target replaced", "new source turn", "late hook", "target starts during apply"]) {
+    const world = makeWorld();
+    const [source, target] = world.agents;
+    world.agents = [source, target];
+    const workspaceId = `${MAIN}_queued_${process.pid}`;
+    world.workspaces[0].id = workspaceId;
+    source.workspaceId = target.workspaceId = workspaceId;
+    source.status = "running";
+    source.activeTurn = { turnId: "requesting-turn" };
+    target.status = "idle";
+    const metadata = world.workspaces[0].metadata;
+    metadata[AGENTS_KEY] = { [source.id]: { openTurnId: "requesting-turn" } };
+    metadata[CHECKPOINT_KEY] = { task: "Old checkpoint", epoch: 3 };
+    const paseo = fakePaseo(world);
+    const agentRef = paseo.agents.ref;
+    const finalTask = "Verify the review branch. ".repeat(26) + "User approved pushing fixes to this branch.";
+    const finalAnswer = order === "malformed checkpoint" ? "CHECKPOINT\ntask: example\n\nMore prose" :
+      `\`\`\`text\nCHECKPOINT\ntask: ${finalTask}\ntests: npm test\nblockers: none\nnext: review\n\`\`\``;
+    paseo.agents.ref = (id) => ({ ...agentRef(id), timeline: { refetch: async () => ({ entries: id === source.id ? [{
+      ...(order === "no checkpoint" ? {} : { turnId: "requesting-turn" }),
+      item: { type: "assistant_message", text: finalAnswer },
+    }] : [] }) } });
+    const delivery = { getZerosub: async () => null, workerHandoverCli: () => {} };
+    let configReads = 0;
+    const flushLoader = order === "target starts during apply" ? { ...loader, loadEffectiveConfig: async () => {
+      // The second read is the privacy check inside the switch lock.
+      if (++configReads === 2) target.status = "running";
+      return loader.loadEffectiveConfig();
+    } } : loader;
+    const flush = () => flushAllScopes(paseo, { bootCheckDone: true, settings: { enabled: false }, delivery,
+      finishQueuedSwitch: (client, workspaceId) => handlers.finishQueuedSwitch(client, workspaceId, flushLoader, delivery),
+    });
+    const finish = () => handleTurnAfter({ agent: { id: source.id }, turnId: "requesting-turn", outcome: { kind: "completed" } },
+      { paseo }, { getConfig: loader.loadEffectiveConfig, getZerosub: delivery.getZerosub });
+    const idle = () => { source.status = "idle"; source.activeTurn = null; };
+    const input = { workspaceId, to: "B", callerId: source.id };
+    await assert.rejects(handlers.previewSwitch({ ...input, callerId: target.id }, { paseo }, loader), /Active Steer A is running/);
+    const preview = await handlers.previewSwitch(input, { paseo }, loader);
+    assert.equal(preview.requestingTurn, "requesting-turn");
+    const request = { ...input, fingerprint: preview.fingerprint, wait: true };
+    assert.equal((await handlers.applySwitch(request, { paseo }, loader, delivery)).queued, true);
+    assert.equal((await handlers.applySwitch(request, { paseo }, loader, delivery)).queued, true);
+    assert.equal(metadata[METADATA_KEY].epoch, 3);
+    await flush();
+    if (order === "idle first") idle();
+    else if (order === "late hook") {
+      metadata[AGENTS_KEY][source.id] = { lastTurnId: "later-turn", lastTurnEndedAt: new Date().toISOString(), outcome: "completed" };
+      metadata[CHECKPOINT_KEY] = { task: "Newer checkpoint", turnId: "later-turn", epoch: 3 };
+      await finish();
+      assert.equal(metadata[CHECKPOINT_KEY].task, "Newer checkpoint");
+    } else if (order !== "missed hook") await finish();
+    await flush();
+    assert.deepEqual(world.sent, [], order);
+    assert.equal(metadata[METADATA_KEY].epoch, 3, order);
+    if (order === "idle first") await finish();
+    else idle();
+    if (order === "missed hook") metadata[METADATA_KEY].queuedSwitch.requestedAt = "2026-11-25T10:00:00Z";
+    if (order === "target replaced") {
+      target.archivedAt = "2026-11-25T10:00:00Z";
+      world.agents.push({ ...target, id: "replacement", archivedAt: null });
+    }
+    if (order === "new source turn") {
+      source.status = "running";
+      source.activeTurn = { turnId: "new-turn" };
+    }
+    await flush();
+    await flush();
+    assert.equal(metadata[METADATA_KEY].queuedSwitch, undefined, order);
+    const shouldSwitch = order === "idle first" || order === "checkpoint first";
+    assert.equal(metadata[METADATA_KEY].epoch, shouldSwitch ? 4 : 3, order);
+    assert.equal(world.sent.length, shouldSwitch ? 1 : 0, order);
+    if (shouldSwitch) {
+      assert.equal(metadata[METADATA_KEY].activeAgentId, target.id, order);
+      assert.ok(world.sent[0][1].includes(finalTask), order);
+    }
+  }
+});
+
 test("scope suggestions default to /factory for the removed plan CLI", () => {
   const candidates = scopeCandidates({
     workspaces: [

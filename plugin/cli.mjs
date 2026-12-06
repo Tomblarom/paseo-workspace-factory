@@ -247,6 +247,11 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
         })
         : preview;
       need(result, 'factory.switch', 'packet');
+      if (result.requestingTurn || preview.requestingTurn) {
+        return out(result.queued
+          ? `Handoff queued: Steer ${result.from} → ${result.to}. End this turn with your final CHECKPOINT. Factory switches after recording it and observing the steer idle.`
+          : `Dry-run: Steer ${result.from} → ${result.to}. Applying queues the handoff for the end of this turn.`);
+      }
       out(`${result.applied ? 'Switched' : 'Dry-run'}: Steer ${result.from} → ${result.to} (epoch ${result.epoch}) · handoff ${result.packetChars} characters, built without a model call${result.checkpoint ? '' : ' · NO task checkpoint'}${result.delivered ? ' · delivered' : ''}${result.deliveryPending ? ' · brief queued pending context renewal' : ''}${result.previousNotified ? ' · previous steer notified' : ''}${result.previousNoticeDetail ? ` · previous steer: ${result.previousNoticeDetail}` : ''}${result.deliveryError ? ` · delivery failed: ${result.deliveryError}` : ''}${result.renameError ? ` · title rename failed: ${result.renameError}` : ''}\n---\n${result.packet}`);
       if (result.reply !== null && result.reply !== undefined) out(`--- reply of Steer ${result.to}\n${result.reply ?? '(no answer text)'}`);
       return;

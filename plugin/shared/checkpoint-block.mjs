@@ -65,3 +65,13 @@ export function findCheckpointBlock(lines) {
 export function parseCheckpointBlock(text) {
   return typeof text === 'string' ? findCheckpointBlock(text.split('\n'))?.checkpoint ?? null : null;
 }
+
+/** A queued handoff needs the canonical block at the end of the completed reply. */
+export function parseFinalCheckpointBlock(text) {
+  if (typeof text !== 'string') return null;
+  const lines = text.trimEnd().split(/\r?\n/);
+  const block = findCheckpointBlock(lines);
+  if (!block || block.end !== lines.length - 1 || !/^```(?:text)?$/i.test(lines[block.start].trim()) ||
+      lines[block.start + 1]?.trim() !== 'CHECKPOINT' || lines[block.end].trim() !== '```') return null;
+  return readFields(lines, block.start + 2, block.end, true)?.checkpoint ?? null;
+}

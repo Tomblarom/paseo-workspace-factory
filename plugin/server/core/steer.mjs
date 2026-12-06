@@ -50,6 +50,8 @@ async function guardSteerScope(args) {
 export { agentUsage };
 
 const BUSY = new Set(['running', 'initializing']);
+const busy = (agent) => BUSY.has(agent?.status) || Boolean(agent?.activeTurn);
+const openTurnId = (agent, entry) => agent?.activeTurn?.turnId ?? (entry?.openTurnId !== entry?.lastTurnId ? entry?.openTurnId : null);
 
 /**
  * Restart interruptions (P2) from the scope flag and the agent-level records:
@@ -114,6 +116,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
     main: rawState.main, activeSteer: rawState.activeSteer,
     ...(liveIds.has(rawState.activeAgentId) ? { activeAgentId: rawState.activeAgentId } : {}),
     epoch: rawState.epoch, scope: rawState.scope, switchedAt: rawState.switchedAt,
+    ...(rawState.queuedSwitch ? { queuedSwitch: { to: rawState.queuedSwitch.toSlot, checkpointReady: Boolean(rawState.queuedSwitch.checkpointAt) } } : {}),
     ...(/^[A-Z]$/.test(rawState.previousSteer ?? '') ? { previousSteer: rawState.previousSteer } : {}),
   } : null;
   const rawCheckpoint = main?.metadata?.[CHECKPOINT_KEY];
@@ -943,7 +946,7 @@ async function waitForSwitchDelivery(workspace, agentId, deliveryId, epoch, dead
  * re-read, check the expected epoch and active steer, write, read back, release;
  * the handoff is delivered after the lock is released.
  */
-export async function switchSteer({ client, discovery, toSlot, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, paseoCli = null, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null }) {
+export async function switchSteer({ client, discovery, toSlot, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, paseoCli = null, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null, queuedSwitch = null }) {
   const status = steerStatus(discovery, { config });
   if (!status.workspace || !status.state) throw new SwitchRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
@@ -967,13 +970,17 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
   if (to.parent) throw new SwitchRefused(`Steer ${toSlot} has parent ${to.parent}; refusing to make it coordinator`);
   if (to.workspaceId !== status.workspace.id) throw new SwitchRefused(`Steer ${toSlot} is not in the main workspace`);
   const selfTakeover = Boolean(callerId) && callerId === to.id; // the target requests its own takeover: it is the running caller
+  const outgoingAgent = discovery.steers.labelled.find((agent) => agent.id === from?.id);
+  const entriesAtPreview = discovery.mainWorkspace?.metadata?.[AGENTS_KEY] ?? {};
+  const requestingTurn = !activation && !stage && !queuedSwitch && from && callerId === from.id && busy(outgoingAgent)
+    ? openTurnId(outgoingAgent, entriesAtPreview[from.id]) : null;
   if (!selfTakeover && BUSY.has(to.status)) throw new SwitchRefused(`Steer ${toSlot} is ${to.status}`);
-  if (from && BUSY.has(from.status)) throw new SwitchRefused(`Active Steer ${from.slot} is ${from.status}; stop it or wait for its turn to end first`);
+  if (from && busy(outgoingAgent) && !requestingTurn) throw new SwitchRefused(`Active Steer ${from.slot} is ${from.status}; stop it or wait for its turn to end first`);
 
   const targetEntry = discovery.mainWorkspace?.metadata?.[AGENTS_KEY]?.[to.id];
   const briefed = !activation && hasSteerBrief(discovery.steers.labelled.find((agent) => agent.id === to.id), targetEntry);
   let lastMessage = null;
-  if (from && !activation && !briefed) {
+  if (from && !activation && !briefed && !requestingTurn) {
     try {
       lastMessage = lastAssistantText(await client.agents.ref(from.id).timeline.refetch({ direction: 'tail', limit: 20 }));
     } catch {
@@ -982,12 +989,13 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
   }
   const fromInfo = from ?? { slot: expected.activeSteer, id: 'unknown' };
   const gitSnapshot = git && !activation ? readGitSnapshot(git, status.workspace.directory, status.checkpoint?.git ?? null) : null;
-  const packet = activation ? '' : handoffWithBrief(status, { from: fromInfo, to, epoch: expected.epoch, git: gitSnapshot, lastMessage, language, briefed }, { discovery, git, language, config, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
+  const packet = activation || requestingTurn ? '' : handoffWithBrief(status, { from: fromInfo, to, epoch: expected.epoch, git: gitSnapshot, lastMessage, language, briefed }, { discovery, git, language, config, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
   const result = {
     repo: status.repo, workspaceId: status.workspace.id, from: fromInfo.slot, to: toSlot,
     fromId: from?.id ?? null, toId: to.id, epoch: expected.epoch + 1, packet,
     packetChars: packet.length, checkpoint: Boolean(status.checkpoint?.task), checkpointAt: checkpointStamp(status.checkpoint),
     applied: false, delivered: false, deliveryError: null, deliveryPending: false, deliveryBlocked: false, reply: null, previousNotified: false, selfTakeover, renameError: null,
+    ...(requestingTurn ? { requestingTurn, queued: false } : {}),
     ...(activation ? { deliveryDetail: null } : {}),
   };
   if (!apply) return result;
@@ -1004,7 +1012,7 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
     if (failover && fresh.activeAgentId !== discovery.mainWorkspace.metadata[METADATA_KEY].activeAgentId) {
       throw new SwitchRefused('The recorded holder changed since failover planning');
     }
-    if (holder && (BUSY.has(holder.status) || holder.activeTurn)) throw new SwitchRefused(`Active Steer ${from.slot} is running; stop it or wait for its turn to end first`);
+    if (busy(holder) && !requestingTurn) throw new SwitchRefused(`Active Steer ${from.slot} is running; stop it or wait for its turn to end first`);
     const entries = metadata[AGENTS_KEY] ?? {};
     const outgoingEntry = holder ? entries[holder.id] : null;
     const outgoing = readSteerAction(outgoingEntry);
@@ -1036,7 +1044,31 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
     if (callerId && !selfTakeover) {
       if (callerId !== from?.id) throw new SwitchRefused('Only the active steer or the takeover target may request this switch');
     }
+    if (requestingTurn) {
+      await checkSelfTakeover?.();
+      if (!busy(holder) || openTurnId(holder, outgoingEntry) !== requestingTurn) throw new SwitchRefused('The requesting turn changed; preview the handoff again');
+      const request = { epoch: expected.epoch, fromId: holder.id, toSlot, toId: to.id, turnId: requestingTurn, language, send, notifyPrevious,
+        requestedAt: fresh.queuedSwitch?.requestedAt ?? now().toISOString(), sourceMessageAt: holder.lastUserMessageAt ?? null };
+      if (fresh.queuedSwitch && !isDeepStrictEqual(fresh.queuedSwitch, request)) throw new SwitchRefused('A different handoff is already queued for this scope');
+      if (!fresh.queuedSwitch) {
+        held.verify();
+        await workspace.setMetadata({ [METADATA_KEY]: { ...fresh, queuedSwitch: request } });
+        if (!isDeepStrictEqual((await workspace.refresh())?.metadata?.[METADATA_KEY]?.queuedSwitch, request)) throw new Error('Queued switch not verifiable after write');
+      }
+      result.queued = true;
+      return;
+    }
+    if (queuedSwitch) {
+      const checkpoint = metadata[CHECKPOINT_KEY];
+      if (!isDeepStrictEqual(fresh.queuedSwitch, queuedSwitch) || queuedSwitch.epoch !== fresh.epoch || queuedSwitch.fromId !== holder?.id || queuedSwitch.toId !== liveTarget.id ||
+          openTurnId(holder, outgoingEntry) || holder.pendingPermissions?.length || liveTarget.pendingPermissions?.length || openTurnId(liveTarget, entries[liveTarget.id]) ||
+          outgoingEntry?.lastTurnId !== queuedSwitch.turnId || outgoingEntry?.outcome !== 'completed' || checkpoint?.turnId !== queuedSwitch.turnId ||
+          checkpoint?.agentId !== holder.id || checkpointStamp(checkpoint) !== queuedSwitch.checkpointAt || !isDeepStrictEqual(checkpoint, status.checkpoint)) {
+        throw new SwitchRefused('The queued handoff or its completed checkpoint changed');
+      }
+    }
     const next = { ...fresh, activeSteer: toSlot, activeAgentId: to.id, epoch: fresh.epoch + 1, previousSteer: fresh.activeSteer, switchedAt: now().toISOString() };
+    delete next.queuedSwitch;
     let targetEntry = entries[to.id];
     if (!selfTakeover && (send || stage)) {
       const prior = readSteerAction(targetEntry);
@@ -1073,6 +1105,20 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
       ...checkpoint, source: 'failover', failover: { kind: 'local-switch', previousSteer: fresh.activeSteer, reason: failover.reason },
       epoch: next.epoch, updatedAt: next.switchedAt,
     } : null;
+    if (queuedSwitch) {
+      await checkSelfTakeover?.();
+      const currentAgents = await readPaseoAgents(client);
+      const atSlot = (slot) => scopeHolder({ agents: currentAgents, workspaceId: status.workspace.id,
+        scopeId, slot, aliases: discoveryScopeAliases(discovery) });
+      const source = atSlot(fresh.activeSteer);
+      const target = atSlot(toSlot);
+      if (source.id !== holder.id || target.id !== liveTarget.id || busy(source) || busy(target) ||
+          (source.lastUserMessageAt ?? null) !== queuedSwitch.sourceMessageAt || target.lastUserMessageAt !== liveTarget.lastUserMessageAt ||
+          source.pendingPermissions?.length || target.pendingPermissions?.length || target.provider !== liveTarget.provider ||
+          target.model !== liveTarget.model || isAdvisorSteer(config, source.labels, source.metadata) || isAdvisorSteer(config, target.labels, target.metadata)) {
+        throw new SwitchRefused('A steer changed or started work before the queued handoff');
+      }
+    }
     held.verify(); // commit authority and delivery intent together
     await workspace.setMetadata({ [METADATA_KEY]: next,
       ...(switchAction ? { [AGENTS_KEY]: { ...entries, [to.id]: actionEntry(targetEntry, switchAction) } } : {}),
@@ -1092,6 +1138,7 @@ export async function switchSteer({ client, discovery, toSlot, apply = false, se
       }
     }
   });
+  if (result.queued) return result;
   result.applied = true;
   result.renameError = applyActiveMarker({
     paseoCli, marker: activeMarker(config),

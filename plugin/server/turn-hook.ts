@@ -18,6 +18,7 @@ import {
   readGitSnapshot,
 } from "./core/steer.mjs";
 import { STEER_CHECKPOINT_RULE } from "./core/role-prompts.mjs";
+import { parseFinalCheckpointBlock } from "../shared/checkpoint-block.mjs";
 import { buildSettingsBaseline, updateAgentEntry } from "./core/agent-state.mjs";
 import { speedOfLiveOptions } from "../shared/steer-settings.js";
 import { captureSweepPaseo, noteEffectFailure } from "./cold-sweep.js";
@@ -506,6 +507,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     const freshMeta = freshSnap?.metadata ?? {};
     const freshWsf = asRecord(freshMeta[METADATA_KEY]);
     const freshAgents = asRecord(freshMeta[AGENTS_KEY]) ?? {};
+    const request = asRecord(freshWsf?.queuedSwitch);
     if (decision.dropSelf) {
       held.verify();
       await paseo.workspaces.ref(mainId).setMetadata({ [AGENTS_KEY]: dropEntries(freshAgents, [agentId]) });
@@ -527,10 +529,12 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     // Merge onto the fresh entry so concurrent fields (e.g. a cleanup intent
     // C5 set after our read) survive; resolving clears it explicitly.
     const prev: Record<string, any> = asRecord(freshAgents[agentId]) ?? {};
+    const newerTurnOpen = openTurnOf(prev) !== null && prev.openTurnId !== payload.turnId;
+    if (request?.fromId === agentId && request.epoch === freshWsf?.epoch && request.turnId === payload.turnId &&
+        (newerTurnOpen || (prev.lastTurnId !== payload.turnId && Date.parse(prev.lastTurnEndedAt) >= Date.parse(String(request.requestedAt))))) return;
     const currentCleanup = readCleanupAction(prev);
     if (decision.resolvePending && (currentCleanup?.at !== pending?.at ||
       currentCleanup?.messageId !== pending?.messageId || currentCleanup?.kind !== pending?.kind)) return;
-    const newerTurnOpen = openTurnOf(prev) !== null && prev.openTurnId !== payload.turnId;
     const merged: Record<string, any> = {
       ...prev,
       ...(decision.entryUpdate ?? {}),
@@ -585,6 +589,10 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     if (checkpointWrite) {
       const observation = readCheckpointGit(createGit(), scope.directory ?? null);
       patch[CHECKPOINT_KEY] = observation ? { ...checkpointWrite, git: observation } : checkpointWrite;
+      if (request?.fromId === agentId && request.epoch === freshWsf?.epoch && request.turnId === payload.turnId &&
+          lastAnswer && lastAssistantText({ entries: exactTurn }) === lastAnswer && parseFinalCheckpointBlock(lastAnswer)) {
+        patch[METADATA_KEY] = { ...freshWsf, queuedSwitch: { ...request, checkpointAt: checkpointWrite.capturedAt } };
+      }
     } else if (patchInterrupted) {
       if (freshCheckpoint && typeof freshCheckpoint.task === "string" && freshCheckpoint.task.trim() !== "") {
         patch[CHECKPOINT_KEY] = { ...freshCheckpoint, interrupted: patchInterrupted };

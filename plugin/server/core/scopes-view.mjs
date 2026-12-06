@@ -240,6 +240,10 @@ export function formatStatus(status, warnContextTokens) {
   const domain = status.domain ? ` · domain ${status.domain}` : '';
   const children = (status.domainChildren ?? []).length ? ` · domain of ${status.domainChildren.length} (${status.domainChildren.join(', ')})` : '';
   const lines = [`${status.repo} · workspace ${status.workspace?.id ?? '(none)'}${status.worktree ? ' (worktree)' : ''} · active Steer ${status.state?.activeSteer ?? '-'} (epoch ${status.state?.epoch ?? '-'})${domain}${children}`];
+  if (status.state?.queuedSwitch) {
+    const { to, checkpointReady } = status.state.queuedSwitch;
+    lines.push(`  Handoff to Steer ${to} queued · ${checkpointReady ? 'checkpoint recorded' : 'waiting for final CHECKPOINT'}`);
+  }
   const cp = status.checkpoint;
   if (cp?.task) {
     const stale = cp.epoch !== status.state?.epoch ? ` · from epoch ${cp.epoch}, older than the current one` : '';

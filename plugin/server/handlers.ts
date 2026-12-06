@@ -78,7 +78,7 @@ import { planHash, WORKSPACE_REGISTRATION } from "./core/planner.mjs";
 import { defaultCreateRewindClient } from "./core/rewind.mjs";
 import { deliverSteerBrief, stageSteerBrief } from "./steer-brief.js";
 import { formatWorkersPruneText, formatWorkersText, pruneWorkerRegister, readWorkers, staleWorkerEntries, workersReport } from "./core/supervision.mjs";
-import { discoveryScopeAliases, guardScope, scopeHolder } from "./core/scope-guard.mjs";
+import { discoveryScopeAliases, guardScope, scopeHolder, ScopeGuardError } from "./core/scope-guard.mjs";
 import { readSteerAction } from "./core/steer-action.mjs";
 import { startScopedWorker } from "./core/workers.mjs";
 import { formatStatus, scopeCandidates, scopeRows } from "./core/scopes-view.mjs";
@@ -110,6 +110,7 @@ import {
   requireFreshPrivacy,
   resolveTargetEntry,
   restartInterruptions,
+  SwitchRefused,
   steerStatus,
   switchSteer,
   workerResumeAnswer,
@@ -125,6 +126,7 @@ import { workerIdentityFromMetadata } from "../shared/supervise.js";
 import { filterStaleWorkerEvents } from "./worker-wakes.js";
 import { loadCatalog } from "./models-rpc.js";
 import { applySteerSettings, previewSteerSettings, revertSteerSettings } from "./steer-settings.js";
+import { openTurnOf } from "../shared/auto-checkpoint.js";
 
 function workspaceIdFromAddress(address: string): string | null {
   const prefixed = address.match(/^(?:workspace|worktree)\s*:\s*(.+)$/i);
@@ -974,6 +976,7 @@ function switchIdentityOf(dry: any): {
   toId: string | null;
   epoch: number;
   checkpointAt: string | null;
+  requestingTurn?: string;
 } {
   return {
     repo: dry.repo,
@@ -984,6 +987,7 @@ function switchIdentityOf(dry: any): {
     toId: typeof dry.toId === "string" ? dry.toId : null,
     epoch: dry.epoch,
     checkpointAt: typeof dry.checkpointAt === "string" ? dry.checkpointAt : null,
+    ...(dry.requestingTurn ? { requestingTurn: dry.requestingTurn } : {}),
   };
 }
 
@@ -1107,6 +1111,7 @@ export async function previewSwitch(
     packetChars: dry.packetChars,
     checkpoint: dry.checkpoint,
     checkpointAt: dry.checkpointAt ?? null,
+    ...(dry.requestingTurn ? { requestingTurn: dry.requestingTurn } : {}),
     fingerprint: switchFingerprint(switchIdentityOf(dry)),
     scope,
     deprecatedAlias,
@@ -1118,6 +1123,7 @@ export async function applySwitch(
   { paseo }: PluginHandlerContext,
   loader: ConfigLoader,
   delivery?: SteerDeliveryDeps,
+  queuedSwitch?: QueuedSwitch,
 ): Promise<any> {
   const { config, discovery } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
   const to = checkedSlot(input.to, "--to");
@@ -1126,10 +1132,9 @@ export async function applySwitch(
   const language = input.language ?? runtime().handoffLanguage;
   const workerModel = (workerModelLine as any)(config, discovery);
   const callerId = input.callerId ?? null;
-  const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, apply: false, git, config, workerModel, callerId, language };
+  const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, apply: false, git, config, workerModel, callerId, language, queuedSwitch };
   const dry: any = await switchSteer(dryOptions);
-  const fresh = switchFingerprint(switchIdentityOf(dry));
-  if (fresh !== input.fingerprint) {
+  if (!queuedSwitch && switchFingerprint(switchIdentityOf(dry)) !== input.fingerprint) {
     throw new Error(
       "Something changed since the switch preview (for example another switch or checkpoint). Run /factory switch again and confirm the new preview.",
     );
@@ -1146,6 +1151,7 @@ export async function applySwitch(
     notifyPrevious: input.notifyPrevious === true,
     wait: input.wait === true,
     callerId,
+    queuedSwitch,
     checkSelfTakeover: async () => {
       if (await delivery?.isFactoryPaused?.()) throw new Error("Factory is paused. Activate this steer from its tab.");
     },
@@ -1182,6 +1188,74 @@ export async function applySwitch(
       deliveryError: applied.deliveryError,
     })),
   };
+}
+
+type QueuedSwitch = {
+  epoch: number;
+  fromId: string;
+  toSlot: string;
+  toId: string;
+  turnId: string;
+  language: "en" | "de";
+  send: boolean;
+  notifyPrevious: boolean;
+  requestedAt: string;
+  sourceMessageAt: string | null;
+  checkpointAt?: string;
+};
+
+const CHECKPOINT_HOOK_GRACE_MS = 60_000;
+
+/** Recover the user's requested handoff through the ordinary guarded switch. */
+export async function finishQueuedSwitch(
+  paseo: PluginHandlerContext["paseo"], workspaceId: string, loader: ConfigLoader, delivery: SteerDeliveryDeps,
+): Promise<boolean> {
+  const workspace = paseo.workspaces.ref(workspaceId);
+  const metadata: any = (await workspace.refresh())?.metadata;
+  const state = metadata?.[METADATA_KEY];
+  const request: QueuedSwitch | null = state?.queuedSwitch ?? null;
+  if (!request || await delivery.isFactoryPaused?.()) return false;
+  const entry = metadata[AGENTS_KEY]?.[request.fromId];
+  const holder = (await paseo.agents.ref(request.fromId).refresh())?.agent;
+  const turn = holder?.activeTurn?.turnId ?? openTurnOf(entry);
+  const laterTurnEnded = entry?.lastTurnId !== request.turnId && Date.parse(entry?.lastTurnEndedAt) >= Date.parse(request.requestedAt);
+  const discard = async (reason: string) => {
+    await withWorkspaceLock(workspaceId, async (held: { verify(): void }) => {
+      const current: any = (await workspace.refresh())?.metadata?.[METADATA_KEY];
+      if (!current || !isDeepStrictEqual(current.queuedSwitch, request)) return;
+      const { queuedSwitch: _removed, ...next } = current;
+      held.verify();
+      await workspace.setMetadata({ [METADATA_KEY]: next });
+      console.log(`[factory] queued handoff for ${workspaceId} canceled (${reason})`);
+    });
+  };
+  if (!holder || holder.archivedAt || state.epoch !== request.epoch || (state.activeAgentId && state.activeAgentId !== request.fromId) || (turn && turn !== request.turnId) || laterTurnEnded) {
+    await discard("the active steer, epoch or turn changed");
+    return false;
+  }
+  if (entry?.lastTurnId !== request.turnId) {
+    // The native idle transition and the after-hook can arrive in either order.
+    const lastActivity = Math.max(Date.parse(request.requestedAt), Date.parse(holder.updatedAt ?? "") || 0);
+    if (!holder.activeTurn && !holder.pendingPermissions?.length && ["idle", "closed", "error"].includes(holder.status) &&
+        Date.now() - lastActivity >= CHECKPOINT_HOOK_GRACE_MS) await discard("the requesting turn ended without a recorded hook result");
+    return false;
+  }
+  if (hasActiveAgentWork(holder, entry)) return false;
+  if (!request.checkpointAt || entry.outcome !== "completed") {
+    await discard("the requesting turn ended without a verified final CHECKPOINT");
+    return false;
+  }
+  try {
+    const switched = await applySwitch({ workspaceId, to: request.toSlot, callerId: request.fromId,
+      fingerprint: "", language: request.language, deliver: request.send ? "send" : "none", notifyPrevious: request.notifyPrevious,
+    }, { paseo } as PluginHandlerContext, loader, delivery, request);
+    console.log(`[factory] queued handoff for ${workspaceId} switched to Steer ${switched.to} (epoch ${switched.epoch})`);
+    return true;
+  } catch (error) {
+    if (!(error instanceof SwitchRefused || error instanceof ScopeGuardError)) throw error;
+    await discard(error.message);
+    return false;
+  }
 }
 
 interface CheckpointArgs {

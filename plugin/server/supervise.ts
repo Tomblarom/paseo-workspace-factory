@@ -125,6 +125,7 @@ export interface SuperviseDeps extends SettingsSource, ZerosubSource {
    * Same builder the turn hook uses; absent means retries stay pending.
    */
   buildBrief?: (paseo: any, workspaceId: string, agentId: string) => Promise<string>;
+  finishQueuedSwitch?: (paseo: any, workspaceId: string) => Promise<boolean>;
   force?: boolean;
   failingPool?: string | null;
   failoverReason?: string;
@@ -1053,6 +1054,9 @@ export async function flushScope(
       return { flushed: false, reason: "brief-pending", detail: "Worker transfer is pending." };
     }
   }
+  if (wsfOf(flushedMeta)?.queuedSwitch && await deps.finishQueuedSwitch?.(paseo, scope.workspaceId)) {
+    return { flushed: true };
+  }
   const retry = await retryPendingWakeBrief(paseo, scope, { ...deps, allowBatches: settings?.enabled === true });
   if (retry.delivered) {
     return { flushed: true, target: retry.target ?? null, events: retry.events };
@@ -1097,7 +1101,7 @@ export async function flushAllScopes(paseo: any, deps: SuperviseDeps & { state?:
       }
     }
     const hasBrief = Object.values(meta?.[AGENTS_KEY] ?? {}).some((entry) => retryableDelivery(entry, meta, settings?.enabled === true));
-    if (!hasBrief && !meta?.[METADATA_KEY]?.workerHandover && !(settings?.enabled && collectPendingWakes(readWorkers(meta)).length)) continue;
+    if (!hasBrief && !meta?.[METADATA_KEY]?.workerHandover && !meta?.[METADATA_KEY]?.queuedSwitch && !(settings?.enabled && collectPendingWakes(readWorkers(meta)).length)) continue;
     try {
       const result = await flushScope(paseo, scope, { ...deps, settings, state: paseoState });
       out.push(result);
@@ -2033,6 +2037,7 @@ export interface SupervisionTimerDeps {
   log?: (message: string) => void;
   delivery?: SteerDeliveryDeps;
   buildBrief?: SuperviseDeps["buildBrief"];
+  finishQueuedSwitch?: SuperviseDeps["finishQueuedSwitch"];
 }
 
 /**
@@ -2049,6 +2054,7 @@ export function startSupervisionTimer({
   getConfig,
   getZerosub,
   buildBrief,
+  finishQueuedSwitch,
 }: SupervisionTimerDeps): () => void {
   let stopped = false;
   let checking = false;
@@ -2073,6 +2079,7 @@ export function startSupervisionTimer({
           ...(getConfig ? { getConfig } : {}),
           ...(getZerosub ? { getZerosub } : {}),
           ...(buildBrief ? { buildBrief } : {}),
+          ...(finishQueuedSwitch ? { finishQueuedSwitch } : {}),
         };
         const deferred = new Map<string, string>();
         await flushAllScopes(paseo, {
