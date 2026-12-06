@@ -309,6 +309,8 @@ paseo-factory worker start [scope] --task <text> [--title <title>] [--apply] [--
 paseo-factory worker list [scope] [--json]
 ```
 
+When the active steer requests an authorized handoff with `switch --to <slot> --apply` during its own turn, Factory queues the switch and returns immediately, including with `--wait`. The steer finishes with its final fenced `CHECKPOINT`. Factory applies the switch after recording that turn's checkpoint and observing the steer idle. A stale request or a turn without a verified final checkpoint clears the queue. Use `status` to see the queued handoff or the new active steer.
+
 Setup, model configuration, and maintenance (`plan`, `apply`, `fresh`, `steer`, `model`, `models`, `scopes`, `cleanup`, `drain`) live in `/factory` in the Paseo composer and Settings → Plugins → Factory.
 
 
