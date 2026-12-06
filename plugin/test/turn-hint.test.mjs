@@ -202,7 +202,7 @@ test("handoff reuses a processed briefing only in the same provider session", as
   ws.metadata[CHECKPOINT_KEY].task = "newer task";
   const reused = await preview();
   assert.match(reused.packet, /Steer B .* is now active/);
-  assert.match(reused.packet, /Task: newer task/);
+  assert.match(reused.packet, /^task: newer task$/m);
   assert.doesNotMatch(reused.packet, /triple-backtick|Worker model:|FINDINGS\.md/);
   assert.ok(reused.packetChars < first.packetChars);
 

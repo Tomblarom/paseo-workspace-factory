@@ -372,12 +372,30 @@ function boundBrief(lines, { budget = BRIEF_BUDGET, worker = false, truncated = 
   return kept.join('\n') + marker;
 }
 
-function packetCheckpoint(lines, cp, epoch, t) {
+function packetCheckpoint(lines, cp, epoch, t, { handoff = false, budget = BRIEF_BUDGET } = {}) {
   if (!cp?.task) {
     lines.push(t.noCheckpoint);
     return false;
   }
   const fields = { task: cp.task, tests: cp.tests?.join('; ') ?? '', blockers: cp.blockers?.join('; ') ?? '', next: cp.next ?? '' };
+  if (handoff) {
+    lines.push(t.checkpoint(cp, cp.epoch != null && cp.epoch !== epoch));
+    if (cp.source === 'failover' && cp.failover) lines.push(clip(`- Failover: takeover from ${cp.failover.previousSteer ?? '?'} (${cp.failover.reason ?? 'no reason recorded'})`, 240));
+    const derivedNext = t.nextText[checkpointNextStep(cp)];
+    if (derivedNext) lines.push(`- ${t.next}: ${derivedNext}`);
+    const render = ({ task, tests, blockers, next }) => formatCheckpointBlock({ task, tests: tests ? [tests] : [], blockers: blockers ? [blockers] : [], next, status: cp.status });
+    const block = render(fields);
+    const available = Math.max(0, budget - lines.join('\n').length - 180);
+    if (block.length <= available) {
+      lines.push(block);
+      return false;
+    }
+    const limits = { task: 0.4, tests: 0.15, blockers: 0.2, next: 0.25 };
+    const fieldBudget = Math.max(0, Math.min(available - 100, Math.floor(budget * 0.6)));
+    lines.push(render(Object.fromEntries(Object.entries(fields).map(([field, value]) =>
+      [field, clip(value, Math.floor(fieldBudget * limits[field]))]))));
+    return true;
+  }
   const bounded = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, clip(value, key === 'task' ? 500 : 300)]));
   lines.push(t.checkpoint(cp, cp.epoch != null && cp.epoch !== epoch));
   lines.push(`- ${t.task}: ${bounded.task}`, `- ${t.tests}: ${bounded.tests || t.none}`, `- ${t.blockers}: ${bounded.blockers || t.none}`, `- ${t.next}: ${t.nextText[checkpointNextStep(cp)] ?? bounded.next}`);
@@ -429,7 +447,7 @@ function appendCheckpointGitNotice(lines, checkpoint, git, text) {
 export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLastChars = 800, language = 'en', workerModel = null, promptOptions, budget, briefed = false }) {
   const t = TEXT[language] ?? TEXT.en;
   const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), ...(briefed ? [] : [STEER_CHECKPOINT_RULE]), clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : t.noGit, 220)];
-  const truncated = packetCheckpoint(lines, status.checkpoint, epoch, t);
+  const truncated = packetCheckpoint(lines, status.checkpoint, epoch, t, { handoff: true, budget });
   appendCheckpointGitNotice(lines, status.checkpoint, git, t);
   appendPacketPaths(lines, git);
   const supervised = new Map((status.openWorkers ?? []).map((e) => [e.id, e]));
@@ -667,7 +685,7 @@ function ageAgo(when, now) {
  * the last turn had no CHECKPOINT) enable the heuristic restart guess; without
  * them only plugin-marked interruptions are shown.
  */
-export function buildResumeBrief(status, { agentId = null, agentState = null, workerLastAnswer = null, git = null, scope = null, now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, showSteerQuota = null, promptOptions, budget = BRIEF_BUDGET, assignments = [], briefed = false } = {}) {
+export function buildResumeBrief(status, { agentId = null, agentState = null, workerLastAnswer = null, git = null, scope = null, now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, showSteerQuota = null, promptOptions, budget = BRIEF_BUDGET, assignments = [], briefed = false, handoff = false } = {}) {
   const id = scope?.id ?? status.repo;
   const kind = scope?.kind ?? 'unknown';
   const epoch = status.state?.epoch ?? '?';
@@ -707,6 +725,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   }
 
   const cp = status.checkpoint;
+  let truncated = false;
   const agents = agentState && typeof agentState === 'object' ? agentState : {};
   const freshHint = currentFreshHint((callerSteer || callerWorker) ? agents[agentId] : null);
   if (freshHint) lines.push(`Context recommendation: ${freshHint}`);
@@ -715,18 +734,22 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       ? 'Task checkpoint: NONE RECORDED. Inspect the outgoing assignment records below; confirm the task with the user if still unclear.'
       : 'Task checkpoint: NONE RECORDED. Do not infer the current task from history; confirm it with the user.');
   } else {
-    const stamped = cp.capturedAt ?? cp.updatedAt ?? null;
-    lines.push(`Task checkpoint (${cp.source ?? 'manual'}${stamped ? `, ${ageAgo(stamped, now())}` : ''}):`);
-    lines.push(`- Task: ${clip(cp.task, 500)}`);
-    lines.push(`- Tests: ${cp.tests?.length ? clip(cp.tests.join('; '), 300) : 'none recorded'}`);
-    lines.push(`- Open blockers: ${cp.blockers?.length ? clip(cp.blockers.join('; '), 300) : 'none recorded'}`);
-    lines.push(`- Next step: ${TEXT.en.nextText[checkpointNextStep(cp)] ?? clip(cp.next, Math.max(300, Math.min(2000, budget - 1500)))}`);
+    if (handoff) truncated = packetCheckpoint(lines, cp, cp.epoch, TEXT.en, { handoff, budget });
+    else {
+      const stamped = cp.capturedAt ?? cp.updatedAt ?? null;
+      lines.push(`Task checkpoint (${cp.source ?? 'manual'}${stamped ? `, ${ageAgo(stamped, now())}` : ''}):`);
+      lines.push(`- Task: ${clip(cp.task, 500)}`);
+      lines.push(`- Tests: ${cp.tests?.length ? clip(cp.tests.join('; '), 300) : 'none recorded'}`);
+      lines.push(`- Open blockers: ${cp.blockers?.length ? clip(cp.blockers.join('; '), 300) : 'none recorded'}`);
+      lines.push(`- Next step: ${TEXT.en.nextText[checkpointNextStep(cp)] ?? clip(cp.next, Math.max(300, Math.min(2000, budget - 1500)))}`);
+    }
     appendCheckpointGitNotice(lines, cp, git, TEXT.en);
-    if (cp.source === 'failover' && cp.failover) lines.push(`Failover from ${cp.failover.previousSteer ?? '?'}: ${cp.failover.reason ?? 'no reason recorded'}`);
+    if (!handoff && cp.source === 'failover' && cp.failover) lines.push(`Failover from ${cp.failover.previousSteer ?? '?'}: ${cp.failover.reason ?? 'no reason recorded'}`);
     if (cp.epoch !== null && cp.epoch !== undefined && status.state?.epoch !== null && status.state?.epoch !== undefined && cp.epoch !== status.state.epoch) {
       lines.push(`! Checkpoint is stale: from epoch ${cp.epoch}, scope is at epoch ${status.state.epoch} — verify before continuing.`);
     }
     if (cp.interrupted && typeof cp.interrupted === 'object') {
+      if (handoff) lines.push(`Check the latest user request in the previous steer tab (${cp.interrupted.agentId ?? status.state?.previousSteer ?? 'unknown'}) before relying on approvals or blockers in this older checkpoint.`);
       lines.push(`! Interrupted: ${cp.interrupted.agentId ?? 'unknown agent'} at ${cp.interrupted.at ?? 'unknown time'}${briefed ? '.' : ' — last answer tail:'}`);
       if (!briefed) {
         const excerpt = agents[cp.interrupted.agentId]?.interrupted?.excerpt;
@@ -820,9 +843,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       lines.push('Open domain items: none.');
     }
   }
-  const text = lines.join('\n');
-  if (text.length <= budget) return text;
-  return boundBrief(lines, { budget });
+  return boundBrief(lines, { budget, truncated });
 }
 
 /**
@@ -851,6 +872,7 @@ function handoffWithBrief(status, args, { discovery, git, language, config = nul
     budget: 5000,
     promptOptions,
     briefed: args.briefed,
+    handoff: true,
   });
   const line = language === 'de'
     ? `Der vorherige Steer wurde um ${at ?? 'unbekannter Zeit'} unterbrochen; Git-Stand vor dem Weitermachen prüfen.`
@@ -860,7 +882,7 @@ function handoffWithBrief(status, args, { discovery, git, language, config = nul
     (TEXT[language] ?? TEXT.en).active(args.to, args.from),
     ...(status.checkpoint?.interrupted ? [clip(line, 200)] : []),
     brief,
-    ...(!args.briefed && args.lastMessage ? [(TEXT[language] ?? TEXT.en).hint(args.from.slot), clip(args.lastMessage, args.maxLastChars ?? 800)] : []),
+    ...(!status.checkpoint?.interrupted && !args.briefed && args.lastMessage ? [(TEXT[language] ?? TEXT.en).hint(args.from.slot), clip(args.lastMessage, args.maxLastChars ?? 800)] : []),
   ]);
 }
 

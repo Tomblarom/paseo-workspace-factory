@@ -517,6 +517,8 @@ test('switch handoff carries a single brief for interruptions or recorded assign
   assert.match(dry.packet, /You are the active steer of this scope/);
   assert.doesNotMatch(dry.packet, /You are not active/);
   assert.match(dry.packet, /boom tail/);
+  assert.match(dry.packet, /Check the latest user request in the previous steer tab \(agent-2\)/);
+  assert.deepEqual(parseCheckpointBlock(dry.packet), { task: 't', tests: [], blockers: [], next: null });
   assert.equal(dry.packet.match(/FINDINGS\.md/g)?.length, 1, 'nested resume and handoff share a reminder');
   const clean = makeWorld();
   provisioned(clean, { checkpoint: { task: 't', epoch: 3 } });
@@ -528,8 +530,21 @@ test('switch handoff carries a single brief for interruptions or recorded assign
   const withAssignment = await runSwitch({ client: fakeClient(clean), discovery: { ...discoveryOf(clean), assignmentRecords: assignments },
     toSlot: 'B', git: fakeGit({}), lock: noLock, promptOptions: { findingsInPrompts: false } });
   assert.match(withAssignment.packet, /example\/source.*report delivered; processing unverified/);
+  assert.equal(parseCheckpointBlock(withAssignment.packet).task, 't');
   assert.equal((withAssignment.packet.match(/Task checkpoint/g) ?? []).length, 1);
   assert.doesNotMatch(withAssignment.packet, /Previous steer was interrupted/);
+});
+
+test('switch preserves a scoped approval at the end of a checkpoint field when the brief has room', async () => {
+  const task = 'Verify the integration. '.repeat(30) + 'User approved pushing fixes to this review branch.';
+  const next = 'Compare the changes and check the rollout. '.repeat(9) + 'Post the review on the same pull request.';
+  for (const interrupted of [null, { agentId: 'agent-2', at: hoursAgo(1) }]) {
+    const world = makeWorld();
+    provisioned(world, { checkpoint: { task, next, tests: ['npm test'], blockers: [], epoch: 3, interrupted } });
+    const result = await switchSteer({ client: fakeClient(world), discovery: discoveryOf(world), toSlot: 'B', lock: noLock });
+    assert.deepEqual(parseCheckpointBlock(result.packet), { task, next, tests: ['npm test'], blockers: [] });
+    assert.equal(result.packet.match(/^CHECKPOINT$/gm).length, 1);
+  }
 });
 
 test('fresh preview carries the brief when interrupted', async () => {

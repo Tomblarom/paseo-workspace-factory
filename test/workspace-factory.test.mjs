@@ -907,9 +907,9 @@ test('handoff uses a documented checkpoint and flags one from an older epoch', a
   provisioned(world);
   await writeCheckpoint({ client: fakeClient(world), discovery: await discoveryOf(world), task: 'Spindel-PWM entprellen', tests: ['pytest tests/test_pwm.py'], blockers: ['Datenblatt fehlt'], lock: testLock, language: 'de' });
   let result = await switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'B', git: fakeGit(world), lock: testLock, language: 'de' });
-  assert.match(result.packet, /Auftrag: Spindel-PWM entprellen/);
-  assert.match(result.packet, /Tests: pytest tests\/test_pwm.py/);
-  assert.match(result.packet, /Offene Blocker: Datenblatt fehlt/);
+  assert.deepEqual(parseCheckpointBlock(result.packet), {
+    task: 'Spindel-PWM entprellen', tests: ['pytest tests/test_pwm.py'], blockers: ['Datenblatt fehlt'], next: null,
+  });
   assert.doesNotMatch(result.packet, /NICHT aus der aktuellen Epoch/);
   world.workspaces[0].metadata[METADATA_KEY].epoch = 3;
   result = await switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'B', git: fakeGit(world), lock: testLock, language: 'de' });
@@ -1232,7 +1232,7 @@ test('checkpoint next step is stored and shown; handoff is English by default', 
   assert.equal(cp.next, 'only confirm the takeover');
   const result = await switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'B', git: fakeGit(world), lock: testLock, language: 'en' });
   assert.match(result.packet, /Steer handoff for example-owner\/example-repo: epoch 1 → 2/);
-  assert.match(result.packet, /- Next step: only confirm the takeover/);
+  assert.equal(parseCheckpointBlock(result.packet).next, 'only confirm the takeover');
   const status = steerStatus(await discoveryOf(world));
   const noNext = buildHandoff({ ...status, checkpoint: { task: 'x', epoch: 1 } }, { from: status.steers[0], to: status.steers[1], epoch: 1, language: 'de' });
   assert.match(noNext, /Nächster Schritt: Leite den nächsten Schritt aus Aufgabe, Blockern und Tests ab/);

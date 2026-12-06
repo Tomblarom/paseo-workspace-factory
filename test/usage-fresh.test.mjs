@@ -235,7 +235,7 @@ test('fresh apply: new agent of the same profile, epoch bump, archive confirmati
   assert.equal(result.from, steers.A.id);
   assert.ok(result.to && result.to !== steers.A.id);
   assert.match(result.packet, new RegExp(`Steer A \\(${result.to}\\) is now active`));
-  assert.match(result.packet, /Task: Ship it/);
+  assert.match(result.packet, /^task: Ship it$/m);
 
   const created = world.agents.find((a) => a.id === result.to);
   assert.equal(created.title, '▷ Steer A');
