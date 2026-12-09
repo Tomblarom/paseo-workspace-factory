@@ -1,39 +1,66 @@
 // Shared by the server parser and the chat checkpoint renderer.
 const HEADER = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?`*\s*CHECKPOINT\s*:?\s*`*(?:\*\*|__)?\s*$/i;
-const FIELD = /^\s*[-*]?\s*(task|tests|blockers|next|status)\s*:\s*(.*)$/i;
-const WORKERS = /^\s*[-*]?\s*workers\s*:/i;
+const FIELD = /^\s*(?:[-*+]\s+)?(?:\*\*|__|`)?([a-z][\w-]*(?:[ \t]+[\w-]+)*)\s*(?:(?:\*\*|__|`)\s*:|:(?:\*\*|__|`)?)\s*(.*)$/i;
+const CANONICAL_FIELD = /^\s*[-*]?\s*(task|tests|blockers|next|status|workers)\s*:\s*(.*)$/i;
+const FIELD_NAMES = new Set(['task', 'tests', 'blockers', 'next', 'status']);
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/;
-const NONE = /^(keine?|none|n\/a|-)\.?$/i;
+const NONE = /^(keine?|none|n\/a|[-–—])\.?$/i;
+const normalize = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
 
-function readFields(lines, start, end, requireAll) {
-  const fields = { task: '', tests: undefined, blockers: undefined, next: undefined, status: undefined };
+function readFields(lines, start, end, { requireAll = false, fenced = false, canonical = false } = {}) {
+  const fields = Object.create(null);
+  let current = null;
   let lastField = start - 1;
+  let blank = false;
   for (let i = start; i < end; i += 1) {
     const line = lines[i].trimEnd();
-    const match = line.match(FIELD);
+    if (FENCE.test(line) || HEADER.test(line)) break;
+    const rawMatch = line.match(canonical ? CANONICAL_FIELD : FIELD);
+    const match = rawMatch && (canonical || !current || FIELD_NAMES.has(rawMatch[1].toLowerCase()) || !/^(?:\t|  )/.test(line))
+      ? rawMatch : null;
     if (match) {
-      fields[match[1].toLowerCase()] = match[2].trim();
-      lastField = i;
-    } else if (WORKERS.test(line)) {
+      current = match[1].toLowerCase();
+      if (FIELD_NAMES.has(current)) fields[current] = match[2];
+      else if ((canonical || (requireAll && lastField < start)) && current !== 'workers') return null;
       lastField = i;
     } else if (line) {
-      if (requireAll) return null;
-      break;
+      if (canonical || (!current && requireAll)) return null;
+      if (!current || (!fenced && blank && !/^\s|^[-*+]\s/.test(line))) break;
+      if (FIELD_NAMES.has(current)) fields[current] += ' ' + line.trim().replace(/^[-*+]\s+/, '');
+      lastField = i;
     }
+    blank = !line;
   }
-  if (!fields.task || (requireAll && [fields.tests, fields.blockers, fields.next].includes(undefined))) return null;
-  const list = (value) => (!value || NONE.test(value) ? [] : [value]);
-  const status = /^(done|partial|blocked)$/i.test(fields.status ?? '') ? fields.status.toLowerCase() : null;
+  const task = normalize(fields.task);
+  if (!task || (requireAll && ['tests', 'blockers', 'next'].some((key) => fields[key] === undefined))) return null;
+  const optional = (key) => {
+    const value = normalize(fields[key]).replace(/^(?:\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`)$/, (_, a, b, c) => a ?? b ?? c);
+    return value && !NONE.test(value) ? value : null;
+  };
+  const list = (key) => {
+    const value = optional(key);
+    return value ? [value] : [];
+  };
+  const status = optional('status')?.toLowerCase();
   return {
     lastField,
     checkpoint: {
-      task: fields.task,
-      tests: list(fields.tests),
-      blockers: list(fields.blockers),
-      next: fields.next && !NONE.test(fields.next) ? fields.next : null,
-      ...(status ? { status } : {}),
+      task,
+      tests: list('tests'),
+      blockers: list('blockers'),
+      next: optional('next'),
+      ...(['done', 'partial', 'blocked'].includes(status) ? { status } : {}),
     },
   };
+}
+
+function readFence(lines, open, end, closed) {
+  let heading = end - 1;
+  while (heading > open.line && !HEADER.test(lines[heading])) heading -= 1;
+  const unlabelled = heading === open.line && !open.labelled;
+  if (!closed && unlabelled) return null;
+  const fields = readFields(lines, heading + 1, end, { requireAll: unlabelled, fenced: true });
+  return fields && { start: open.line, end: closed ? end : end - 1, checkpoint: fields.checkpoint };
 }
 
 /** Finds the last valid block and its inclusive line bounds. Unlabelled blocks need a complete fence and all four fields. */
@@ -44,26 +71,23 @@ export function findCheckpointBlock(lines) {
     const fence = lines[i].trimEnd().match(FENCE);
     if (open) {
       if (!fence || fence[1][0] !== open.marker[0] || fence[1].length < open.marker.length || fence[2]) continue;
-      let heading = i - 1;
-      while (heading > open.line && !HEADER.test(lines[heading])) heading -= 1;
-      const fields = readFields(lines, heading + 1, i, heading === open.line && !open.labelled);
-      if (fields) block = { start: open.line, end: i, checkpoint: fields.checkpoint };
+      block = readFence(lines, open, i, true) ?? block;
       open = null;
     } else if (fence && (fence[1][0] === '~' || !fence[2].includes('`'))) {
       open = { line: i, marker: fence[1], labelled: /(?:^|\s)checkpoint:?(?:\s|$)/i.test(fence[2]) };
     } else if (HEADER.test(lines[i])) {
-      const fields = readFields(lines, i + 1, lines.length, false);
+      const fields = readFields(lines, i + 1, lines.length);
       if (fields) {
         block = { start: i, end: fields.lastField, checkpoint: fields.checkpoint };
         i = fields.lastField;
       }
     }
   }
-  return block;
+  return (open && readFence(lines, open, lines.length, false)) || block;
 }
 
 export function parseCheckpointBlock(text) {
-  return typeof text === 'string' ? findCheckpointBlock(text.split('\n'))?.checkpoint ?? null : null;
+  return typeof text === 'string' ? findCheckpointBlock(text.split(/\r?\n/))?.checkpoint ?? null : null;
 }
 
 /** A queued handoff needs the canonical block at the end of the completed reply. */
@@ -73,5 +97,5 @@ export function parseFinalCheckpointBlock(text) {
   const block = findCheckpointBlock(lines);
   if (!block || block.end !== lines.length - 1 || !/^```(?:text)?$/i.test(lines[block.start].trim()) ||
       lines[block.start + 1]?.trim() !== 'CHECKPOINT' || lines[block.end].trim() !== '```') return null;
-  return readFields(lines, block.start + 2, block.end, true)?.checkpoint ?? null;
+  return readFields(lines, block.start + 2, block.end, { requireAll: true, canonical: true })?.checkpoint ?? null;
 }

@@ -45,7 +45,7 @@ test("turn hooks store the open turn and clear it afterwards", () => {
   assert.ok(turnHook.includes('export async function handleTurnBefore'), "turn-hook.ts exports handleTurnBefore");
   assert.ok(turnHook.includes('openTurnId'), "turn.before stores openTurnId");
   assert.ok(turnHook.includes('turnStartedAt'), "turn.before stores turnStartedAt");
-  assert.ok(turnHook.includes('updateAgentEntry'), "turn.before writes through the synced agent-state helper");
+  assert.ok(turnHook.includes('startWorkerTurn(workers, agentId, now)'), "turn.before updates the worker register alongside the agent entry");
   assert.ok(autoCheckpoint.includes('openTurnId: null'), "turn.after clears openTurnId via the shared decision");
   assert.ok(autoCheckpoint.includes('turnStartedAt: null'), "turn.after clears turnStartedAt");
 });

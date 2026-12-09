@@ -497,6 +497,8 @@ test("a cold Claude wake waits for a verified clear even when the hook runs duri
   await recheck();
   assert.equal(sendsTo(world, steer.id).length, 2);
   assert.match(sendsTo(world, steer.id)[1], /\[Factory resume\]\nCompact checkpoint\n\n.*Worker \(task\): result reported/s);
+  const clearDelivery = ws.metadata[AGENTS_KEY][steer.id].action;
+  assert.equal(clearDelivery.facts.cleared.briefMessageId, clearDelivery.wakeId);
   assert.ok(ws.metadata[WORKERS_KEY][workerId].lastWakeAt);
   assert.equal(ws.metadata[WORKERS_KEY][workerId].pendingWake, null);
 });

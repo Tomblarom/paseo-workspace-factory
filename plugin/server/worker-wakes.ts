@@ -19,18 +19,43 @@ export function isExplicitScopeWorker(agent: any, scopeId: string | null | undef
   return sameScopeId(identity.scopeId, scopeId);
 }
 
+export interface WakeEvent {
+  workerId: string;
+  state: string;
+  queuedAt?: string | null;
+  turnId?: string | null;
+  digest?: string;
+  missingCheckpoint?: boolean;
+}
+
+const FOLLOW_UP_DEBOUNCE_MS = 2_000;
+
 /** Old batches can outlive a worker, its register entry or its assignment. */
-export async function filterStaleWorkerEvents<T extends { workerId: string; state: string }>(
-  paseo: any, metadata: any, events: readonly T[],
+export async function filterStaleWorkerEvents<T extends WakeEvent>(
+  paseo: any, metadata: any, events: readonly T[], flushAtMs?: number,
 ): Promise<T[]> {
   const workers: Record<string, any> = readWorkers(metadata);
   const scopeId = metadata?.[METADATA_KEY]?.scope?.id ?? null;
-  const eligible = await Promise.all(events.map(async ({ workerId, state }) => {
-    if (!workers[workerId] || (state === "stale" && workers[workerId].state !== "stale")) return false;
+  const eligible = await Promise.all(events.map(async ({ workerId, state, queuedAt, digest, missingCheckpoint }) => {
+    const worker = workers[workerId];
+    if (!worker || worker.retired || (state === "stale" && worker.state !== "stale")) return false;
+    if (missingCheckpoint && worker.missingCheckpointReminded) return false;
+    if (digest && (worker.pendingWake?.digest !== digest || worker.pendingWake?.queuedAt !== queuedAt ||
+        worker.reportedDigests?.includes(digest))) return false;
+    if (!digest && queuedAt && Date.parse(worker.followUpAt ?? "") >= Date.parse(queuedAt)) return false;
     const live = (await paseo.agents.ref(workerId).refresh().catch(() => null))?.agent;
     if (!isExplicitScopeWorker(live, scopeId)) return false;
     const agentEntry = metadata?.[AGENTS_KEY]?.[workerId];
-    if (hasActiveAgentWork(live, agentEntry)) return false;
+    if (hasActiveAgentWork(live, agentEntry, flushAtMs)) return false;
+    if (flushAtMs !== undefined) {
+      const queuedMs = Date.parse(queuedAt ?? "");
+      const messageMs = Date.parse(live.lastUserMessageAt ?? "");
+      const followUpMs = Date.parse(worker.followUpAt ?? "");
+      const recentMessage = messageMs >= queuedMs ? messageMs : -Infinity;
+      const recentFollowUp = followUpMs >= queuedMs ? followUpMs : -Infinity;
+      const activity = Math.max(recentMessage, recentFollowUp);
+      if (flushAtMs < activity + FOLLOW_UP_DEBOUNCE_MS) return false;
+    }
     return state !== "stale" || canMarkWorkerStale(live, agentEntry);
   }));
   return events.filter((_, index) => eligible[index]);

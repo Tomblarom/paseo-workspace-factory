@@ -50,7 +50,6 @@ import {
   handleArchiveAfter,
   handleBootFinished,
   handleCreateAfter,
-  handleWorkerTurnAfter,
   recordTakeoverDelivery,
   requestQuotaFailover,
   supervisionQuiet,
@@ -276,6 +275,13 @@ export default function contribute(server: PluginServerContext) {
       delivery: automaticDelivery,
       getConfig: () => loader.loadEffectiveConfig(),
       getSupervisionSettings: readSupervision,
+      supervision: {
+        getSettings: readSupervision,
+        getConfig: () => loader.loadEffectiveConfig(),
+        delivery,
+        getZerosub,
+        buildBrief: buildResumeBrief,
+      },
       getMetricsEnabled: async () => {
         const settings = await metricsSettings.read();
         return settings.status === "ready" && settings.values.enabled === true;
@@ -289,14 +295,7 @@ export default function contribute(server: PluginServerContext) {
     await handleCreateAfter(payload, context, { getSettings: readSupervision });
     notifySteerFeed();
   });
-  // Second turn.after hook for worker supervision (own metadata key, own lock
-  // pass; hook order is irrelevant).
-  const removeSuperviseHook = server.addHook("agent.turn.after", async (payload, context) => {
-    captureSupervisionPaseo(context.paseo);
-    await handleWorkerTurnAfter(payload, context, { getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief });
-    notifySteerFeed();
-  });
-  // Remove worker register entries on archive.
+  // Stop supervision on archive, retaining completed reports.
   const removeArchiveHook = server.addHook("agent.archive.after", async (payload, context) => {
     captureSupervisionPaseo(context.paseo);
     await handleArchiveAfter(payload, context, { getSettings: readSupervision });
@@ -368,7 +367,6 @@ export default function contribute(server: PluginServerContext) {
     removeTurnBefore();
     removeTurnHook();
     removeCreateHook();
-    removeSuperviseHook();
     removeArchiveHook();
     removeRoleHook();
     stopCleanupTimer();

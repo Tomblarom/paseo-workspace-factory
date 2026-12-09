@@ -86,6 +86,40 @@ test('parseCheckpointBlock reads the optional status line and stays compatible',
   );
 });
 
+test('normalizes Markdown labels and continuations in a labelled fence left open at EOF', () => {
+  const report = [
+    'Result', '`````text', '## **CHECKPOINT**', '**Task:** Ship   parser',
+    '  with continuation', '- **Tests**: npm test', 'more verification',
+    '- Extra notes: ignored', '  extra continuation', '- Blockers: **NONE.**',
+    '- Next: `n/a`', '- Status: **DONE**',
+  ];
+  const expected = {
+    task: 'Ship parser with continuation', tests: ['npm test more verification'], blockers: [], next: null, status: 'done',
+  };
+  assert.deepEqual(parseCheckpointBlock(report.join('\r\n')), expected);
+  assert.deepEqual(parseCheckpointBlock([...report, '`````'].join('\n')), expected);
+  assert.equal(parseCheckpointBlock('````CHECKPOINT\nExtra: only'), null);
+});
+
+test('preserves indented colon continuations and multiple inline backticks', () => {
+  const report = [
+    '```text',
+    'CHECKPOINT',
+    'task: Fix supervision edge cases',
+    '  See file: plugin/server/supervise.ts',
+    'tests: `npm test` and `tsc`',
+    'blockers: none',
+    'next: commit',
+    '```',
+  ].join('\n');
+  assert.deepEqual(parseCheckpointBlock(report), {
+    task: 'Fix supervision edge cases See file: plugin/server/supervise.ts',
+    tests: ['`npm test` and `tsc`'],
+    blockers: [],
+    next: 'commit',
+  });
+});
+
 // ------------------------------------------------------------------ builders
 
 test('formatCheckpointBlock renders the fixed fenced form', () => {

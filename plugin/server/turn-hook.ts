@@ -1,9 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { dispatchAssignmentReport, finishSteerDelivery, pendingSteerDelivery, type SteerDeliveryDeps } from "./steer-delivery.js";
-import { LABEL, METADATA_KEY, createPaseoCli, parentOf, readPaseoAgents, readPaseoState } from "./core/paseo.mjs";
+import { LABEL, METADATA_KEY, createPaseoCli, parentOf, readPaseoAgents, readPaseoState, readPaseoWorkspaces } from "./core/paseo.mjs";
 import { steerTitleSlot } from "./core/discovery.mjs";
 import { applySteerTitleLabels } from "./steer-title-labels.js";
-import { listScopes } from "./core/scope.mjs";
+import { listScopes, sameScopeId } from "./core/scope.mjs";
 import { guardScope } from "./core/scope-guard.mjs";
 import { continuedFromId, resolveFactoryLabels } from "./core/zerosub.mjs";
 import { readCleanupAction, readSteerAction } from "./core/steer-action.mjs";
@@ -19,7 +19,7 @@ import {
 } from "./core/steer.mjs";
 import { STEER_CHECKPOINT_RULE } from "./core/role-prompts.mjs";
 import { parseFinalCheckpointBlock } from "../shared/checkpoint-block.mjs";
-import { buildSettingsBaseline, updateAgentEntry } from "./core/agent-state.mjs";
+import { buildSettingsBaseline } from "./core/agent-state.mjs";
 import { speedOfLiveOptions } from "../shared/steer-settings.js";
 import { captureSweepPaseo, noteEffectFailure } from "./cold-sweep.js";
 import {
@@ -31,7 +31,12 @@ import { firstUserText } from "../shared/supervise.js";
 import { decideAssignmentReport } from "../shared/assignment-report.js";
 import { ASSIGNMENT_KEY } from "./core/assign.mjs";
 import { extractTurnUsage, getQuotaSnapshot, mergeTurnUsage } from "./quota.js";
-import { requestQuotaFailover } from "./supervise.js";
+import {
+  captureSupervisionPaseo, finishWorkerTurn, prepareWorkerTurn, recordWorkerTurn, requestQuotaFailover,
+  type SuperviseDeps, type TurnAfterResult,
+} from "./supervise.js";
+import { applyWorkerEvent, readWorkers, startWorkerTurn, WORKERS_KEY } from "./core/supervision.mjs";
+import { isExplicitScopeWorker } from "./worker-wakes.js";
 import { resolveZerosub, type ZerosubSource } from "./zerosub-runtime.js";
 import { earliestResetOf, liveAgentPool, quotaEntry } from "./core/quota.mjs";
 import { observeEfficiencyTurn } from "./efficiency-ledger.js";
@@ -48,7 +53,7 @@ const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 const AGENTS_KEY = `${METADATA_KEY}.agents`;
 
 interface TurnPayload {
-  agent: { id: string };
+  agent: { id: string; background?: boolean };
   turnId: string | null;
   outcome: { kind: string; error?: unknown; reason?: string };
 }
@@ -71,6 +76,7 @@ export interface TurnHookDeps extends ZerosubSource {
   now?: () => string;
   getConfig?: () => Promise<any>;
   getSupervisionSettings?: () => Promise<any>;
+  supervision?: SuperviseDeps;
   getMetricsEnabled?: () => Promise<boolean>;
   /** Lock for metadata writes; tests only (defaults to the real one, always with LockBusy retry). */
   lock?: (name: string, fn: (held: { verify: () => void }) => Promise<any>) => Promise<any>;
@@ -107,10 +113,11 @@ export async function handleTurnAfter(
   payload: TurnPayload,
   context: TurnHookContext,
   deps: TurnHookDeps = {},
-): Promise<void> {
+): Promise<TurnAfterResult | void> {
   captureSweepPaseo(context?.paseo);
+  captureSupervisionPaseo(context?.paseo);
   try {
-    await runTurnHook(payload, context.paseo, deps);
+    return await runTurnHook(payload, context.paseo, deps);
   } catch (error) {
     console.error(
       `[factory] turn hook failed for agent ${payload?.agent?.id ?? "?"}: ${
@@ -142,23 +149,35 @@ async function runTurnBefore(payload: TurnBeforePayload, paseo: any, deps: TurnH
     identity = factoryIdentity(resolveFactoryLabels(agent, await readPaseoAgents(paseo)));
   }
   if (!identity) return;
-  paseoState ??= await readPaseoState(paseo);
-  const scope: any = listScopes(paseoState).find((s: any) => s.id === identity.scopeId) ?? null;
+  const workspaces = paseoState?.workspaces ?? await readPaseoWorkspaces(paseo);
+  const scopeFrom = (state: any) => listScopes(state).find((s: any) => sameScopeId(s.id, identity!.scopeId));
+  const scope: any = scopeFrom(paseoState ?? { workspaces }) ??
+    (!paseoState ? scopeFrom({ workspaces, agents: await readPaseoAgents(paseo) }) : null);
   if (!scope) return;
   const mainId: string = scope.workspaceId;
   const meta = scope.workspace?.metadata ?? {};
   const wsf = asRecord(meta[METADATA_KEY]);
   if (!wsf) return;
-  const update = updateAgentEntry as unknown as (args: any) => Promise<any>;
-  // turn.after may already have ended this turn (fast failures such as a
-  // provider limit); reopening it would leave the steer busy for good.
-  await update({ client: paseo, workspaceId: mainId, agentId,
-    patch: (entry: any) => (payload.turnId && entry?.lastTurnId === payload.turnId) ||
-      Date.parse(entry?.turnStartedAt) > Date.parse(now)
-      ? null : { openTurnId: payload.turnId ?? null, turnStartedAt: now },
-    // Paseo fires this as a notification. Give slow workspace writes more
-    // time to settle within the hook deadline without blocking turn start.
-    liveIds: null, lock: lockOf(deps, 10_000) });
+  // turn.after can arrive first for a fast failure. Keep the two registers
+  // aligned under the same lock and ignore a late or duplicate notification.
+  await withWorkspaceLockRetry(mainId, async (held) => {
+    const metadata = (await paseo.workspaces.ref(mainId).refresh())?.metadata ?? {};
+    if (!metadata[METADATA_KEY]) return;
+    const entries = asRecord(metadata[AGENTS_KEY]) ?? {};
+    const previous = asRecord(entries[agentId]);
+    const workers = readWorkers(metadata);
+    const worker = workers[agentId];
+    if ((payload.turnId && [previous?.lastTurnId, previous?.openTurnId, worker?.lastFinishedTurnId].includes(payload.turnId)) ||
+        Date.parse(String(previous?.turnStartedAt ?? "")) > Date.parse(now)) return;
+    const patch: Record<string, unknown> = {
+      [AGENTS_KEY]: { ...entries, [agentId]: { ...previous, openTurnId: payload.turnId ?? null, turnStartedAt: now } },
+    };
+    if (worker && isExplicitScopeWorker(agent, identity.scopeId)) {
+      patch[WORKERS_KEY] = startWorkerTurn(workers, agentId, now);
+    }
+    held.verify();
+    await paseo.workspaces.ref(mainId).setMetadata(patch);
+  }, deps);
 }
 
 function failureText(outcome: TurnPayload["outcome"]): string | null {
@@ -243,6 +262,7 @@ export async function reportAssignment(args: {
   config: any;
   deps?: TurnHookDeps;
 }): Promise<void> {
+  if (args.identity.role !== "steer" || args.kind !== "completed") return;
   const { paseo, mainId, agentId } = args;
   try {
     let decision: ReturnType<typeof decideAssignmentReport> | null = null;
@@ -317,7 +337,7 @@ function observedRoute(previous: unknown, isCleanupTurn: boolean, exactTurn: any
   return action.batch?.events?.length ? "wake" : "normal";
 }
 
-async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps): Promise<void> {
+async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps): Promise<TurnAfterResult | void> {
   const agentId = payload?.agent?.id;
   if (!agentId) return;
   const kind = payload?.outcome?.kind;
@@ -334,7 +354,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const labels = factoryIdentity(agent.labels ?? null) ? agent.labels :
     continuedFromId(agent) ? resolveFactoryLabels(agent, await readPaseoAgents(paseo)) : null;
   const identity = factoryIdentity(labels);
-  if (!identity) return;
+  if (!identity) return { ok: true, action: "skipped", reason: "not-worker" };
   if (!factoryIdentity(agent.labels ?? null) && continuedFromId(agent)) {
     try {
       agent = await adoptContinuation(paseo, agent, deps) ?? { ...agent, labels };
@@ -344,7 +364,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     }
   }
   const paseoState: any = await readPaseoState(paseo);
-  const scope: any = listScopes(paseoState).find((s: any) => s.id === identity.scopeId) ?? null;
+  const scope: any = listScopes(paseoState).find((s: any) => sameScopeId(s.id, identity.scopeId)) ?? null;
   if (!scope) {
     console.log(`[factory] turn hook: scope ${JSON.stringify(identity.scopeId)} of ${agentId} not live; skip`);
     return;
@@ -363,6 +383,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
 
   let entries: any[] = [];
   let exactTurn: any[] = [];
+  let tailTurnIds: string[] = [];
   try {
     const page: any = await paseo.agents.ref(agentId).timeline.refetch({
       direction: "tail",
@@ -372,11 +393,21 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     const all = Array.isArray(page?.entries) ? page.entries : [];
     entries = payload.turnId ? all.filter((e: any) => e.turnId === undefined || e.turnId === payload.turnId) : all;
     exactTurn = payload.turnId ? all.filter((e: any) => e.turnId === payload.turnId) : [];
+    tailTurnIds = all.map((e: any) => e.turnId).filter((id: unknown): id is string => typeof id === "string");
   } catch {
     entries = [];
   }
   const lastAnswer = lastAssistantText({ entries });
   const block = kind === "completed" && lastAnswer ? parseCheckpointBlock(lastAnswer) : null;
+  const turnError = failureText(payload.outcome);
+  const workerDeps = deps.supervision && deps.getConfig && config !== false
+    ? { ...deps.supervision, getConfig: async () => config }
+    : deps.supervision;
+  const workerTurn = workerDeps && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
+    ? await prepareWorkerTurn({ agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block, error: turnError }, workerDeps)
+    : null;
+  let workerUpdate: ReturnType<typeof recordWorkerTurn> | undefined;
+
   const usage: any = agentUsage(agent);
   const turnUsage = extractTurnUsage(payload, agent);
   const git = kind === "completed" ? null : readGitSnapshot(createGit(), scope.directory ?? null);
@@ -427,7 +458,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     archived: Boolean(agent.archivedAt),
     turnId: payload.turnId,
     outcome: kind,
-    error: failureText(payload.outcome),
+    error: turnError,
     block,
     lastAnswer,
     turnUserText,
@@ -451,7 +482,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     const flagged = needsResumeForFailedTurn({
       role: identity.role,
       outcome: kind,
-      error: failureText(payload.outcome),
+      error: turnError,
       at: deps.now?.() ?? new Date().toISOString(),
     });
     if (flagged) {
@@ -460,7 +491,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
         limitRoute = await resolveZerosub(deps);
         const accountId = limitRoute?.pending?.[agentId] ?? limitRoute?.agentAccount?.[agentId] ?? null;
         const account = limitRoute?.accounts.find((item) => item.id === accountId);
-        const fiveHour = /you(?:'|’)ve hit your 5[- ]hour limit/i.test(failureText(payload.outcome) ?? "");
+        const fiveHour = /you(?:'|’)ve hit your 5[- ]hour limit/i.test(turnError ?? "");
         const windows = fiveHour ? (account?.windows ?? []).filter((window: any) => /five.?hour|5.?h/i.test(`${window.id} ${window.label ?? ""}`)) : [];
         needsResumePatch.quotaLimit = {
           at: flagged.at, provider: agent.provider ?? null, model: agent.model ?? null,
@@ -509,7 +540,13 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     const request = asRecord(freshWsf?.queuedSwitch);
     if (decision.dropSelf) {
       held.verify();
-      await paseo.workspaces.ref(mainId).setMetadata({ [AGENTS_KEY]: dropEntries(freshAgents, [agentId]) });
+      const patch: Record<string, unknown> = { [AGENTS_KEY]: dropEntries(freshAgents, [agentId]) };
+      const workers = readWorkers(freshMeta);
+      if (workerDeps && identity.role === "worker" && workers[agentId]) {
+        patch[WORKERS_KEY] = applyWorkerEvent(workers, agentId, "archived", { retainReport: true });
+        workerUpdate = { result: { ok: true, action: "removed", reason: "archived" } };
+      }
+      await paseo.workspaces.ref(mainId).setMetadata(patch);
       console.log(`[factory] turn hook: ${decision.log}`);
       return;
     }
@@ -529,6 +566,17 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     // C5 set after our read) survive; resolving clears it explicitly.
     const prev: Record<string, any> = asRecord(freshAgents[agentId]) ?? {};
     const newerTurnOpen = openTurnOf(prev) !== null && prev.openTurnId !== payload.turnId;
+    if (workerTurn && workerDeps) {
+      const workerPrev = readWorkers(freshMeta)[agentId];
+      const knownTurns = new Set([payload.turnId, prev.lastTurnId, workerPrev?.lastFinishedTurnId].filter(Boolean));
+      const hasUnseenTurn = Boolean(payload.turnId && !exactTurn.length && tailTurnIds.some((id) => !knownTurns.has(id)));
+      const tailMovedPast = Boolean(payload.turnId && exactTurn.length && tailTurnIds.length && tailTurnIds[tailTurnIds.length - 1] !== payload.turnId);
+      const supersededTail = prev.openTurnId !== payload.turnId && (hasUnseenTurn || tailMovedPast);
+      // A newer start was published while the older turn was being read.
+      workerUpdate = newerTurnOpen || supersededTail || !freshWsf
+        ? { result: { ok: true, action: "skipped", reason: "worker-running" } }
+        : recordWorkerTurn(freshMeta, workerTurn, workerDeps);
+    }
     if (request?.fromId === agentId && request.epoch === freshWsf?.epoch && request.turnId === payload.turnId &&
         (newerTurnOpen || (prev.lastTurnId !== payload.turnId && Date.parse(prev.lastTurnEndedAt) >= Date.parse(String(request.requestedAt))))) return;
     const currentCleanup = readCleanupAction(prev);
@@ -567,6 +615,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
         epoch: wsf.epoch,
         note: typeof pending.note === "string" ? pending.note : "",
       };
+      if (decision.entryUpdate?.actionVerified === true) {
+        merged.cleared = { ...asRecord(merged.cleared), briefMessageId: queued.wakeId };
+      }
       if (pending.kind === "compact" && queued.renewal === "send") {
         // Compaction is optional preparation. Release the original packet even if the provider failed.
         readyDelivery = true;
@@ -584,6 +635,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     }
     const normalized = mergeActionFacts(prev, merged);
     const patch: Record<string, unknown> = { [AGENTS_KEY]: { ...freshAgents, [agentId]: normalized } };
+    if (workerUpdate?.register) patch[WORKERS_KEY] = workerUpdate.register;
     const freshCheckpoint = asRecord(freshMeta[CHECKPOINT_KEY]);
     if (checkpointWrite) {
       const observation = readCheckpointGit(createGit(), scope.directory ?? null);
@@ -605,7 +657,11 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     console.log(`[factory] turn hook: ${decision.log} (${agentId})`);
   }, deps);
 
-  if (!applied) return;
+  if (!applied) return workerUpdate?.result;
+  const workerResult = workerUpdate?.send && workerTurn && workerDeps
+    ? await finishWorkerTurn(paseo, paseoState, workerTurn, workerUpdate.result, workerDeps)
+    : workerUpdate?.result;
+
 
   await reportAssignment({ paseo, mainId, scopeId: scope.id, agentId, identity, kind, block, lastAnswer,
     epoch: wsf.epoch, config, deps });
@@ -677,4 +733,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       // Metrics must never interrupt turn handling or log observation data.
     }
   }
+  if (workerResult || !workerDeps) return workerResult;
+  if (payload.agent.background === true || agent.background === true) return { ok: true, action: "skipped", reason: "background" };
+  return identity.role === "worker" ? { ok: true, action: "disabled" } : { ok: true, action: "skipped", reason: "not-worker" };
 }

@@ -348,10 +348,11 @@ test("agent.archive.after skips unknown, untracked and disabled cases", async ()
 test("a closed worker stays supervised: turn.after never removes it", async () => {
   const { world, worker, steer, paseo } = workerWorld();
   worker.status = "closed";
-  const result = await supervise.runWorkerTurnAfter(
-    paseo,
+  const { handleTurnAfter } = await import("../server/turn-hook.ts");
+  const deps = superviseDeps();
+  const result = await handleTurnAfter(
     { agent: { id: worker.id }, turnId: "t1", outcome: { kind: "completed" } },
-    superviseDeps(),
+    { paseo }, { lock: deps.lock, supervision: deps },
   );
   assert.notEqual(result.action, "removed");
   assert.ok(world.workspaces[0].metadata[WORKERS_KEY][worker.id], "entry retained after close");

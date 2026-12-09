@@ -1422,7 +1422,7 @@ export async function getWorkers(
   }
   const agentById = new Map<string, any>((discovery.agents ?? []).map((agent: any) => [agent.id, agent]));
   const report = (workersReport as any)((readWorkers as any)(discovery.mainWorkspace?.metadata ?? null))
-    .filter(({ id }: any) => isExplicitScopeWorker(agentById.get(id), scopeId));
+    .filter(({ id, reportExcerpt }: any) => reportExcerpt || isExplicitScopeWorker(agentById.get(id), scopeId));
   return {
     scope: scopeId,
     epoch,

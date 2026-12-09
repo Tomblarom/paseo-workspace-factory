@@ -1088,6 +1088,8 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
     const next = { ...fresh, activeSteer: toSlot, activeAgentId: to.id, epoch: fresh.epoch + 1, previousSteer: fresh.activeSteer, switchedAt: now().toISOString() };
     delete next.queuedSwitch;
     delete next.activeBindingEpoch;
+    if (failover) next.localFailover = { epoch: next.epoch, at: next.switchedAt, reason: failover.reason };
+    else delete next.localFailover;
     if (toAgentId) next.activeBindingEpoch = next.epoch;
     let targetEntry = entries[to.id];
     if (!selfTakeover && (send || stage)) {

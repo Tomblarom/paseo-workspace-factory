@@ -11,6 +11,10 @@ import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const supervise = await import("../server/supervise.ts");
+const { handleTurnAfter, handleTurnBefore } = await import("../server/turn-hook.ts");
+
+const workerTurnAfter = (paseo, payload, deps) =>
+  handleTurnAfter(payload, { paseo }, { lock: deps.lock, now: () => deps.nowIso, supervision: deps });
 const { LockBusy } = await import("../server/core/lock.mjs");
 // Shared modules import each other through `.js` specifiers, so
 // they must load dynamically after the resolve hook is registered.
@@ -374,7 +378,7 @@ test("create.after falls back for excerpts and never overwrites existing metadat
 
 async function turnedOut(world, worker, { outcome = "completed", turnId = "t1", assistant = null, user = "do it" } = {}, depOverrides = {}) {
   setTimeline(world, worker.id, turnEntries(turnId, user, assistant));
-  return supervise.runWorkerTurnAfter(
+  return workerTurnAfter(
     fakeClient(world),
     { agent: { id: worker.id, background: false }, turnId, outcome: { kind: outcome } },
     depsOf(depOverrides),
@@ -462,6 +466,230 @@ test("unlabeled child agents never get supervised or wake the steer (explicit wo
   assert.equal(sendsTo(world, steers.B.id).length, 1);
 });
 
+test("the unified hooks reuse the turn tail and workspace lock for both registers", async () => {
+  const world = makeWorld();
+  const { ws } = provisioned(world);
+  const worker = addWorker(world, ws);
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("partial", "t", {
+    status: null, pendingWake: { state: "partial", queuedAt: at(NOW - MIN) },
+    missingCheckpointReminded: true,
+  }) };
+  const paseo = fakeClient(world);
+  let locks = 0;
+  let tails = 0;
+  const lock = (name, fn) => { locks += 1; return noLock(name, fn); };
+  const ref = paseo.agents.ref;
+  paseo.agents.ref = (id) => {
+    const agent = ref(id);
+    return { ...agent, timeline: { refetch: () => { tails += 1; return agent.timeline.refetch(); } } };
+  };
+  await handleTurnBefore({ agent: { id: worker.id }, turnId: "follow-up" }, { paseo }, { lock, now: () => at(NOW) });
+  assert.equal(locks, 1);
+  assert.equal(ws.metadata[AGENTS_KEY][worker.id].openTurnId, "follow-up");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "running");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake, null);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].missingCheckpointReminded, true);
+
+  setTimeline(world, worker.id, turnEntries("follow-up", "continue", checkpointOf("t", "done")));
+  const outcome = await workerTurnAfter(paseo, { agent: worker, turnId: "follow-up", outcome: { kind: "completed" } },
+    depsOf({ lock, draining: true }));
+  assert.equal(outcome.action, "queued");
+  assert.equal(locks, 2);
+  assert.equal(tails, 1);
+  assert.equal(ws.metadata[AGENTS_KEY][worker.id].openTurnId, null);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "done");
+  await handleTurnBefore({ agent: { id: worker.id }, turnId: "follow-up" }, { paseo }, { lock, now: () => at(NOW + 1) });
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "done", "late turn.before does not reopen a finished turn");
+});
+
+test("receipt dedup covers deferred and repeated reports, while acknowledgments keep the final report", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  const paseo = fakeClient(world);
+  const depsAt = (ms) => depsOf({ nowMs: ms, nowIso: at(ms) });
+  const reply = ['Completed the implementation.', '```', 'CHECKPOINT', 'task: Ship it', 'tests: npm test', 'next: none', '```'].join("\n");
+  steers.A.status = "running";
+  await turnedOut(world, worker, { assistant: reply }, depsAt(NOW));
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].lastReportedTurnId, undefined);
+  steers.A.status = "idle";
+  assert.equal((await supervise.flushAllScopes(paseo, depsAt(NOW)))[0].flushed, true);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].lastReportedTurnId, "t1");
+
+  const same = ['````', 'CHECKPOINT', '- **Task:** Ship it', '- Tests: npm    test', 'blockers: n/a', 'Status: DONE', '````'].join("\n");
+  const duplicate = await turnedOut(world, worker, { turnId: "t2", assistant: same }, depsAt(NOW + MIN));
+  assert.equal(duplicate.reason, "duplicate-report");
+  await handleTurnBefore({ agent: worker, turnId: "t3" }, { paseo }, { lock: noLock, now: () => at(NOW + 2 * MIN) });
+  const ack = await turnedOut(world, worker, { turnId: "t3", assistant: "Got it. Thanks!" }, depsAt(NOW + 2 * MIN));
+  assert.equal(ack.reason, "acknowledgment");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "done");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].reportExcerpt, reply);
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+});
+
+test("missing-checkpoint follow-up targets one worker once and its bounded report survives archive", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  const paseo = fakeClient(world);
+  const result = "The change is ready. " + "x".repeat(2200);
+  await turnedOut(world, worker, { assistant: result });
+  assert.match(sendsTo(world, steers.A.id)[0], new RegExp(`Ask the worker \\(${worker.id}\\)`));
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].missingCheckpointReminded, true);
+  const nowMs = NOW + MIN;
+  const repeated = await turnedOut(world, worker, { turnId: "t2", assistant: "There is still no block." },
+    depsOf({ nowMs, nowIso: at(nowMs) }));
+  assert.equal(repeated.reason, "checkpoint-already-requested");
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+  worker.archivedAt = at(nowMs);
+  await supervise.runArchiveAfter(paseo, worker, depsOf());
+  const retained = ws.metadata[WORKERS_KEY][worker.id];
+  assert.equal(retained.retired, true);
+  assert.equal(retained.reportExcerpt, result.slice(0, 2000));
+  assert.equal(retained.pendingWake, null);
+  await supervise.runBootFinished(paseo, [], depsOf());
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].reportExcerpt, retained.reportExcerpt);
+});
+
+test("pending wakes respect fresh worker activity and both live busy statuses", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  const paseo = fakeClient(world);
+  steers.A.status = "running";
+  await turnedOut(world, worker, { assistant: checkpointOf("t", "done") });
+  steers.A.status = "idle";
+  worker.lastUserMessageAt = at(NOW + 100);
+  const flush = (ms) => supervise.flushAllScopes(paseo, depsOf({ nowMs: ms, nowIso: at(ms) }));
+  for (const status of ["initializing", "running"]) {
+    worker.status = status;
+    assert.equal((await flush(NOW + 10_000))[0].flushed, false);
+  }
+  worker.status = "idle";
+  assert.equal((await flush(NOW + 2099))[0].flushed, false);
+  assert.equal((await flush(NOW + 2100))[0].flushed, true);
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+});
+
+test("fast follow-up completion and repeated failed retries are never dropped", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  const paseo = fakeClient(world);
+  const depsAt = (ms) => depsOf({ nowMs: ms, nowIso: at(ms), settings: settings({ wakeDebounceSeconds: 0 }) });
+
+  await turnedOut(world, worker, { turnId: "t1", assistant: checkpointOf("first", "done") }, depsAt(NOW));
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+
+  // Follow-up finishes 500ms after turn.before: followUpAt < queuedAt must NOT trip the 2s debounce.
+  await handleTurnBefore({ agent: worker, turnId: "t2" }, { paseo }, { lock: noLock, now: () => at(NOW + MIN) });
+  const fast = await turnedOut(world, worker, { turnId: "t2", assistant: checkpointOf("second", "done") }, depsAt(NOW + MIN + 500));
+  assert.equal(fast.action, "sent");
+  assert.equal(sendsTo(world, steers.A.id).length, 2);
+
+  // First failure on t3 wakes the steer.
+  await handleTurnBefore({ agent: worker, turnId: "t3" }, { paseo }, { lock: noLock, now: () => at(NOW + 2 * MIN) });
+  setTimeline(world, worker.id, turnEntries("t2", "prior", checkpointOf("second", "done")));
+  const fail1 = await workerTurnAfter(
+    paseo,
+    { agent: { id: worker.id, background: false }, turnId: "t3", outcome: { kind: "failed", error: "usage limit" } },
+    depsAt(NOW + 2 * MIN + 100),
+  );
+  assert.equal(fail1.action, "sent");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "interrupted");
+  assert.equal(sendsTo(world, steers.A.id).length, 3);
+
+  // Retry t4 hits the same error immediately with no new timeline entries: must NOT be dropped as superseded or duplicate.
+  await handleTurnBefore({ agent: worker, turnId: "t4" }, { paseo }, { lock: noLock, now: () => at(NOW + 3 * MIN) });
+  const fail2 = await workerTurnAfter(
+    paseo,
+    { agent: { id: worker.id, background: false }, turnId: "t4", outcome: { kind: "failed", error: "usage limit" } },
+    depsAt(NOW + 3 * MIN + 100),
+  );
+  assert.equal(fail2.action, "sent");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "interrupted");
+  assert.equal(sendsTo(world, steers.A.id).length, 4);
+});
+
+test("takeover escalation with running workers and activation briefs with stale worker batches still deliver", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  worker.status = "running";
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("running", "active task") };
+  const paseo = fakeClient(world);
+  const { deliverSteer, finishSteerDelivery } = await import("../server/steer-delivery.ts");
+
+  const healthyZerosub = zsState({
+    accounts: [{ ...zsAccount("acc-codex", 10), family: "codex" }],
+    routes: [
+      { ...zsRoute(steers.A.id, "acc-codex"), family: "codex" },
+      { ...zsRoute(steers.B.id, "acc-codex"), family: "codex" },
+    ],
+  });
+
+  // Takeover batch listing a running worker must pass staleBatchStillValid and send.
+  const takeover = await deliverSteer(paseo, {
+    workspaceId: ws.id,
+    agentId: steers.A.id,
+    epoch: ws.metadata[METADATA_KEY].epoch,
+    text: "[factory] Scope takeover with open running worker",
+    batch: { workspaceId: ws.id, epoch: ws.metadata[METADATA_KEY].epoch, events: [{ workerId: worker.id, state: "running" }], takeover: { scopeId: "o/r", activeSlot: "A", reason: "limit" } },
+  }, { lock: noLock, zerosub: healthyZerosub, now: () => at(NOW) });
+  assert.equal(takeover.status, "sent");
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+
+  // Activation brief carrying a worker batch that later goes stale must strip the stale batch, NOT cancel the activation brief.
+  const wakeId = "activate-stale-batch";
+  ws.metadata[AGENTS_KEY] = {
+    [steers.B.id]: {
+      action: {
+        kind: "activate",
+        wakeId,
+        phase: "ready",
+        renewal: "send",
+        epoch: ws.metadata[METADATA_KEY].epoch,
+        queuedAt: at(NOW),
+        note: "[factory] stale worker wake",
+        batch: { workspaceId: ws.id, epoch: ws.metadata[METADATA_KEY].epoch, events: [{ workerId: worker.id, state: "done", queuedAt: at(NOW) }] },
+      },
+    },
+  };
+  const finished = await finishSteerDelivery(paseo, { workspaceId: ws.id, agentId: steers.B.id, actionId: wakeId }, {
+    lock: noLock,
+    zerosub: healthyZerosub,
+    now: () => at(NOW + MIN),
+    buildBrief: async () => "Activation resume brief for Steer B",
+  });
+  assert.equal(finished?.status, "sent", finished?.detail);
+  assert.equal(sendsTo(world, steers.B.id).length, 1);
+  assert.match(sendsTo(world, steers.B.id)[0], /Activation resume brief for Steer B/);
+  assert.doesNotMatch(sendsTo(world, steers.B.id)[0], /stale worker wake/);
+
+  // Already-attempted uncertain worker wake must still reconcile even if the worker later starts running.
+  const replayId = "uncertain-attempted-batch";
+  ws.metadata[AGENTS_KEY][steers.A.id] = {
+    action: {
+      kind: "deliver",
+      wakeId: replayId,
+      phase: "uncertain",
+      renewal: "send",
+      epoch: ws.metadata[METADATA_KEY].epoch,
+      queuedAt: at(NOW),
+      attemptedAt: at(NOW + 100),
+      packet: "[factory] Worker: result reported. Review the result.",
+      batch: { workspaceId: ws.id, epoch: ws.metadata[METADATA_KEY].epoch, events: [{ workerId: worker.id, state: "done", queuedAt: at(NOW) }] },
+    },
+  };
+  const reconciled = await finishSteerDelivery(paseo, { workspaceId: ws.id, agentId: steers.A.id, actionId: replayId }, {
+    lock: noLock,
+    zerosub: healthyZerosub,
+    now: () => at(NOW + 2 * MIN),
+  });
+  assert.equal(reconciled?.status, "sent");
+  assert.equal(ws.metadata[AGENTS_KEY][steers.A.id].action.phase, "done");
+});
+
 test("a failed worker wake stays queued and flush delivers it after recovery", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
@@ -471,7 +699,7 @@ test("a failed worker wake stays queued and flush delivers it after recovery", a
   const broken = fakeClient(world);
   const ref = broken.agents.ref;
   broken.agents.ref = (id) => ({ ...ref(id), send: async () => { throw new Error("temporarily unavailable"); } });
-  const outcome = await supervise.runWorkerTurnAfter(
+  const outcome = await workerTurnAfter(
     broken,
     { agent: { id: worker.id }, turnId: "t1", outcome: { kind: "completed" } },
     depsOf(),
@@ -557,7 +785,9 @@ test("all actionable outcomes wake immediately; simultaneous events debounce", a
   assert.doesNotMatch(texts[0], /paseo-factory resume|Ignore if your epoch|Archive accepted|agent-\d/);
   assert.ok(!texts[0].includes("blocked task"));
   const pending = world.workspaces[0].metadata[WORKERS_KEY][partial.id].pendingWake;
-  assert.deepEqual(pending, { state: "partial", queuedAt: at(NOW) });
+  assert.match(pending.digest, /^[a-f0-9]{64}$/);
+  assert.equal(pending.queuedAt, at(NOW));
+  assert.equal(pending.state, "partial");
 });
 
 test("wake goes to the steer active at send time, never the parent", async () => {
@@ -775,7 +1005,7 @@ test("ignore rule: archived removed, unassigned skipped, closed supervised", asy
   assert.equal((await turnedOut(world, steer, { assistant: checkpointOf("a", "done") })).reason, "not-worker");
   const bg = addWorker(world, ws, { background: true });
   world.workspaces[0].metadata[WORKERS_KEY][bg.id] = entry("running", "bg");
-  const bgResult = await supervise.runWorkerTurnAfter(
+  const bgResult = await workerTurnAfter(
     fakeClient(world),
     { agent: { id: bg.id, background: true }, turnId: "t1", outcome: { kind: "completed" } },
     depsOf(),
@@ -1878,12 +2108,12 @@ test("server entry wires supervision hooks, settings, and timers", () => {
   assert.ok(serverEntry.includes('registerSettings(factorySupervisionSettings)'), "settings handle kept");
   assert.ok(serverEntry.includes('"agent.create.after"'), "create.after registered");
   assert.ok(serverEntry.includes("handleCreateAfter"), "create handler wired");
-  assert.ok(serverEntry.includes("handleWorkerTurnAfter"), "second turn.after handler wired");
+  assert.equal(serverEntry.match(/addHook\("agent\.turn\.after"/g)?.length, 1, "one turn.after hook");
   assert.ok(serverEntry.includes("handleBootFinished"), "post-boot step chained");
   assert.ok(serverEntry.includes("startSupervisionTimer"), "watchdog timer started");
   assert.ok(serverEntry.includes("stopSupervisionTimer"), "timer stopped on cleanup");
   assert.ok(serverEntry.includes("removeCreateHook"), "create hook removed on cleanup");
-  assert.ok(serverEntry.includes("removeSuperviseHook"), "supervision hook removed on cleanup");
+  assert.ok(serverEntry.includes("removeTurnHook"), "turn hook removed on cleanup");
 });
 
 test("supervise.ts reuses the core and never archives or wakes blindly", () => {
@@ -1965,7 +2195,8 @@ test("pending ZeroSub move defers the worker wake until the route clears or time
   const deferred = await turnedOut(world, worker, { assistant: checkpointOf("t", "done") }, { zerosub: pending() });
   assert.equal(deferred.action, "deferred");
   assert.equal(deferred.reason, "wait-zerosub");
-  assert.deepEqual(world.workspaces[0].metadata[WORKERS_KEY][worker.id].pendingWake, { state: "done", queuedAt: at(NOW) });
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake.state, "done");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake.queuedAt, at(NOW));
   assert.equal(sendsTo(world, steers.A.id).length, 0);
   // A move still pending past 10 minutes is assumed stuck: the wake goes out.
   const late = await turnedOut(
@@ -1987,7 +2218,7 @@ test("continued switch row suppresses the factory follow-up but records the tran
     ...turnEntries("t1", "do it", "hit the limit, no block"),
     zsSwitchEntry({ ...zsSwitchData({ outcome: "continued", continued: true, continuedIn: { agentId: "agent-99", title: "cont." } }) }),
   ]);
-  const result = await supervise.runWorkerTurnAfter(
+  const result = await workerTurnAfter(
     fakeClient(world),
     { agent: { id: worker.id, background: false }, turnId: "t1", outcome: { kind: "failed" } },
     depsOf(),
@@ -2011,7 +2242,7 @@ test("continuedIn on a stayed row follows the continuation instead of failing ov
       continuedIn: { agentId: "agent-99", title: "cont." },
     })),
   ]);
-  const result = await supervise.runWorkerTurnAfter(
+  const result = await workerTurnAfter(
     fakeClient(world),
     { agent: { id: worker.id, background: false }, turnId: "t1", outcome: { kind: "failed" } },
     depsOf(),
@@ -2152,7 +2383,7 @@ test("wake text keeps the actionable fork note and omits routine quota", async (
     ...turnEntries("t1", "do it", checkpointOf("t", "done")),
     zsSwitchEntry(zsSwitchData({ outcome: "switched", toFamily: "codex" })),
   ]);
-  const result = await supervise.runWorkerTurnAfter(
+  const result = await workerTurnAfter(
     fakeClient(world),
     { agent: { id: worker.id, background: false }, turnId: "t1", outcome: { kind: "completed" } },
     depsOf({ zerosub, getConfig: async () => config }),

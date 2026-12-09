@@ -2,6 +2,7 @@
 // state transitions, wake planning, failover and escalation. Pure functions
 // have no IO so the plugin (S-B) reuses them by importing this module; register
 // writes go through the workspace lock like checkpoints (see agent-state.mjs).
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { activeScopeHolder, liveSlotHolders } from './discovery.mjs';
 import { LABEL, METADATA_KEY } from './paseo.mjs';
@@ -12,6 +13,7 @@ export const WORKERS_KEY = `${METADATA_KEY}.workers`;
 export const WORKER_STATES = ['running', 'done', 'partial', 'blocked', 'interrupted', 'stale'];
 export const WORKER_EVENTS = ['created', 'adopted', 'checkpoint-done', 'checkpoint-none', 'checkpoint-partial', 'checkpoint-blocked', 'advisor-request', 'turn-no-checkpoint', 'turn-failed', 'turn-canceled', 'restart-daemon', 'restart-planned', 'stale', 'reassigned', 'archived'];
 export const TASK_MAX = 300;
+export const REPORT_MAX = 2000;
 export const WORKERS_MAX = 100;
 export const SUPERVISION_DEFAULTS = { batchMinutes: 0, wakeDebounceSeconds: 20, watchdogMinutes: 15, staleMinutes: 60, answerMinutes: 10, maxAutoResumes: 2, zerosubPendingMinutes: 10 };
 
@@ -80,6 +82,7 @@ export function clipWorkerEntry(entry) {
   const clipped = { ...entry };
   clipped.task = clipTask(clipped.task);
   if (!WORKER_STATES.includes(clipped.state)) clipped.state = 'running';
+  if (typeof clipped.reportExcerpt === 'string') clipped.reportExcerpt = clipped.reportExcerpt.trim().slice(0, REPORT_MAX);
   if (!['done', 'partial', 'blocked'].includes(clipped.status)) clipped.status = null;
   if (!Number.isInteger(clipped.resumes) || clipped.resumes < 0) clipped.resumes = 0;
   return clipped;
@@ -120,7 +123,7 @@ export function workersReport(register) {
 
 /** Open entries (all but `done`) with task and state for status/resume/handoff. */
 export function openWorkers(register) {
-  return workersReport(register).filter((entry) => isOpenWorkerState(entry.state));
+  return workersReport(register).filter((entry) => !entry.retired && isOpenWorkerState(entry.state));
 }
 
 /**
@@ -136,7 +139,7 @@ export function pruneWorkers(register, max = WORKERS_MAX) {
   const drop = new Set();
   for (const { id } of byAge) {
     if (ids.length - drop.size <= max) break;
-    if (register[id]?.state === 'done') drop.add(id);
+    if (register[id]?.state === 'done' || register[id]?.retired) drop.add(id);
   }
   for (const { id } of byAge) {
     if (ids.length - drop.size <= max) break;
@@ -156,7 +159,9 @@ export function pruneWorkers(register, max = WORKERS_MAX) {
 export function applyWorkerEvent(register, workerId, event, details = {}) {
   const next = { ...(register ?? {}) };
   if (event === 'archived') {
-    delete next[workerId];
+    const current = next[workerId];
+    if (details.retainReport && current?.reportExcerpt) next[workerId] = { ...current, retired: true, pendingWake: null };
+    else delete next[workerId];
     return next;
   }
   const current = next[workerId] ?? null;
@@ -184,8 +189,19 @@ export function applyWorkerEvent(register, workerId, event, details = {}) {
   const entry = { ...current, state };
   const status = statusForEvent(event);
   if (status !== null || event === 'turn-no-checkpoint') entry.status = status;
+  if (event.startsWith('checkpoint-')) entry.missingCheckpointReminded = false;
   if (event === 'reassigned') {
     entry.resumes = 0;
+    entry.pendingWake = null;
+    entry.missingCheckpointReminded = false;
+    entry.lastReportedTurnId = null;
+    entry.lastReportedState = null;
+    entry.reportedDigests = [];
+    entry.lastFinishedTurnId = null;
+    entry.lastFinishedAt = null;
+    entry.followUpAt = null;
+    entry.wakeNeedsAnswer = false;
+    delete entry.retired;
     if (details.task !== undefined) entry.task = clipTask(details.task);
     if (details.epoch !== undefined) entry.epoch = details.epoch;
     if (details.startedBy !== undefined) entry.startedBy = details.startedBy;
@@ -199,21 +215,68 @@ export function recordResume(entry) {
   return { ...entry, resumes: (Number.isInteger(entry?.resumes) ? entry.resumes : 0) + 1 };
 }
 
+/** Keeps delivery history when the worker starts a follow-up. */
+export function startWorkerTurn(register, workerId, at) {
+  const entry = register[workerId];
+  if (!entry || entry.retired) return register;
+  return { ...register, [workerId]: {
+    ...entry,
+    state: 'running',
+    status: null,
+    pendingWake: null,
+    wakeNeedsAnswer: false,
+    followUpAt: entry.lastFinishedAt || entry.lastWakeAt || entry.state !== 'running' ? at : null,
+    lastReportedState: entry.lastReportedState ?? (entry.state === 'done' && entry.lastWakeAt ? 'done' : null),
+  } };
+}
+
+export function workerReportDigest({ event, checkpoint, answer, error = null, turnId = null }) {
+  const content = event.startsWith('checkpoint-')
+    ? { ...checkpoint, status: checkpoint?.status ?? 'done' }
+    : String(answer ?? '').trim().replace(/\s+/g, ' ');
+  const kind = event === 'checkpoint-none' ? 'checkpoint-done' : event;
+  const retryTurn = (event === 'turn-failed' || event === 'turn-canceled') && turnId ? [turnId] : [];
+  return createHash('sha256').update(JSON.stringify([kind, content, ...(error ? [error] : []), ...retryTurn])).digest('hex');
+}
+
+export function isWorkerAcknowledgment(answer) {
+  return typeof answer === 'string' && answer.length <= 100 &&
+    /^(?:(?:ok(?:ay)?|ack(?:nowledged)?|verstanden|alles klar|noted|got it|understood|will do|thanks|thank you|danke|no further action|no changes)[.! ,]*)+$/i.test(answer.trim());
+}
+
 /** Queues a wake event during the short debounce window. */
-export function queuePendingWake(entry, { state, queuedAt }) {
-  return { ...entry, pendingWake: { state, queuedAt } };
+export function queuePendingWake(entry, { state, queuedAt, ...report }) {
+  return { ...entry, pendingWake: { state, queuedAt, ...report } };
 }
 
 /** Pending batched wakes, sorted by worker id. */
 export function collectPendingWakes(register) {
   return workersReport(register)
-    .filter((entry) => entry.pendingWake && typeof entry.pendingWake === 'object')
-    .map((entry) => ({ workerId: entry.id, state: entry.pendingWake.state ?? entry.state, queuedAt: entry.pendingWake.queuedAt ?? null }));
+    .filter((entry) => !entry.retired && entry.pendingWake && typeof entry.pendingWake === 'object')
+    .map((entry) => ({ ...entry.pendingWake, workerId: entry.id, state: entry.pendingWake.state ?? entry.state,
+      queuedAt: entry.pendingWake.queuedAt ?? null }));
 }
 
 /** Marks a wake as sent (sets lastWakeAt, clears the pending event by default). */
-export function markWakeSent(entry, { at, clearPending = true } = {}) {
-  return { ...entry, lastWakeAt: at, pendingWake: clearPending ? null : entry.pendingWake };
+export function markWakeSent(entry, { at, clearPending = true, report = null, takeover = false } = {}) {
+  const latest = !entry.lastWakeAt || entry.lastWakeAt <= at;
+  const next = { ...entry, lastWakeAt: latest ? at : entry.lastWakeAt, pendingWake: clearPending ? null : entry.pendingWake };
+  if (latest && !takeover) {
+    next.wakeNeedsAnswer = !report?.missingCheckpoint &&
+      !(report?.turnId && entry.followUpAt && entry.lastFinishedTurnId !== report.turnId);
+  }
+  if (report?.digest) {
+    next.reportedDigests = [...new Set([...(entry.reportedDigests ?? []), report.digest])];
+    if (latest) {
+      if (report.turnId) next.lastReportedTurnId = report.turnId;
+      next.lastReportedState = report.state;
+    }
+    if (report.missingCheckpoint) {
+      next.missingCheckpointReminded = true;
+      if (next.pendingWake?.missingCheckpoint) next.pendingWake = null;
+    }
+  }
+  return next;
 }
 
 /**
@@ -228,6 +291,7 @@ export function shouldMarkStale({ entry, nowMs, lastActiveMs, staleMinutes = SUP
 
 /** Protects workers whose result or checkpoint still needs attention. Accepts a state or a register entry. */
 export function isCleanupProtected(stateOrEntry) {
+  if (stateOrEntry?.retired) return false;
   const state = typeof stateOrEntry === 'string' ? stateOrEntry : stateOrEntry?.state;
   return state === 'running' || state === 'blocked' || state === 'interrupted' ||
     (state === 'partial' && stateOrEntry?.status === null);
@@ -379,7 +443,7 @@ export const CHECKPOINT_NEXT_TEXT = {
 /** Wake text from the design; null without events (nothing to say). */
 export function formatWakeMessage({ events, metadata = null, workerNames = {}, maxAutoResumes = 2 } = {}) {
   if (!events?.length) return null;
-  const lines = events.map(({ workerId, state }) => {
+  const lines = events.map(({ workerId, state, missingCheckpoint }) => {
     const worker = metadata?.[WORKERS_KEY]?.[workerId];
     const name = clipTask(workerNames[workerId]).slice(0, 100) || 'Worker';
     const task = clipTask(worker?.task).slice(0, 120);
@@ -389,7 +453,9 @@ export function formatWakeMessage({ events, metadata = null, workerNames = {}, m
     let followup = '';
     if (state === 'done') followup = ' Review the result.';
     else if (worker?.resumes >= maxAutoResumes) followup = ' Seek an independent assessment before continuing.';
-    else if (incomplete) followup = ' Ask the worker to record its result, tests, blockers and next step in a checkpoint.';
+    else if (incomplete && (missingCheckpoint || !worker?.missingCheckpointReminded)) {
+      followup = ` Ask the worker (${workerId}) to record its result, tests, blockers and next step in a checkpoint.`;
+    }
     else if (state === 'interrupted') followup = ' Check whether the worker can continue.';
     else if (state === 'blocked' || state === 'partial') followup = ' Review the checkpoint.';
     else if (state === 'stale') followup = ' Check worker progress.';
@@ -515,9 +581,9 @@ export async function registerWorker({ client, workspaceId, workerId, task = '',
   return updateWorkerEntry({ client, workspaceId, workerId, event: 'created', eventDetails: { task, startedBy, epoch, startedAt: now() }, lock });
 }
 
-/** Removes the entry of an archived worker. */
-export async function removeWorker({ client, workspaceId, workerId, lock = withLock }) {
-  return updateWorkerEntry({ client, workspaceId, workerId, event: 'archived', lock });
+/** Stops tracking an archived worker, optionally preserving its last report. */
+export async function removeWorker({ client, workspaceId, workerId, lock = withLock, retainReport = false }) {
+  return updateWorkerEntry({ client, workspaceId, workerId, event: 'archived', eventDetails: { retainReport }, lock });
 }
 
 /** Register IDs absent from the live daemon list, for explicit pruning. */
@@ -563,10 +629,10 @@ export function formatWorkersPruneText(scopeId, epoch, stale, { applied = false,
   return applied ? head : `${head}\nApply: ${factoryCmd} workers ${JSON.stringify(scopeId)} --prune --apply`;
 }
 
-/** Human-readable register for `workers [scope]`: header plus one line per entry, deterministic. */
+/** Human-readable register for `workers [scope]`, including retained reports. */
 export function formatWorkersText(scopeId, epoch, entries) {
   const list = entries ?? [];
-  const open = list.filter((e) => isOpenWorkerState(e.state)).length;
+  const open = list.filter((e) => !e.retired && isOpenWorkerState(e.state)).length;
   const head = `Workers of ${scopeId} · epoch ${epoch ?? '-'} · ${open} open / ${list.length} total`;
   if (!list.length) return `${head}\n(no supervised workers)`;
   return [head, ...list.map((e) => {
@@ -574,6 +640,7 @@ export function formatWorkersText(scopeId, epoch, entries) {
     if (e.status) parts.push(`status ${e.status}`);
     if (e.lastWakeAt) parts.push(`last wake ${e.lastWakeAt}`);
     if (e.pendingWake) parts.push('pending wake');
-    return parts.join(' · ');
+    if (e.retired) parts.push('retained report');
+    return [parts.join(' · '), ...(e.reportExcerpt ? [`  Report: ${e.reportExcerpt.replace(/\n/g, '\n  ')}`] : [])].join('\n');
   })].join('\n');
 }
