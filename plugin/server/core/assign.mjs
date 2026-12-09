@@ -6,7 +6,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHECKPOINT_KEY, checkpointRules, formatCheckpointBlock, steerStatus } from './steer.mjs';
+import { CHECKPOINT_KEY, STEER_INTERRUPTION_KEY, checkpointRules, composeBrief, steerStatus } from './steer.mjs';
 import { activeScopeHolder, discoveredRepoPublic, liveSlotHolders } from './discovery.mjs';
 import { steerPrivacyAdmission } from './config.mjs';
 import { METADATA_KEY } from './paseo.mjs';
@@ -27,8 +27,6 @@ export class AssignRefused extends Error {}
  * the active steer to `by` once and stamps reportedAt.
  */
 export const ASSIGNMENT_KEY = `${METADATA_KEY}.assignment`;
-
-const none = 'none recorded';
 
 const contentHash = (value) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const assignmentDir = () => join(runtime().planDir, 'assignments');
@@ -69,7 +67,7 @@ export async function withAssignmentConfirmation({ hash, callerId, apply }) {
 }
 
 /** Deterministic assignment packet (pass the same `now` so preview == delivery). */
-export function buildAssignment(status, { slot, steerId, epoch, task, tests, blockers, next, workerModel = null, config = null, quotaSnapshot = null, quotaWarnPct = QUOTA_DEFAULTS.warnPct, zerosub = null, reportTo = null, promptOptions, now = Date.now() }) {
+export function buildAssignment(status, { slot, steerId, epoch, task, goal, tests, blockers, next, workerModel = null, config = null, quotaSnapshot = null, quotaWarnPct = QUOTA_DEFAULTS.warnPct, zerosub = null, reportTo = null, promptOptions, cwd, now = Date.now() }) {
   const findings = findingsPassage(promptOptions);
   const target = liveSlotHolders(status.steers, slot).find((steer) => steer.id === steerId);
   const quotaLine = target && formatQuotaLine(config, quotaSnapshot, { agent: target, warnPct: quotaWarnPct, zerosub, now });
@@ -80,17 +78,12 @@ export function buildAssignment(status, { slot, steerId, epoch, task, tests, blo
     ...((status.domainChildren ?? []).length ? [`Domain scope for ${status.domainChildren.length} child scope(s) (${status.domainChildren.join(', ')}); lifecycle (create/archive/delete) stays with the hub.`] : []),
     ...(workerModel ? [workerModel] : []),
     ...(quotaLine ? [quotaLine] : []),
-    'Task checkpoint:',
-    `- Task: ${task}`,
-    `- Tests: ${tests?.length ? tests.join('; ') : none}`,
-    `- Open blockers: ${blockers?.length ? blockers.join('; ') : none}`,
-    `- Next step: ${next ? next : 'not recorded'}`,
-    ...(findings ? [findings] : []),
-    // Rules first: their format example is a block too, and readers take the LAST block.
-    checkpointRules({ reportTo }),
-    formatCheckpointBlock({ task, tests, blockers, next }),
   ];
-  return lines.join('\n');
+  return composeBrief(status, {
+    header: lines, body: [checkpointRules({ reportTo }), ...(findings ? [findings] : [])],
+    checkpoint: { task, goal, tests, blockers, next, epoch }, checkpointHeading: 'Task checkpoint:',
+    epoch, deriveNext: false, promptOptions, cwd, agentCwd: target?.cwd,
+  });
 }
 
 /**
@@ -99,7 +92,7 @@ export function buildAssignment(status, { slot, steerId, epoch, task, tests, blo
  * --expect-epoch from the preview), write, read back, release; delivery
  * happens after the lock is released.
  */
-export async function assignScope({ client, discovery, task, tests = [], blockers = [], next = null, apply = false, send = true, expectEpoch, assignedBy = null, requester = null, reportTo = assignedBy, lock = withLock, now = () => new Date(), workerModel = null, config = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, promptOptions, admitTarget = null, confirmation = null }) {
+export async function assignScope({ client, discovery, task, tests = [], blockers = [], next = null, apply = false, send = true, expectEpoch, assignedBy = null, requester = null, reportTo = assignedBy, lock = withLock, now = () => new Date(), workerModel = null, config = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, promptOptions, cwd, admitTarget = null, confirmation = null }) {
   const status = steerStatus(discovery);
   if (!status.workspace || !status.state) throw new AssignRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
@@ -123,7 +116,7 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
 
   const fields = { task: task.trim(), tests, blockers, next: next?.trim() || null };
   const report = typeof reportTo === 'string' && reportTo.trim() && reportTo.trim() !== target.id ? reportTo.trim() : null;
-  const packet = confirmation?.preview.packet ?? buildAssignment(status, { slot: target.slot, steerId: target.id, epoch: expected.epoch, workerModel, config, quotaSnapshot, quotaWarnPct, zerosub, reportTo: report, promptOptions, now: now().getTime(), ...fields });
+  const packet = confirmation?.preview.packet ?? buildAssignment(status, { slot: target.slot, steerId: target.id, epoch: expected.epoch, workerModel, config, quotaSnapshot, quotaWarnPct, zerosub, reportTo: report, promptOptions, cwd, now: now().getTime(), ...fields });
   const result = {
     scope: status.repo, epoch: expected.epoch, slot: target.slot, steerId: target.id,
     domain: status.domain ?? null, domainChildren: [...(status.domainChildren ?? [])],
@@ -145,7 +138,9 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
     const checkpoint = { ...fields, epoch: fresh.epoch, updatedAt: stamp, source: 'assign', assignedBy, capturedAt: stamp, interrupted: null };
     held.verify(); // the lock file must still be the locked inode right before the write
     confirmation?.consume();
-    await workspace.setMetadata({ [CHECKPOINT_KEY]: checkpoint, [ASSIGNMENT_KEY]: report ? { by: report, ...(report === requester?.agentId ? { requesterWorkspaceId: requester.workspaceId } : {}), epoch: fresh.epoch, at: stamp, reportedAt: null } : null });
+    await workspace.setMetadata({ [CHECKPOINT_KEY]: checkpoint,
+      ...(metadata[STEER_INTERRUPTION_KEY] ? { [STEER_INTERRUPTION_KEY]: null } : {}),
+      [ASSIGNMENT_KEY]: report ? { by: report, ...(report === requester?.agentId ? { requesterWorkspaceId: requester.workspaceId } : {}), epoch: fresh.epoch, at: stamp, reportedAt: null } : null });
     const written = (await workspace.refresh())?.metadata?.[CHECKPOINT_KEY];
     if (written?.task !== checkpoint.task || written?.epoch !== checkpoint.epoch) throw new Error('Assignment checkpoint not verifiable after write');
     result.checkpoint = checkpoint;

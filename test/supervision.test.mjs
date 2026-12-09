@@ -487,7 +487,7 @@ test('writeCheckpoint accepts failover source; brief and handoff show it', async
   assert.deepEqual(cp.failover, { previousSteer: 'A', reason: 'no answer within 10m' });
   const d = discoveryOf(world);
   const status = steerStatus(d);
-  assert.match(buildResumeBrief(status, { scope: d.scope, now: () => NOW }), /Failover from A: no answer within 10m/);
+  assert.match(buildResumeBrief(status, { scope: d.scope, now: () => NOW }), /Failover: takeover from A \(no answer within 10m\)/);
   assert.match(
     buildHandoff(status, { from: { slot: 'A', id: status.steers[0].id }, to: { slot: 'B', id: status.steers[1].id }, epoch: 3, git: null, lastMessage: null }),
     /- Failover: takeover from A \(no answer within 10m\)/,

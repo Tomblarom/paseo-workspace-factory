@@ -116,6 +116,7 @@ export const factoryPlan = defineRpc({
     domain: z.string().max(200).optional(),
     adoptWorker: z.record(z.string(), z.string().nullable()).optional(),
     detach: z.boolean().optional(),
+    sourceCheckpoint: z.string().trim().min(1).optional(),
   }),
   output: z.looseObject({
     hash: z.string(),
@@ -126,6 +127,7 @@ export const factoryPlan = defineRpc({
 export const factorySwitchPreview = defineRpc({
   name: "factory.switch.preview",
   input: z.object({
+    cwd: z.string().min(1).optional(),
     repo: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     to: z.string().min(1).optional(),
@@ -154,6 +156,7 @@ export const factorySwitchPreview = defineRpc({
 export const factorySwitch = defineRpc({
   name: "factory.switch",
   input: z.object({
+    cwd: z.string().min(1).optional(),
     repo: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     to: z.string().min(1).optional(),
@@ -261,6 +264,7 @@ export const factoryApply = defineRpc({
 export const factoryResume = defineRpc({
   name: "factory.resume",
   input: z.object({
+    cwd: z.string().min(1).optional(),
     repo: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     agentId: z.string().min(1).optional(),
@@ -574,6 +578,7 @@ export const factoryDrain = defineRpc({
 });
 
 const assignArgs = {
+  cwd: z.string().min(1).optional(),
   repo: z.string().min(1).optional(),
   workspaceId: z.string().min(1).optional(),
   task: z.string().min(1),

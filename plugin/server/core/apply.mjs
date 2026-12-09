@@ -9,10 +9,10 @@ import { isDeepStrictEqual } from 'node:util';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { withLock, workspaceLockName } from './lock.mjs';
-import { enrollmentAdoptionProblem, enrollmentHolder, enrollmentRole, enrollmentRuntime, enrollmentState, enrollmentTabs, enrollmentTabSnapshot, planHash, WORKSPACE_REGISTRATION } from './planner.mjs';
+import { adoptionCheckpointHash, enrollmentAdoptionProblem, enrollmentHolder, enrollmentRole, enrollmentRuntime, enrollmentState, enrollmentTabs, enrollmentTabSnapshot, planHash, WORKSPACE_REGISTRATION } from './planner.mjs';
 import { checkedCreationReceipt, confirmCreationReceipt, lookupCreation, verifySteerPlacement } from './steer-create.mjs';
-import { LABEL, METADATA_KEY, parentOf, readPaseoAgents } from './paseo.mjs';
-import { validScope } from './scope.mjs';
+import { CHECKPOINT_KEY, LABEL, METADATA_KEY, parentOf, readPaseoAgents } from './paseo.mjs';
+import { sameScopeId, validScope } from './scope.mjs';
 import { activeMarker, isWorktreeWorkspace, markSteerTitle, steerTitleSlot } from './discovery.mjs';
 import { scopeHolder } from './scope-guard.mjs';
 import { accountExhausted, familyAccounts, familyExhausted, profileFamily } from './quota.mjs';
@@ -95,6 +95,7 @@ export function storeAuthorization(dir, authorization, config, fs = authorizatio
       && isDeepStrictEqual(existing.slots ?? null, authorization.slots ?? null)
       && isDeepStrictEqual(existing.adoptWorker ?? {}, authorization.adoptWorker ?? {})
       && (existing.detach ?? false) === (authorization.detach ?? false)
+      && (existing.sourceCheckpoint ?? null) === (authorization.sourceCheckpoint ?? null)
       && Number.isFinite(Date.parse(existing.createdAt)), fs);
 }
 
@@ -147,14 +148,14 @@ export function withApplyLock(fn, options) {
 }
 
 /** Everything apply may later do, frozen at dry-run time. */
-export function createAuthorization(plans, config, { entries, adopt = {}, slots, adoptWorker = {}, detach = false, creationId, accountId } = {}) {
+export function createAuthorization(plans, config, { entries, adopt = {}, slots, adoptWorker = {}, detach = false, sourceCheckpoint, creationId, accountId } = {}) {
   if (plans[0]?.enrollment === WORKSPACE_REGISTRATION) {
     // Replay the tabs actually proposed in the confirmation. Newly titled tabs
     // must never silently join a plan that is already authorized.
     adopt = { '*': Object.fromEntries(plans[0].ops.filter(({ kind }) => kind === 'paseo.agent.adopt')
       .map(({ params }) => [params.labels[LABEL.slot], params.agentId])) };
   }
-  return { version: 1, hash: planHash(plans, config), createdAt: new Date().toISOString(), entries, adopt, adoptWorker, detach, ...(slots !== undefined ? { slots } : {}), ...(creationId ? { creationId } : {}), ...(accountId ? { accountId } : {}), plans: structuredClone(plans) };
+  return { version: 1, hash: planHash(plans, config), createdAt: new Date().toISOString(), entries, adopt, adoptWorker, detach, ...(sourceCheckpoint ? { sourceCheckpoint } : {}), ...(slots !== undefined ? { slots } : {}), ...(creationId ? { creationId } : {}), ...(accountId ? { accountId } : {}), plans: structuredClone(plans) };
 }
 
 function authorizedOps(plan) {
@@ -251,6 +252,7 @@ export async function applyPlans({ authorization, config, confirm, runPlans, exe
   // Replan stored authorizations with the enrollment rules used to confirm them.
   if (authorization.creationId) options.creationId = authorization.creationId;
   if (authorization.accountId) options.accountId = authorization.accountId;
+  if (authorization.sourceCheckpoint) options.sourceCheckpoint = authorization.sourceCheckpoint;
   if (enrollment === WORKSPACE_REGISTRATION) options.enrollmentVersion = enrollment;
   const state = progress.load() ?? { hash: authorization.hash, started: false, results: {} };
   if (state.hash !== authorization.hash) throw new ApplyRefused('Progress belongs to a different plan');
@@ -370,6 +372,9 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
     const current = agents.find((item) => item.id === agent.id);
     const problem = enrollmentAdoptionProblem({ ...guard, agent: current, agents, tabs, config });
     if (problem) throw new Error(`Cannot adopt ${agent.id}: ${problem}`);
+    if (guard.sourceLabels && !isDeepStrictEqual(guard.sourceLabels, [current.labels?.[LABEL.scope] ?? null, current.labels?.[LABEL.repo] ?? null])) {
+      throw new Error('Candidate source scope changed since enrollment preview; run a new dry-run');
+    }
     if (guard.activeHolderId !== agent.id) verifyEnrollmentAuthority(guard, tabs, config);
     if (parentOf(current) !== parentOf(agent) || !isDeepStrictEqual(enrollmentRuntime(current), guard.runtime) ||
         enrollmentRole(config, current) !== guard.role) {
@@ -497,6 +502,37 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
           if (key !== 'scope' && !isDeepStrictEqual(after[key], value)) throw new Error(`Workspace ${workspaceId} metadata field ${key} changed by the scope top-up`);
         }
         return { workspaceId, scope: scope.id };
+      });
+    },
+
+    async 'paseo.workspace.checkpoint.adopt'(op) {
+      const { workspaceId, scopeId, agentId, slot, sourceId, sourceHash, sourceScope } = op.params;
+      return lock(workspaceLockName(workspaceId), async (held) => {
+        const handle = client.workspaces.ref(workspaceId);
+        const [destination, source, agentSnapshot] = await Promise.all([
+          handle.refresh(), client.workspaces.ref(sourceId).refresh(), client.agents.ref(agentId).refresh(),
+        ]);
+        const state = destination?.metadata?.[METADATA_KEY];
+        const agent = agentSnapshot?.agent;
+        const checkpoint = source?.metadata?.[CHECKPOINT_KEY];
+        if (!destination || destination.archivedAt || state?.main !== true ||
+            (state.scope?.id && !sameScopeId(state.scope.id, scopeId)) ||
+            destination?.metadata?.[CHECKPOINT_KEY] != null || !agent || agent.archivedAt ||
+            agent.workspaceId !== workspaceId || parentOf(agent) || agent.labels?.[LABEL.role] !== 'steer' ||
+            agent.labels?.[LABEL.slot] !== slot || !sameScopeId(agent.labels?.[LABEL.scope], scopeId)) {
+          throw new Error('Destination scope or adopted steer changed since the preview');
+        }
+        if (!source || source.archivedAt || (source.metadata?.[METADATA_KEY]?.scope?.id &&
+            !sameScopeId(source.metadata[METADATA_KEY].scope.id, sourceScope)) || adoptionCheckpointHash(checkpoint) !== sourceHash) {
+          throw new Error('Source checkpoint changed since the preview');
+        }
+        const copied = { ...checkpoint, interrupted: null, adoptedFrom: { workspaceId: sourceId, scopeId: sourceScope, agentId } };
+        held.verify();
+        await handle.setMetadata({ [CHECKPOINT_KEY]: copied });
+        if (!isDeepStrictEqual((await handle.refresh())?.metadata?.[CHECKPOINT_KEY], copied)) {
+          throw new Error('Copied checkpoint not verifiable');
+        }
+        return { workspaceId, sourceId };
       });
     },
 

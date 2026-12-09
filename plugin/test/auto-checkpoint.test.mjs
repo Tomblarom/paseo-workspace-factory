@@ -95,6 +95,7 @@ test("completed block of the active steer writes the scope checkpoint", () => {
     outcome: "completed",
     contextTokens: 12000,
     openTurnId: null,
+    openTurnEpoch: null,
     turnStartedAt: null,
     freshHint: null,
     interrupted: null,
@@ -161,12 +162,13 @@ test("failed and canceled turns record interrupted and flag the checkpoint", () 
   const checkpoint = { task: "Ship it", updatedAt: "old" };
   const git = { branch: "main", sha: "abc123", changes: 2 };
   const failed = decideTurnUpdate(
-    input({ outcome: "failed", error: "E1: boom", lastAnswer: "answer tail", git, checkpoint }),
+    input({ outcome: "failed", error: "E1: boom", turnUserText: "Please run the test", lastAnswer: "answer tail", git, checkpoint }),
   );
   assert.deepEqual(failed.entryUpdate.interrupted, {
     at: NOW,
     outcome: "failed",
     error: "E1: boom",
+    turnUserText: "Please run the test",
     excerpt: "answer tail",
     git,
   });

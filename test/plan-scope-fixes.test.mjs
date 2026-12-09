@@ -286,7 +286,7 @@ test('3: candidates parented to another scope\'s steer are excluded with a worke
   webSteers.B.archivedAt = '2026-01-01';
   const [refused] = await runnerFor(world).runPlans([{ local: '/p/web' }], { adopt: { '*': { B: foreignLettered.id } } });
   assert.match(refused.conflicts.find((c) => c.key === 'steer.B').reason, /worker of other Steer A/);
-  assert.match(refused.conflicts.find((c) => c.key === 'steer.B').reason, /cannot become steers/);
+  assert.match(refused.conflicts.find((c) => c.key === 'steer.B').reason, /--detach for explicit cross-scope adoption/);
 });
 
 test('3: scope candidates hint workers of labelled steers', () => {

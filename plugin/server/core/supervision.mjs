@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { activeScopeHolder, liveSlotHolders } from './discovery.mjs';
-import { LABEL, METADATA_KEY } from './paseo.mjs';
+import { CHECKPOINT_KEY, LABEL, METADATA_KEY } from './paseo.mjs';
 import { QUOTA_DEFAULTS, allAccountsExhausted, earliestFamilyReset, earliestReset, familyExhausted } from './quota.mjs';
 import { withLock, workspaceLockName } from './lock.mjs';
 
@@ -414,6 +414,11 @@ export function resolveWakeTarget(scopeState, steers) {
   return activeScopeHolder(holders, scopeState)?.id ?? null;
 }
 
+export function checkpointIsStale(checkpoint, epoch) {
+  return Boolean(checkpoint?.task && (checkpoint.adoptedFrom ||
+    (checkpoint.epoch != null && epoch != null && checkpoint.epoch !== epoch)));
+}
+
 export function checkpointNextStep(checkpoint) {
   if (typeof checkpoint?.task !== 'string' || !checkpoint.task.trim()) return null;
   const next = typeof checkpoint.next === 'string' ? checkpoint.next.trim().replace(/[.!]+$/, '').replace(/\s+/g, ' ') : '';
@@ -461,7 +466,8 @@ export function formatWakeMessage({ events, metadata = null, workerNames = {}, m
     else if (state === 'stale') followup = ' Check worker progress.';
     return `[factory] ${subject}: ${stateText}.${followup}${metadata && !task ? ' Assignment missing.' : ''}`;
   });
-  const step = checkpointNextStep(metadata?.[`${METADATA_KEY}.checkpoint`]);
+  const checkpoint = metadata?.[CHECKPOINT_KEY];
+  const step = checkpointIsStale(checkpoint, metadata?.[METADATA_KEY]?.epoch) ? null : checkpointNextStep(checkpoint);
   if (step === 'missing' || step === 'user') lines.push(`${CHECKPOINT_NEXT_TEXT.en[step]}.`);
   return lines.join('\n');
 }

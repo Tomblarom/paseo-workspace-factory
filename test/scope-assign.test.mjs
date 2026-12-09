@@ -78,10 +78,10 @@ test('preview writes nothing and shows scope, steer, fields and packet', async (
   assert.equal(result.previous, null);
   assert.match(result.packet, new RegExp(`Assignment for ${REPO.replace('/', '\\/')} \\(epoch 3\\)`));
   assert.match(result.packet, new RegExp(`Active steer A \\(${steers.A.id}\\)`));
-  assert.match(result.packet, /- Task: Ship it/);
-  assert.match(result.packet, /- Tests: npm test/);
-  assert.match(result.packet, /- Open blockers: none recorded/);
-  assert.match(result.packet, /- Next step: confirm takeover/);
+  assert.match(result.packet, /^task: Ship it$/m);
+  assert.match(result.packet, /^tests: npm test$/m);
+  assert.match(result.packet, /^blockers: none$/m);
+  assert.match(result.packet, /^next: confirm takeover$/m);
   assert.match(result.packet, /FINDINGS\.md/);
   assert.equal(result.packetChars, result.packet.length);
   assert.deepEqual(world.calls, [], 'preview reads only');
@@ -128,7 +128,7 @@ test('apply records the report target and the packet names it before the real bl
   assert.equal(record.reportedAt, null);
   assert.equal(record.epoch, result.epoch);
   assert.match(result.packet, /the factory sends this block to the requester hub-agent-1 automatically/);
-  assert.match(result.packet, /^status: done \| partial \| blocked$/m);
+  assert.match(result.packet, /status is done, partial or blocked/);
   // The rules' format example comes first: the last block is the real assignment.
   assert.equal(parseCheckpointBlock(result.packet).task, result.fields.task);
 });
@@ -224,7 +224,7 @@ test('buildAssignment is deterministic and complete', () => {
   const status = { repo: REPO };
   const fields = { slot: 'B', steerId: 'steer-b', epoch: 1, task: 't', tests: [], blockers: ['b'], next: null };
   assert.equal(buildAssignment(status, fields), buildAssignment(status, fields));
-  assert.match(buildAssignment(status, fields), /- Next step: not recorded/);
+  assert.match(buildAssignment(status, fields), /^next: none$/m);
 });
 
 test('CLI usage documents assign', () => {

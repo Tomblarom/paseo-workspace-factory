@@ -83,14 +83,14 @@ test('resume read-only and --apply call factory.resume and factory.resume.apply'
     responses: { 'factory.resume': { scope: 'o/r', kind: 'github', epoch: 3, agentId: 's1', brief: 'Brief text', openWorkers: [], interrupted: null } },
     env: { PASEO_AGENT_ID: 's1' },
   });
-  assert.deepEqual(briefRes.calls[0], { pluginId: 'workspace-factory', method: 'factory.resume', input: { agentId: 's1' } });
+  assert.deepEqual(briefRes.calls[0], { pluginId: 'workspace-factory', method: 'factory.resume', input: { agentId: 's1', cwd: '/work/demo' } });
   assert.equal(JSON.parse(briefRes.stdout).brief, 'Brief text');
 
   const addressed = await invoke(['resume', '--agent', 's2'], {
     responses: { 'factory.resume': { scope: 'o/r', brief: 'Brief text' } },
     env: { PASEO_AGENT_ID: 's1' },
   });
-  assert.deepEqual(addressed.calls[0].input, { agentId: 's2', callerId: 's1' });
+  assert.deepEqual(addressed.calls[0].input, { agentId: 's2', callerId: 's1', cwd: '/work/demo' });
 
   const applied = await invoke(['resume', 'o/r', '--agent', 'w-1', '--apply'], {
     responses: {
@@ -179,7 +179,7 @@ test('switch dry-run, --apply, --no-send and self-takeover call factory.switch.p
     env: { PASEO_AGENT_ID: 'steer-b' },
   });
   assert.deepEqual(applied.calls[1].input, {
-    repo: 'o/r', to: 'B', callerId: 'steer-b', language: 'de', fingerprint: 'fp-sw', deliver: 'none', notifyPrevious: false, wait: true,
+    repo: 'o/r', to: 'B', callerId: 'steer-b', language: 'de', cwd: '/work/demo', fingerprint: 'fp-sw', deliver: 'none', notifyPrevious: false, wait: true,
   });
   assert.match(applied.stdout, /^Switched: Steer A → B \(epoch 5\)/);
   assert.match(applied.stdout, /--- reply of Steer B\nOK$/);
@@ -192,7 +192,7 @@ test('assign dry-run and --apply call factory.assign.preview and factory.assign'
       'factory.assign.preview': { scope: 'o/r', epoch: 2, slot: 'A', steerId: 's-a', previous: 'Old', packet: 'PKT', packetChars: 3, fingerprint: 'fp-a', confirmationHash: hash },
     },
   });
-  assert.deepEqual(dry.calls[0].input, { repo: 'o/r', task: 'Ship it', tests: [], blockers: [], save: { send: true } });
+  assert.deepEqual(dry.calls[0].input, { repo: 'o/r', cwd: '/work/demo', task: 'Ship it', tests: [], blockers: [], save: { send: true } });
   assert.match(dry.stdout, /Dry-run: o\/r epoch 2 · Steer A s-a/);
   assert.match(dry.stdout, /Replaces task: Old/);
   assert.equal(dry.stdout.split('\n').at(-1), `Confirm: paseo-factory assign --confirm ${hash}`);
@@ -208,7 +208,7 @@ test('assign dry-run and --apply call factory.assign.preview and factory.assign'
   });
   assert.equal(applied.calls[0].input.save, undefined);
   assert.deepEqual(applied.calls[1].input, {
-    repo: 'o/r', task: 'Ship it', tests: [], blockers: [], callerId: 'hub-a', expectEpoch: 2, fingerprint: 'fp-a', send: false,
+    repo: 'o/r', cwd: '/work/demo', task: 'Ship it', tests: [], blockers: [], callerId: 'hub-a', expectEpoch: 2, fingerprint: 'fp-a', send: false,
   });
   assert.match(applied.stdout, /^Assigned: o\/r epoch 2/);
 });
@@ -242,4 +242,14 @@ test('clear one-line errors when the plugin or daemon is not running', async () 
     invoke(['status', 'o/r'], { responses: { 'factory.status': { repo: 'o/r' } } }),
     (err) => !err.message.includes('\n') && /older than this CLI \(missing factory\.status text\)/.test(err.message) && /paseo plugin reload workspace-factory/.test(err.message),
   );
+});
+
+test('plan --adopt --detach previews a cross-scope checkpoint copy using the existing plan RPC', async () => {
+  const result = await invoke(['plan', 'workspace:wks_here', '--adopt', 'b=child', '--detach', '--source-checkpoint', 'source', '--json'], {
+    responses: { 'factory.plan': { hash: 'review-hash', plans: [] } },
+  });
+  assert.deepEqual(result.calls[0].input, {
+    repos: ['workspace:wks_here'], adopt: { B: 'child' }, detach: true, sourceCheckpoint: 'source',
+  });
+  assert.equal(JSON.parse(result.stdout).hash, 'review-hash');
 });

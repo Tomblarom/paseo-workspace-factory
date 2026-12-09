@@ -10,8 +10,9 @@
 // are not blocked. Between held.verify() and the daemon write remains a short
 // window in which a replaced lock file is not noticed.
 import { setTimeout as delay } from 'node:timers/promises';
+import { resolve } from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
-import { LABEL, METADATA_KEY, parentOf, readPaseoAgents, agentUsage, isRestartReason, restartMessage } from './paseo.mjs';
+import { CHECKPOINT_KEY, LABEL, METADATA_KEY, parentOf, readPaseoAgents, agentUsage, isRestartReason, restartMessage } from './paseo.mjs';
 import { LockBusy, retryOnLockBusy, withLock, workspaceLockName } from './lock.mjs';
 import { discoveryScopeAliases, guardScope, scopeHolder, ScopeGuardError } from './scope-guard.mjs';
 import { runtime } from './runtime.mjs';
@@ -22,11 +23,11 @@ import { createExecutors } from './apply.mjs';
 import { resolveScope, scopeToEntry, sameScopeId, domainOfScope } from './scope.mjs';
 import { STEER_TITLE, activeMarker, activeScopeHolder, discoveredRepoPublic, duplicateSlotWarning, liveSlotHolders, markSteerTitle, resolveScopeHolders, scopeHolderWarnings, stripActiveMarker } from './discovery.mjs';
 import { hasSteerBrief, AGENTS_KEY, currentFreshHint, updateAgentEntry } from './agent-state.mjs';
-import { parseCheckpointBlock } from '../../shared/checkpoint-block.mjs';
-import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
+import { formatCheckpointBlock, parseCheckpointBlock } from '../../shared/checkpoint-block.mjs';
+import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, checkpointIsStale, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
 import { readRewindPoint, rewindAndBrief } from './rewind.mjs';
-import { STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
+import { factoryCliCommand, STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
 import { findingsPassage } from './findings.mjs';
 import { readSteerAction, readStagedSteerBrief, readCleanupAction, readEffectReceipt, effectReceiptKey, actionEntry, newSteerAction, reconcileSteerSend, unsettledAccountMove } from './steer-action.mjs';
 import { actionFact } from './action-facts.mjs';
@@ -36,7 +37,7 @@ import { ACCOUNT_METADATA_KEY } from './zerosub.mjs';
 import { finishWorkerHandover, planWorkerHandover } from './workers.mjs';
 import { createGit, gitDirectoryKind, readCheckpointGit } from './local.mjs';
 
-export const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
+export const STEER_INTERRUPTION_KEY = `${METADATA_KEY}.interruptedSteer`;
 // Worker efficiency rule, same wording as the Worker instructions block in docs/steer-instructions.md.
 export const WORKER_EFFICIENCY_LINE = '- Run tests/builds with a quiet reporter, show only failures; write long logs to a file and give the path.';
 export class SwitchRefused extends Error {}
@@ -154,7 +155,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
     return {};
   };
   const steers = membership.steers
-    .map((a) => ({ slot: a.labels[LABEL.slot], id: a.id, title: a.title, provider: a.provider, model: a.model, status: a.status, parent: parentOf(a), workspaceId: a.workspaceId, usage: agentUsage(a), superseded: a.superseded === true, ...(a.continuedFrom ? { continuedFrom: a.continuedFrom } : {}), ...(config || a.labels[LABEL.steerRole] !== undefined || a.metadata?.[LABEL.steerRole] !== undefined ? { advisor: isAdvisorSteer(config, a.labels, a.metadata), sensitive: providerIsSensitive(config, a.provider) } : {}), ...withInterruption(a.id) }))
+    .map((a) => ({ slot: a.labels[LABEL.slot], id: a.id, title: a.title, provider: a.provider, model: a.model, status: a.status, cwd: a.cwd, parent: parentOf(a), workspaceId: a.workspaceId, usage: agentUsage(a), superseded: a.superseded === true, ...(a.continuedFrom ? { continuedFrom: a.continuedFrom } : {}), ...(config || a.labels[LABEL.steerRole] !== undefined || a.metadata?.[LABEL.steerRole] !== undefined ? { advisor: isAdvisorSteer(config, a.labels, a.metadata), sensitive: providerIsSensitive(config, a.provider) } : {}), ...withInterruption(a.id) }))
     .sort((a, b) => a.slot.localeCompare(b.slot));
   const steerById = new Map(steers.map((s) => [s.id, s]));
   // Unlabelled steer candidates by id (lettered and digit-titled): a worker
@@ -183,7 +184,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
   });
   const candidates = [...(discovery.steers.legacy ?? []), ...(discovery.steers.digitCandidates ?? [])].filter((agent) => !agent.archivedAt).map((a) => ({
     id: a.id, title: a.title ?? null, slot: (a.title ?? '').trim().match(STEER_TITLE)?.[1] ?? null,
-    provider: a.provider, model: a.model, status: a.status, parent: parentOf(a), usage: agentUsage(a),
+    provider: a.provider, model: a.model, status: a.status, cwd: a.cwd, parent: parentOf(a), usage: agentUsage(a),
   }));
   const usageWarnings = [];
   if (Number.isInteger(warnContextTokens) && warnContextTokens > 0) {
@@ -210,6 +211,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
     worktree: discovery.worktree ? { workspaceId: discovery.worktree.workspaceId ?? main?.id ?? null, directory: discovery.worktree.directory ?? main?.workspaceDirectory ?? null } : null,
     state,
     checkpoint,
+    ...(main?.metadata?.[STEER_INTERRUPTION_KEY] ? { scopeInterruption: main.metadata[STEER_INTERRUPTION_KEY] } : {}),
     steers,
     workers,
     openWorkers: openRegisterWorkers(workerRegister),
@@ -268,7 +270,10 @@ export function readGitBrief(git, path, checkpointGit = null) {
 
 function clip(text, max) {
   const value = (text ?? '').trim().replace(/\s+\n/g, '\n');
-  return value.length > max ? `${value.slice(0, max)} […]` : value;
+  if (value.length <= max) return value;
+  const prefix = max > 4 ? value.slice(0, max - 4) : '';
+  const wholeWords = /\s/.test(value[prefix.length] ?? '') ? prefix.trimEnd() : prefix.replace(/\S+$/, '').trimEnd();
+  return wholeWords ? `${wholeWords} […]` : '[…]';
 }
 
 /** Checkpoint revision for preview binding: the capture stamp, else the update stamp, else null. */
@@ -287,7 +292,8 @@ const TEXT = {
     checkpointGitChanged: '! Git hat sich seit dem Checkpoint geändert. Die Testergebnisse erneut prüfen.',
     checkpointGitUnknown: '! Git-Arbeitsbaum nicht vergleichbar. Den Checkpoint gegen die aktuellen Dateien prüfen.',
     noCheckpoint: 'Aufgaben-Checkpoint: KEINER DOKUMENTIERT. Aktuellen Auftrag nicht aus dem Verlauf ableiten, sondern beim Nutzer bestätigen.',
-    checkpoint: (cp, stale) => `Aufgaben-Checkpoint (Epoch ${cp.epoch ?? '?'}, ${cp.updatedAt ?? 'ohne Zeit'}${stale ? ', NICHT aus der aktuellen Epoch – auf Aktualität prüfen' : ''}):`,
+    staleCheckpoint: (origin, epoch) => `! Historischer Checkpoint, NICHT aus der aktuellen Epoch: Epoch ${origin}, aktuell ${epoch}. Vor dem Weitermachen prüfen.`,
+    checkpoint: (cp) => `Aufgaben-Checkpoint (Epoch ${cp.epoch ?? '?'}, ${cp.updatedAt ?? 'ohne Zeit'}):`,
     task: 'Auftrag', tests: 'Tests', blockers: 'Offene Blocker', next: 'Nächster Schritt', none: 'keine dokumentiert',
     nextText: CHECKPOINT_NEXT_TEXT.de,
     noAssignment: 'Auftrag fehlt – mit dem Owner klären.',
@@ -314,7 +320,8 @@ const TEXT = {
     checkpointGitChanged: '! Git changed since the checkpoint was recorded. Recheck its test evidence.',
     checkpointGitUnknown: '! Git worktree comparison unavailable. Verify the checkpoint against the current files.',
     noCheckpoint: 'Task checkpoint: NONE RECORDED. Do not infer the current task from history; confirm it with the user.',
-    checkpoint: (cp, stale) => `Task checkpoint (epoch ${cp.epoch ?? '?'}, ${cp.updatedAt ?? 'no time'}${stale ? ', NOT from the current epoch – check whether it is still valid' : ''}):`,
+    staleCheckpoint: (origin, epoch) => `! Checkpoint is stale: from epoch ${origin}, scope is at epoch ${epoch} — historical context only. Verify before continuing.`,
+    checkpoint: (cp) => `Task checkpoint (epoch ${cp.epoch ?? '?'}, ${cp.updatedAt ?? 'no time'}):`,
     task: 'Task', tests: 'Tests', blockers: 'Open blockers', next: 'Next step', none: 'none recorded',
     nextText: CHECKPOINT_NEXT_TEXT.en,
     noAssignment: 'Missing assignment. Confirm it with the owner.',
@@ -348,89 +355,112 @@ const TEXT = {
 export function checkpointRules({ reportTo = null } = {}) {
   return [
     'Factory rules for this scope: end only the final reply of each turn with exactly one fenced block (keys in English, values in any language; status is done, partial or blocked):',
-    '```text',
-    'CHECKPOINT',
-    'task: <one line>',
-    'tests: <commands and results, or none>',
-    'blockers: <items, or none>',
-    'next: <next step, or none>',
-    'status: done | partial | blocked',
-    '```',
+    'Start with CHECKPOINT on its own line, then write task:, tests:, blockers:, next:, and status: on separate lines. Add goal: when recording the original user goal.',
     'Do not replace it with a heading such as "## CHECKPOINT" or prose; the factory parses this block.',
     'Keep progress updates checkpoint-free. Tell every worker to end only its final reply with the same block (status included), and archive it once accepted.',
     ...(reportTo ? [`When the status is done or blocked, the factory sends this block to the requester ${reportTo} automatically; do not message it yourself.`] : []),
   ].join('\n');
 }
 
-export function formatCheckpointBlock({ task, tests = [], blockers = [], next = null, status }) {
-  const oneLine = (value) => String(value ?? '').replace(/\s*\n\s*/g, ' ').trim();
-  const list = (values) => (values?.length ? values.map(oneLine).filter(Boolean).join('; ') : 'none');
-  return ['```text', 'CHECKPOINT', `task: ${oneLine(task)}`, `tests: ${list(tests)}`, `blockers: ${list(blockers)}`, `next: ${next ? oneLine(next) : 'none'}`, ...(status ? [`status: ${status}`] : []), '```'].join('\n');
+
+function quoteBrief(value) {
+  return value.split(/\r?\n/).map((line) => `> ${line}`).join('\n');
 }
 
-function boundBrief(lines, { budget = BRIEF_BUDGET, worker = false, truncated = false } = {}) {
-  const marker = `\n${worker ? 'See the worker register and last saved CHECKPOINT.' : 'See the stored scope CHECKPOINT and worker register.'}\n[…brief truncated to ${budget} characters]`;
-  const text = lines.join('\n');
-  if (!truncated && text.length <= budget) return text;
-  const kept = [];
-  let used = marker.length;
-  for (const line of lines) {
-    if (used + line.length + 1 > budget) break;
-    kept.push(line);
-    used += line.length + 1;
-  }
-  return kept.join('\n') + marker;
-}
-
-function packetCheckpoint(lines, cp, epoch, t, { handoff = false, budget = BRIEF_BUDGET } = {}) {
-  if (!cp?.task) {
-    lines.push(t.noCheckpoint);
-    return false;
-  }
-  const fields = { task: cp.task, tests: cp.tests?.join('; ') ?? '', blockers: cp.blockers?.join('; ') ?? '', next: cp.next ?? '' };
-  if (handoff) {
-    lines.push(t.checkpoint(cp, cp.epoch != null && cp.epoch !== epoch));
-    if (cp.source === 'failover' && cp.failover) lines.push(clip(`- Failover: takeover from ${cp.failover.previousSteer ?? '?'} (${cp.failover.reason ?? 'no reason recorded'})`, 240));
-    const derivedNext = t.nextText[checkpointNextStep(cp)];
-    if (derivedNext) lines.push(`- ${t.next}: ${derivedNext}`);
-    const render = ({ task, tests, blockers, next }) => formatCheckpointBlock({ task, tests: tests ? [tests] : [], blockers: blockers ? [blockers] : [], next, status: cp.status });
-    const block = render(fields);
-    const available = Math.max(0, budget - lines.join('\n').length - 180);
-    if (block.length <= available) {
-      lines.push(block);
-      return false;
+/** Compose the required context and one checkpoint before optional details. */
+export function composeBrief(status, {
+  header, body = [], checkpoint = status.checkpoint, epoch = status.state?.epoch,
+  workspace = status.workspace, cwd, agentCwd, scope = status.repo, promptOptions,
+  budget = BRIEF_BUDGET, text = TEXT.en, worker = false, interruption, lastUserMessage,
+  checkpointHeading, requireCurrent = false, deriveNext = true, hasAssignments = false, hint = null,
+}) {
+  let truncated = [...header, ...body].some((line) => /\[…\]/.test(line));
+  const bounded = (value, limit) => {
+    const clipped = clip(value, limit);
+    truncated ||= typeof value === 'string' && value.trim().length > limit;
+    return clipped;
+  };
+  const lines = [...header, `Workspace ${workspace?.id ?? '?'} · ${workspace?.directory ?? '(directory unavailable)'}`];
+  for (const dir of new Set([cwd, agentCwd].filter(Boolean))) {
+    if (workspace?.directory && resolve(dir) !== resolve(workspace.directory)) {
+      lines.push(`! CWD/workspace mismatch: ${dir} · workspace directory ${workspace.directory}`);
     }
-    const limits = { task: 0.4, tests: 0.15, blockers: 0.2, next: 0.25 };
-    const fieldBudget = Math.max(0, Math.min(available - 100, Math.floor(budget * 0.6)));
-    lines.push(render(Object.fromEntries(Object.entries(fields).map(([field, value]) =>
-      [field, clip(value, Math.floor(fieldBudget * limits[field]))]))));
-    return true;
   }
-  const bounded = Object.fromEntries(Object.entries(fields).map(([key, value]) => [key, clip(value, key === 'task' ? 500 : 300)]));
-  lines.push(t.checkpoint(cp, cp.epoch != null && cp.epoch !== epoch));
-  lines.push(`- ${t.task}: ${bounded.task}`, `- ${t.tests}: ${bounded.tests || t.none}`, `- ${t.blockers}: ${bounded.blockers || t.none}`, `- ${t.next}: ${t.nextText[checkpointNextStep(cp)] ?? bounded.next}`);
-  if (cp.source === 'failover' && cp.failover) lines.push(clip(`- Failover: takeover from ${cp.failover.previousSteer ?? '?'} (${cp.failover.reason ?? 'no reason recorded'})`, 240));
-  lines.push(formatCheckpointBlock({ ...bounded, tests: bounded.tests ? [bounded.tests] : [], blockers: bounded.blockers ? [bounded.blockers] : [], status: cp.status }));
-  return Object.keys(fields).some((key) => fields[key].trim().length > (key === 'task' ? 500 : 300));
+  if (interruption?.turnUserText) {
+    lines.push('Triggering user message from the interrupted turn:', quoteBrief(bounded(interruption.turnUserText, Math.min(1400, Math.floor(budget / 4)))));
+  }
+  const stale = checkpointIsStale(checkpoint, epoch);
+  if (!checkpoint?.task || stale) lines.push(worker ? 'Worker CHECKPOINT: none recorded.' : hasAssignments
+    ? 'Task checkpoint: NONE RECORDED. Inspect the outgoing assignment records below and confirm the task if unclear.' : text.noCheckpoint);
+  if (requireCurrent && (!checkpoint?.task || stale || checkpoint.epoch !== epoch)) {
+    lines.push(`! No checkpoint recorded for the current epoch ${epoch} before handoff.`);
+  }
+  if ((!checkpoint?.task || stale) && lastUserMessage && lastUserMessage !== interruption?.turnUserText) {
+    lines.push('Last user message for the scope (verify current intent):', quoteBrief(bounded(lastUserMessage, 800)));
+  }
+  const render = (cp, scale) => {
+    const field = (value, max) => bounded(value, Math.floor(max * scale));
+    return formatCheckpointBlock({
+      task: field(cp.task, 1000), goal: field(cp.goal, 400),
+      tests: [field(cp.tests?.join('; '), 350)], blockers: [field(cp.blockers?.join('; '), 400)],
+      next: field(cp.next, 1250),
+      status: cp.status,
+    });
+  };
+  if (checkpoint?.task && !stale) {
+    lines.push(checkpointHeading ?? text.checkpoint(checkpoint));
+    const nextHint = deriveNext && text.nextText[checkpointNextStep(checkpoint)];
+    if (nextHint) lines.push(`- ${text.next}: ${nextHint}`);
+  }
+  if (checkpoint?.source === 'failover' && checkpoint.failover) {
+    lines.push(bounded(`- Failover: takeover from ${checkpoint.failover.previousSteer ?? '?'} (${checkpoint.failover.reason ?? 'no reason recorded'})`, 240));
+  }
+  const available = budget - lines.join('\n').length - 220;
+  const fullBlock = checkpoint?.task ? render(checkpoint, 1) : null;
+  const checkpointBlock = fullBlock && (fullBlock.length <= available ? fullBlock :
+    render(checkpoint, Math.max(0, (available - 95) / 3400)));
+  lines.push(checkpointBlock && !stale ? checkpointBlock : formatCheckpointBlock({}));
+  if (stale) {
+    lines.push(checkpoint.adoptedFrom
+      ? `! Historical checkpoint from scope ${checkpoint.adoptedFrom.scopeId}, epoch ${checkpoint.epoch ?? '?'}. Verify before continuing.`
+      : text.staleCheckpoint(checkpoint.epoch, epoch));
+    if (checkpointHeading) lines.push(checkpointHeading);
+    lines.push(quoteBrief(checkpointBlock.split('\n').slice(2, -1).join('\n')));
+  }
+  const target = /^[\w./:@-]+$/.test(scope ?? '') ? scope : "'" + String(scope ?? '').replaceAll("'", "'\\''") + "'";
+  const marker = `\nSee the ${worker ? 'worker register and last saved CHECKPOINT' : 'stored scope CHECKPOINT and worker register'}. Inspect with \`${factoryCliCommand(promptOptions)} status ${target} --json\`.\n[…brief truncated to ${budget} characters]`;
+  if (hint?.value) body.push(hint.label, quoteBrief(bounded(hint.value, hint.limit)));
+  const full = [...lines, ...body].join('\n');
+  if (!truncated && full.length <= budget) return full;
+  let result = lines.join('\n');
+  for (const line of body) {
+    if (result.length + line.length + marker.length + 1 > budget) break;
+    result += `\n${line}`;
+  }
+  return result + marker;
 }
 
 function workerCheckpoint(status, id, { note, lastMessage, interrupted } = {}) {
   const entry = status.openWorkers?.find((worker) => worker.id === id);
   return {
-    task: clipTask(entry?.task) || null,
+    task: typeof entry?.task === 'string' ? entry.task.trim() || null : null,
     hasAssignment: status.workers?.find((worker) => worker.id === id)?.hasAssignment === true,
-    block: parseCheckpointBlock(lastMessage) ?? parseCheckpointBlock(interrupted?.excerpt) ?? parseCheckpointBlock(note),
+    block: parseCheckpointBlock(lastMessage) ?? parseCheckpointBlock(interrupted?.excerpt) ?? parseCheckpointBlock(note) ??
+      (typeof note === 'string' && /^task:/i.test(note) ? parseCheckpointBlock(`CHECKPOINT\n${note}`) : null),
     interrupted: interrupted ?? (entry?.state === 'interrupted' ? {} : null),
   };
 }
 
-function appendWorkerCheckpoint(lines, worker, t, epoch) {
-  if (worker.task) lines.push(`${t.task}: ${worker.task}`);
-  else if (!worker.hasAssignment) lines.push(t.noAssignment);
+function appendWorkerContext(lines, worker, t) {
+  if (worker.task && worker.task !== worker.block?.task) lines.push(`Task: ${clip(worker.task, 600)}`);
+  else if (!worker.task && !worker.hasAssignment) lines.push(t.noAssignment);
   if (worker.interrupted) lines.push(`! Worker interrupted${worker.interrupted.at ? ` at ${worker.interrupted.at}` : ''}.`);
-  if (worker.block) return packetCheckpoint(lines, worker.block, epoch, t);
-  lines.push('Worker CHECKPOINT: none recorded.');
-  return false;
+}
+
+function workerTaskNote(worker, entry, agents) {
+  const note = agents?.[worker.id]?.note;
+  return (typeof entry?.task === 'string' && entry.task.trim()) || parseCheckpointBlock(note)?.task ||
+    (typeof note === 'string' ? note.trim().split('\n')[0] : '');
 }
 
 function appendPacketPaths(lines, git) {
@@ -454,22 +484,25 @@ function appendCheckpointGitNotice(lines, checkpoint, git, text) {
  * Deterministic handoff text from Paseo/git state. No model call is made to build
  * it; the receiving steer still reads it as normal input on its next turn.
  */
-export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLastChars = 800, language = 'en', workerModel = null, promptOptions, budget, briefed = false }) {
+export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLastChars = 800, language = 'en', workerModel = null, promptOptions, budget, briefed = false, agentState = null, context = null, cwd }) {
   const t = TEXT[language] ?? TEXT.en;
-  const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), ...(briefed ? [] : [STEER_CHECKPOINT_RULE]), clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : gitUnavailableText(status, t), 220)];
-  const truncated = packetCheckpoint(lines, status.checkpoint, epoch, t, { handoff: true, budget });
+  const header = [clip(t.head(status.repo, epoch), 350), t.active(to, from), ...(briefed ? [] : [STEER_CHECKPOINT_RULE])];
+  const lines = [clip(git ? t.git(git) : gitUnavailableText(status, t), 220)];
   appendCheckpointGitNotice(lines, status.checkpoint, git, t);
   appendPacketPaths(lines, git);
   const supervised = new Map((status.openWorkers ?? []).map((e) => [e.id, e]));
-  const supervisedSuffix = (id) => {
-    const e = supervised.get(id);
-    return e ? ` · supervised ${e.state}: ${clip(e.task ?? '', 120) || '(no task)'}` : '';
-  };
-  if (status.workers.length || supervised.size) {
+  const workers = status.workers ?? [];
+  if (workers.length || supervised.size) {
     lines.push(t.workers);
-    const sorted = [...status.workers].sort((a, b) => Number(supervised.has(b.id)) - Number(supervised.has(a.id)));
-    for (const e of [...supervised.values()].filter((entry) => !status.workers.some((w) => w.id === entry.id))) lines.push(`- ${e.id} (agent not live) · supervised ${e.state}: ${clip(e.task ?? '', 120) || '(no task)'}`);
-    for (const w of sorted) lines.push(`- ${w.id} „${clip(w.title, 100)}“ ${w.provider}/${w.model} · ${w.status}${w.parentSlot ? ` · ${t.parent} ${w.parentSlot}` : ''}${!w.parentSlot && w.parentCandidate ? ` · ${t.parent} candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ''}${w.owner && !w.parentSlot ? ` · owner ${w.owner}` : ''}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${supervisedSuffix(w.id)}`);
+    for (const e of supervised.values()) {
+      if (!workers.some((w) => w.id === e.id)) lines.push(`- ${e.id} (agent not live) · supervised ${e.state}: ${clip(clipTask(e.task), 120) || '(no task)'}`);
+    }
+    const sorted = [...workers].sort((a, b) => Number(supervised.has(b.id)) - Number(supervised.has(a.id)));
+    for (const w of sorted) {
+      const entry = supervised.get(w.id);
+      const note = workerTaskNote(w, entry, agentState);
+      lines.push(`- ${w.id} „${clip(w.title, 100)}“ ${w.provider}/${w.model} · ${w.status}${w.parentSlot ? ` · ${t.parent} ${w.parentSlot}` : ''}${!w.parentSlot && w.parentCandidate ? ` · ${t.parent} candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ''}${w.owner && !w.parentSlot ? ` · owner ${w.owner}` : ''}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${entry ? ` · supervised ${entry.state}` : ''}${note ? `: ${clip(note, 120)}` : ''}`);
+    }
   } else if (!briefed) {
     lines.push(t.noWorkers);
   }
@@ -477,9 +510,12 @@ export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLas
     if (workerModel) lines.push(workerModel);
     const findings = findingsPassage(promptOptions);
     if (findings) lines.push(findings);
-    if (lastMessage) lines.push(t.hint(from.slot), clip(lastMessage, maxLastChars));
   }
-  return boundBrief(lines, { budget, truncated });
+  const interruption = interruptionForBrief(status, agentState, context?.agentId ?? from.id);
+  if (interruption) lines.push(interruptionNotice(interruption));
+  return composeBrief(status, { header, body: lines, epoch: status.state?.epoch ?? epoch, budget, text: t,
+    promptOptions, interruption, lastUserMessage: context?.userMessage, requireCurrent: true, cwd, agentCwd: to.cwd,
+    hint: briefed ? null : { label: t.hint(context?.slot ?? from.slot), value: context?.answer ?? lastMessage, limit: maxLastChars } });
 }
 
 export function previousSteerNotice(to, epoch, language = 'en') {
@@ -509,13 +545,13 @@ export function buildRefreshPacket(status, { kind, slot = null, owner = null, ti
     kind === 'worker'
       ? t.workerRole(title ?? from.title ?? 'Worker', owner ?? '?')
       : (slot && slot === active ? t.refreshRoleActive(slot) : t.refreshRole(slot)),
-    `Workspace ${status.workspace.id} · ${status.workspace.directory}`,
-    git ? t.git(git) : gitUnavailableText(status, t),
   ].map((line) => clip(line, 450));
   if (kind === 'worker') lines.push(WORKER_EFFICIENCY_LINE);
   else if (!from.advisor) lines.splice(2, 0, STEER_CHECKPOINT_RULE);
   const worker = kind === 'worker' ? workerCheckpoint(status, from.id, { note, lastMessage, interrupted }) : null;
-  const truncated = worker ? appendWorkerCheckpoint(lines, worker, t, epoch) : packetCheckpoint(lines, status.checkpoint, epoch, t);
+  const header = lines.splice(0);
+  lines.push(git ? t.git(git) : gitUnavailableText(status, t));
+  if (worker) appendWorkerContext(header, worker, t);
   if (!worker) appendCheckpointGitNotice(lines, status.checkpoint, git, t);
   appendPacketPaths(lines, git);
   if (!worker && status.openWorkers?.length) {
@@ -527,12 +563,13 @@ export function buildRefreshPacket(status, { kind, slot = null, owner = null, ti
   if (findings) lines.push(findings);
   if (!worker?.block && typeof note === 'string' && note.trim()) {
     lines.push(t.refreshNote(from.id, noteAt));
-    lines.push(clip(note, 1500));
+    lines.push(quoteBrief(clip(note, 1500)));
   } else if (!worker) {
     lines.push(t.noNote);
   }
-  if (lastMessage && !worker?.block) lines.push(worker ? t.workerHint() : t.hint(slot), clip(lastMessage, maxLastChars));
-  return boundBrief(lines, { worker: Boolean(worker), truncated });
+  if (lastMessage && !worker?.block) lines.push(worker ? t.workerHint() : t.hint(slot), quoteBrief(clip(lastMessage, maxLastChars)));
+  return composeBrief(status, { header, body: lines, epoch, text: t, promptOptions, worker: Boolean(worker),
+    checkpoint: worker ? worker.block : status.checkpoint, interruption: interrupted, agentCwd: to.cwd ?? from.cwd });
 }
 
 const freshLookupFail = (message) => new SwitchRefused(`Fresh ${message}`);
@@ -695,16 +732,16 @@ function ageAgo(when, now) {
  * the last turn had no CHECKPOINT) enable the heuristic restart guess; without
  * them only plugin-marked interruptions are shown.
  */
-export function buildResumeBrief(status, { agentId = null, agentState = null, workerLastAnswer = null, git = null, scope = null, now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, showSteerQuota = null, promptOptions, budget = BRIEF_BUDGET, assignments = [], briefed = false, handoff = false } = {}) {
+export function buildResumeBrief(status, { agentId = null, agentState = null, workerLastAnswer = null, git = null, scope = null, now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, showSteerQuota = null, promptOptions, budget = BRIEF_BUDGET, assignments = [], briefed = false, handoff = false, handoffFrom = null, handoffTo = null, handoffHeader = null, context = null, cwd } = {}) {
   const id = scope?.id ?? status.repo;
   const kind = scope?.kind ?? 'unknown';
   const epoch = status.state?.epoch ?? '?';
   const domain = scope?.domain ?? status.domain ?? null;
   const holders = liveSlotHolders(status.steers, status.state?.activeSteer)
     .filter((steer) => !steer.parent && (!steer.workspaceId || steer.workspaceId === status.workspace?.id));
-  const active = activeScopeHolder(holders, status.state);
-  const lines = [clip(`Resume brief for ${id} (${kind}) · epoch ${epoch} · active steer ${status.state?.activeSteer ?? '?'}${active ? ` (${active.id})` : ''}${domain ? ` · domain ${domain}` : ''}.`, 450)];
-  const callerSteer = agentId ? status.steers.find((s) => s.id === agentId) ?? null : null;
+  const active = handoffTo ?? activeScopeHolder(holders, status.state);
+  const lines = handoffHeader ?? [clip(`Resume brief for ${id} (${kind}) · epoch ${epoch} · active steer ${status.state?.activeSteer ?? '?'}${active ? ` (${active.id})` : ''}${domain ? ` · domain ${domain}` : ''}.`, 450)];
+  const callerSteer = handoffTo ?? (agentId ? status.steers.find((s) => s.id === agentId) ?? null : null);
   const callerWorker = !callerSteer && agentId ? (status.workers ?? []).find((w) => w.id === agentId) ?? null : null;
   if (callerSteer && (callerSteer.advisor ?? isAdvisorSlot(config, callerSteer.slot))) lines.push('You are an advisor steer: answer only, never coordinate or take over.');
   else if (callerSteer) {
@@ -712,14 +749,17 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
     if (!briefed) lines.push(STEER_CHECKPOINT_RULE);
   } else if (callerWorker) lines.push(`You are worker "${clip(callerWorker.title, 100)}"; your owner is Steer ${callerWorker.owner ?? callerWorker.parentSlot ?? '?'} — continue from the checkpoint below.`);
   else lines.push('Caller unknown; treat this brief as read-only context.');
+  const header = lines.splice(0);
+  const agents = agentState ?? {};
   if (callerWorker) {
-    lines.push(WORKER_EFFICIENCY_LINE);
+    header.push(WORKER_EFFICIENCY_LINE);
     const worker = workerCheckpoint(status, agentId, { ...agentState?.[agentId], lastMessage: workerLastAnswer });
-    const truncated = appendWorkerCheckpoint(lines, worker, TEXT.en, epoch);
+    appendWorkerContext(header, worker, TEXT.en);
     appendPacketPaths(lines, git);
     const findings = findingsPassage(promptOptions);
     if (findings) lines.push(findings);
-    return boundBrief(lines, { worker: true, truncated, budget });
+    return composeBrief(status, { header, body: lines, worker: true, budget, scope: id, checkpoint: worker.block,
+      promptOptions, interruption: worker.interrupted, cwd, agentCwd: callerWorker.cwd });
   }
   if (!briefed) {
     if (workerModel) lines.push(workerModel);
@@ -735,40 +775,16 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   }
 
   const cp = status.checkpoint;
-  let truncated = false;
-  const agents = agentState && typeof agentState === 'object' ? agentState : {};
+  const stale = checkpointIsStale(cp, status.state?.epoch);
   const freshHint = currentFreshHint((callerSteer || callerWorker) ? agents[agentId] : null);
   if (freshHint) lines.push(`Context recommendation: ${freshHint}`);
-  if (!cp?.task) {
-    lines.push(assignments.length
-      ? 'Task checkpoint: NONE RECORDED. Inspect the outgoing assignment records below; confirm the task with the user if still unclear.'
-      : 'Task checkpoint: NONE RECORDED. Do not infer the current task from history; confirm it with the user.');
-  } else {
-    if (handoff) truncated = packetCheckpoint(lines, cp, cp.epoch, TEXT.en, { handoff, budget });
-    else {
-      const stamped = cp.capturedAt ?? cp.updatedAt ?? null;
-      lines.push(`Task checkpoint (${cp.source ?? 'manual'}${stamped ? `, ${ageAgo(stamped, now())}` : ''}):`);
-      lines.push(`- Task: ${clip(cp.task, 500)}`);
-      lines.push(`- Tests: ${cp.tests?.length ? clip(cp.tests.join('; '), 300) : 'none recorded'}`);
-      lines.push(`- Open blockers: ${cp.blockers?.length ? clip(cp.blockers.join('; '), 300) : 'none recorded'}`);
-      lines.push(`- Next step: ${TEXT.en.nextText[checkpointNextStep(cp)] ?? clip(cp.next, Math.max(300, Math.min(2000, budget - 1500)))}`);
-    }
-    appendCheckpointGitNotice(lines, cp, git, TEXT.en);
-    if (!handoff && cp.source === 'failover' && cp.failover) lines.push(`Failover from ${cp.failover.previousSteer ?? '?'}: ${cp.failover.reason ?? 'no reason recorded'}`);
-    if (cp.epoch !== null && cp.epoch !== undefined && status.state?.epoch !== null && status.state?.epoch !== undefined && cp.epoch !== status.state.epoch) {
-      lines.push(`! Checkpoint is stale: from epoch ${cp.epoch}, scope is at epoch ${status.state.epoch} — verify before continuing.`);
-    }
-    if (cp.interrupted && typeof cp.interrupted === 'object') {
-      if (handoff) lines.push(`Check the latest user request in the previous steer tab (${cp.interrupted.agentId ?? status.state?.previousSteer ?? 'unknown'}) before relying on approvals or blockers in this older checkpoint.`);
-      lines.push(`! Interrupted: ${cp.interrupted.agentId ?? 'unknown agent'} at ${cp.interrupted.at ?? 'unknown time'}${briefed ? '.' : ' — last answer tail:'}`);
-      if (!briefed) {
-        const excerpt = agents[cp.interrupted.agentId]?.interrupted?.excerpt;
-        lines.push(typeof excerpt === 'string' && excerpt ? clip(excerpt, 800) : '(no excerpt recorded)');
-      }
-    }
+  const interruption = interruptionForBrief(status, agents, context?.agentId ?? handoffFrom?.id ?? active?.id);
+  if (interruption) {
+    lines.push(interruptionNotice(interruption));
+    if (!briefed && interruption.excerpt) lines.push(quoteBrief(clip(interruption.excerpt, 800)));
   }
   if (assignments.length) {
-    const cpMs = Date.parse(cp?.capturedAt ?? cp?.updatedAt ?? '');
+    const cpMs = stale ? NaN : Date.parse(cp?.capturedAt ?? cp?.updatedAt ?? '');
     const pendingAssignments = [];
     let processedCount = 0;
     for (const assignment of assignments) {
@@ -807,8 +823,8 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   }
   if (git) {
     const sync = git.ahead === null && git.behind === null ? 'no upstream' : `ahead ${git.ahead ?? '?'}/behind ${git.behind ?? '?'}`;
-    lines.push(`Git: ${git.branch} @ ${String(git.sha ?? '').slice(0, 12)} · ${sync} · ${git.changed ? `${git.changed} changed files:` : 'clean'}`);
-    for (const p of (git.paths ?? []).slice(0, 10)) lines.push(`- ${clip(String(p ?? ''), 120)}`);
+    lines.push(`Git: ${git.branch} @ ${String(git.sha ?? '').slice(0, 12)} · ${sync} · ${git.changed ? `${git.changed} changed paths` : 'clean'}`);
+    appendPacketPaths(lines, git);
   } else {
     lines.push(gitUnavailableText(status, TEXT.en));
   }
@@ -832,7 +848,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
     if (workers.length > BRIEF_WORKERS_SHOWN) lines.push(`- … +${workers.length - BRIEF_WORKERS_SHOWN} more workers`);
     for (const e of registerOnly) lines.push(`- ${e.id} (agent not live) · supervised: ${e.state} ${clip(clipTask(e.task) || 'missing assignment', 120)}`);
   }
-  const escalations = (cp?.blockers ?? []).filter((b) => typeof b === 'string' && b.startsWith('hub:'));
+  const escalations = (stale ? [] : cp?.blockers ?? []).filter((b) => typeof b === 'string' && b.startsWith('hub:'));
   if (escalations.length) {
     lines.push('Open hub items:');
     for (const item of escalations.slice(0, 10)) lines.push(`- ${clip(item, 200)}`);
@@ -843,7 +859,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   // Domain routing (only when the scope has a domain or escalated to one, so
   // briefs without a domain stay byte-identical): `domain:` blockers go to the
   // domain steer, `hub:` ones further to the hub.
-  const domainItems = (cp?.blockers ?? []).filter((b) => typeof b === 'string' && b.startsWith('domain:'));
+  const domainItems = (stale ? [] : cp?.blockers ?? []).filter((b) => typeof b === 'string' && b.startsWith('domain:'));
   if (domain || domainItems.length) {
     if (domainItems.length) {
       lines.push(`Open domain items (escalated to the domain steer${domain ? ` ${domain}` : ''}):`);
@@ -853,7 +869,13 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       lines.push('Open domain items: none.');
     }
   }
-  return boundBrief(lines, { budget, truncated });
+    appendCheckpointGitNotice(lines, cp, git, TEXT.en);
+  const stamped = cp?.capturedAt ?? cp?.updatedAt;
+  return composeBrief(status, { header, body: lines, budget, scope: id, promptOptions, cwd, agentCwd: callerSteer?.cwd,
+    interruption, lastUserMessage: context?.userMessage, requireCurrent: handoff, hasAssignments: assignments.length > 0,
+    hint: briefed ? null : { label: TEXT.en.hint(context?.slot ?? '?'), value: context?.answer, limit: 800 },
+    checkpointHeading: `Task checkpoint (${cp?.source ?? 'manual'}${stamped ? `, ${ageAgo(stamped, now())}` : ''}):`,
+  });
 }
 
 /**
@@ -861,42 +883,26 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
  * otherwise retain the ordinary handoff.
  */
 function handoffWithBrief(status, args, { discovery, git, language, config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = QUOTA_DEFAULTS.warnPct, zerosub = null, promptOptions }) {
-  const at = status.checkpoint?.interrupted?.at ?? null;
-  if (at === null && !status.checkpoint?.interrupted && !discovery?.assignmentRecords?.length) return buildHandoff(status, { ...args, workerModel, promptOptions });
-  const receivingStatus = {
-    ...status,
-    state: { ...status.state, activeSteer: args.to.slot, activeAgentId: args.to.id, activeBindingEpoch: args.epoch + 1, epoch: args.epoch + 1 },
-    steers: [args.to, ...status.steers.filter((steer) => steer.slot !== args.to.slot)],
-  };
-  const brief = buildResumeBrief(receivingStatus, {
+  const agentState = discovery?.mainWorkspace?.metadata?.[AGENTS_KEY] ?? null;
+  const interruption = interruptionForBrief(status, agentState, args.context?.agentId ?? args.from.id);
+  if (!interruption && !discovery?.assignmentRecords?.length) {
+    return buildHandoff(status, { ...args, workerModel, promptOptions, agentState });
+  }
+  const t = TEXT[language] ?? TEXT.en;
+  return buildResumeBrief(status, {
     agentId: args.to.id,
-    agentState: discovery?.mainWorkspace?.metadata?.[AGENTS_KEY] ?? null,
+    agentState,
     git: git ? readGitBrief(git, status.workspace.directory, status.checkpoint?.git ?? null) : null,
     scope: discovery?.scope ?? null,
-    config,
-    workerModel,
-    quotaSnapshot,
-    quotaWarnPct,
-    zerosub,
+    config, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions,
     assignments: discovery?.assignmentRecords ?? [],
-    budget: 5000,
-    promptOptions,
-    briefed: args.briefed,
-    handoff: true,
+    briefed: args.briefed, cwd: args.cwd, context: args.context,
+    handoff: true, handoffFrom: args.from, handoffTo: args.to,
+    handoffHeader: [clip(t.head(status.repo, args.epoch), 350), t.active(args.to, args.from)],
   });
-  const line = language === 'de'
-    ? `Der vorherige Steer wurde um ${at ?? 'unbekannter Zeit'} unterbrochen; Git-Stand vor dem Weitermachen prüfen.`
-    : `Previous steer was interrupted at ${at ?? 'unknown time'}; verify git state before continuing.`;
-  return boundBrief([
-    clip((TEXT[language] ?? TEXT.en).head(status.repo, args.epoch), 350),
-    (TEXT[language] ?? TEXT.en).active(args.to, args.from),
-    ...(status.checkpoint?.interrupted ? [clip(line, 200)] : []),
-    brief,
-    ...(!status.checkpoint?.interrupted && !args.briefed && args.lastMessage ? [(TEXT[language] ?? TEXT.en).hint(args.from.slot), clip(args.lastMessage, args.maxLastChars ?? 800)] : []),
-  ]);
 }
 
-export { parseCheckpointBlock };
+export { CHECKPOINT_KEY, formatCheckpointBlock, parseCheckpointBlock };
 
 export function lastAssistantText(timelinePayload) {
   const entries = timelinePayload?.entries ?? [];
@@ -905,6 +911,84 @@ export function lastAssistantText(timelinePayload) {
     if (item?.type === 'assistant_message' && item.text) return item.text;
   }
   return null;
+}
+
+function interruptionForBrief(status, agentState, agentId) {
+  if (status.scopeInterruption) return status.scopeInterruption;
+  const marker = status.checkpoint?.interrupted;
+  const chosen = agentState?.[agentId]?.interrupted;
+  if (chosen && !(Date.parse(status.checkpoint?.capturedAt) > Date.parse(chosen.at))) return { agentId, ...chosen };
+  if (!marker || (agentId && agentId !== marker.agentId && agentState?.[agentId]?.lastSteerTurn)) return null;
+  return { ...marker, ...agentState?.[marker.agentId]?.interrupted };
+}
+
+function interruptionNotice(interruption) {
+  return `! Interrupted: ${interruption.agentId ?? 'unknown agent'} at ${interruption.at ?? 'unknown time'}. Verify git state and the latest request before continuing.`;
+}
+
+/** Find an exact turn when new turns have moved it off the tail page. */
+export async function readEarlierTurnEntries(timeline, page, turnId) {
+  while (page?.hasOlder && page.startCursor && !page.staleCursor) {
+    const cursor = page.startCursor;
+    page = await timeline.refetch({ direction: 'before', cursor, limit: 32, wholeTurns: true });
+    if (page?.staleCursor || !(page?.startCursor?.seq < cursor.seq)) break;
+    const entries = (page.entries ?? []).filter((entry) => entry.turnId === turnId);
+    if (entries.length) return entries;
+  }
+  return [];
+}
+
+/** Recover one scope-wide steer turn. Recorded authority outranks tab recency. */
+export async function readScopeBriefContext(client, status, agentState, activeId, { answer = true, userMessage = false } = {}) {
+  const cp = status.checkpoint?.adoptedFrom ? null : status.checkpoint;
+  const known = status.steers.filter((steer) => !steer.advisor && !steer.parent && (!steer.workspaceId || steer.workspaceId === status.workspace?.id));
+  const candidates = new Map(known.map(({ id, slot }) => [id, { id, slot }]));
+  if (activeId && !candidates.has(activeId)) candidates.set(activeId, { id: activeId, slot: status.state?.activeSteer });
+  if (cp?.agentId && !candidates.has(cp.agentId)) candidates.set(cp.agentId, { id: cp.agentId, slot: status.state?.previousSteer });
+  const interrupted = status.scopeInterruption;
+  if (interrupted?.agentId && !candidates.has(interrupted.agentId)) {
+    candidates.set(interrupted.agentId, { id: interrupted.agentId, slot: status.state?.previousSteer });
+  }
+  const byEpoch = (a, b) => (Number(b.epoch) || 0) - (Number(a.epoch) || 0) ||
+    (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0);
+  for (const candidate of candidates.values()) {
+    const entry = agentState?.[candidate.id];
+    const captured = cp?.agentId === candidate.id && cp.turnId ? { epoch: cp.epoch, at: cp.capturedAt, turnId: cp.turnId } : null;
+    candidate.turn = [entry?.lastSteerTurn, captured, interrupted?.agentId === candidate.id ? interrupted : null]
+      .filter(Boolean).sort(byEpoch)[0];
+  }
+  const [picked] = [...candidates.values()].filter((row) => row.turn || row.id === activeId)
+    .sort((a, b) => byEpoch(a.turn ?? {}, b.turn ?? {}) || Number(b.id === activeId) - Number(a.id === activeId));
+  if (!picked) return null;
+  const context = { agentId: picked.id, slot: picked.slot, answer: null, userMessage: null };
+  async function entriesOf(id, turnId) {
+    try {
+      const timeline = client.agents.ref(id).timeline;
+      const page = await timeline.refetch({ direction: 'tail', limit: 1, wholeTurns: true });
+      const tail = page?.entries ?? [];
+      if (!turnId || !tail.some((entry) => entry.turnId !== undefined)) return tail;
+      const entries = tail.filter((entry) => entry.turnId === turnId);
+      return entries.length ? entries : await readEarlierTurnEntries(timeline, page, turnId);
+    } catch {
+      return [];
+    }
+  }
+  const latestUserText = (entries) => entries.findLast(({ item }) => item?.type === 'user_message' && item.text)?.item.text ?? null;
+  if (answer || userMessage) {
+    const entries = await entriesOf(picked.id, picked.turn?.turnId);
+    if (answer) context.answer = lastAssistantText({ entries });
+    if (userMessage) {
+      const pickedUserText = latestUserText(entries);
+      const outgoing = activeId && (activeId !== picked.id || !pickedUserText);
+      context.userMessage = (outgoing && latestUserText(await entriesOf(activeId))) || pickedUserText;
+    }
+  }
+  return context;
+}
+
+export function wantsScopeUserMessage(status, git) {
+  return (!status.checkpoint?.task || checkpointIsStale(status.checkpoint, status.state?.epoch)) &&
+    Boolean(git?.changed || git?.changes || status.openWorkers?.length || status.workers?.some((worker) => worker.status === 'idle'));
 }
 
 /**
@@ -953,7 +1037,7 @@ async function waitForSwitchDelivery(workspace, agentId, deliveryId, epoch, dead
  * re-read, check the expected epoch and active steer, write, read back, release;
  * the handoff is delivered after the lock is released.
  */
-export async function switchSteer({ client, discovery, toSlot = null, toAgentId = null, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, paseoCli = null, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null, queuedSwitch = null }) {
+export async function switchSteer({ client, discovery, toSlot = null, toAgentId = null, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, paseoCli = null, cwd, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null, queuedSwitch = null }) {
   const status = steerStatus(discovery, { config });
   if (!status.workspace || !status.state) throw new SwitchRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
@@ -993,21 +1077,15 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
 
   const targetEntry = discovery.mainWorkspace?.metadata?.[AGENTS_KEY]?.[to.id];
   const briefed = !activation && hasSteerBrief(discovery.steers.labelled.find((agent) => agent.id === to.id), targetEntry);
-  let lastMessage = null;
-  if (from && !activation && !briefed && !requestingTurn) {
-    try {
-      lastMessage = lastAssistantText(await client.agents.ref(from.id).timeline.refetch({ direction: 'tail', limit: 20 }));
-    } catch {
-      lastMessage = null;
-    }
-  }
   const fromInfo = from ?? { slot: expected.activeSteer ?? '?', id: 'unknown' };
   const gitSnapshot = git && !activation ? readGitSnapshot(git, status.workspace.directory, status.checkpoint?.git ?? null) : null;
-  const packet = activation || requestingTurn ? '' : handoffWithBrief(status, { from: fromInfo, to, epoch: expected.epoch, git: gitSnapshot, lastMessage, language, briefed }, { discovery, git, language, config, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
+  const context = activation || requestingTurn ? null : await readScopeBriefContext(client, status, entriesAtPreview, from?.id ?? null,
+    { answer: !briefed, userMessage: wantsScopeUserMessage(status, gitSnapshot) });
+  const packet = activation || requestingTurn ? '' : handoffWithBrief(status, { from: fromInfo, to, epoch: expected.epoch, git: gitSnapshot, context, language, briefed, cwd }, { discovery, git, language, config, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
   const result = {
     repo: status.repo, workspaceId: status.workspace.id, from: fromInfo.slot, to: toSlot,
     fromId: from?.id ?? null, toId: to.id, epoch: expected.epoch + 1, packet,
-    packetChars: packet.length, checkpoint: Boolean(status.checkpoint?.task), checkpointAt: checkpointStamp(status.checkpoint),
+    packetChars: packet.length, checkpoint: Boolean(status.checkpoint?.task && !checkpointIsStale(status.checkpoint, expected.epoch) && status.checkpoint.epoch === expected.epoch), checkpointAt: checkpointStamp(status.checkpoint),
     applied: false, delivered: false, deliveryError: null, deliveryPending: false, deliveryBlocked: false, reply: null, previousNotified: false, selfTakeover, renameError: null,
     ...(requestingTurn ? { requestingTurn, queued: false } : {}),
     ...(activation ? { deliveryDetail: null } : {}),
@@ -1125,7 +1203,7 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
     const checkpoint = metadata[CHECKPOINT_KEY];
     const failoverCheckpoint = failover && typeof checkpoint?.task === 'string' && checkpoint.task.trim() ? {
       ...checkpoint, source: 'failover', failover: { kind: 'local-switch', previousSteer: fresh.activeSteer, reason: failover.reason },
-      epoch: next.epoch, updatedAt: next.switchedAt,
+      updatedAt: next.switchedAt,
     } : null;
     if (queuedSwitch) {
       await checkSelfTakeover?.();
@@ -1856,12 +1934,14 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
     result.warnings.push(rewindFallbackWarning(from.id, rewindFallback));
   }
   if (!apply) {
-    result.packet = handoffWithBrief(status, { from, to: { slot, id: result.to ?? 'new agent, created on apply' }, epoch: result.epoch - 1, git: gitSnapshot, lastMessage: await hintOf(client, from.id), language }, { discovery, git, language, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
+    result.packet = handoffWithBrief(status, { from, to: { slot, id: result.to ?? 'new agent, created on apply' }, epoch: result.epoch - 1, git: gitSnapshot, context: await readScopeBriefContext(client, status, discovery.mainWorkspace?.metadata?.[AGENTS_KEY], from.id,
+      { userMessage: wantsScopeUserMessage(status, gitSnapshot) }), language }, { discovery, git, language, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
     result.packetChars = result.packet.length;
     return result;
   }
   const freshId = result.to;
-  result.packet = handoffWithBrief(status, { from, to: { slot, id: freshId }, epoch: result.epoch - 1, git: gitSnapshot, lastMessage: await hintOf(client, from.id), language }, { discovery, git, language, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
+  result.packet = handoffWithBrief(status, { from, to: { slot, id: freshId }, epoch: result.epoch - 1, git: gitSnapshot, context: await readScopeBriefContext(client, status, discovery.mainWorkspace?.metadata?.[AGENTS_KEY], from.id,
+      { userMessage: wantsScopeUserMessage(status, gitSnapshot) }), language }, { discovery, git, language, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
   result.packetChars = result.packet.length;
   return finishFreshReplacement({
     client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, beforeArchive,
@@ -2134,7 +2214,7 @@ export function workerResumeAnswer(client, status, agentId) {
 }
 
 /** Records a short task checkpoint for the current epoch (same lock as switches). A fresh checkpoint clears the interrupted flag — except source `auto`, which never clears it. Source `failover` logs a takeover with the previous steer and reason. */
-export async function writeCheckpoint({ client, discovery, task, tests = [], blockers = [], next = null, source = 'manual', agentId = null, turnId = null, callerId = null, config = null, previousSteer = null, failoverReason = null, lock = withLock, now = () => new Date(), git = createGit() }) {
+export async function writeCheckpoint({ client, discovery, task, goal, tests = [], blockers = [], next = null, source = 'manual', agentId = null, turnId = null, callerId = null, config = null, previousSteer = null, failoverReason = null, lock = withLock, now = () => new Date(), git = createGit() }) {
   const status = steerStatus(discovery, { config });
   if (!status.workspace || !status.state) throw new SwitchRefused('No factory main workspace with steer state');
   if (typeof task !== 'string' || !task.trim()) throw new SwitchRefused('A checkpoint needs a task');
@@ -2156,11 +2236,13 @@ export async function writeCheckpoint({ client, discovery, task, tests = [], blo
       expectVacant: !expectedHolder, aliases: discoveryScopeAliases(discovery), config,
     });
     const stamp = now().toISOString();
-    const checkpoint = { task: task.trim(), tests, blockers, next: next?.trim() || null, epoch: fresh?.epoch ?? null, updatedAt: stamp, source, agentId, turnId, capturedAt: stamp, interrupted: source === 'auto' ? (metadata[CHECKPOINT_KEY]?.interrupted ?? null) : null, ...(source === 'failover' ? { failover: { previousSteer, reason: failoverReason } } : {}) };
+    const anchor = goal?.trim() || metadata[CHECKPOINT_KEY]?.goal;
+    const checkpoint = { task: task.trim(), ...(anchor ? { goal: anchor } : {}), tests, blockers, next: next?.trim() || null, epoch: fresh?.epoch ?? null, updatedAt: stamp, source, agentId, turnId, capturedAt: stamp, interrupted: source === 'auto' ? (metadata[CHECKPOINT_KEY]?.interrupted ?? null) : null, ...(source === 'failover' ? { failover: { previousSteer, reason: failoverReason } } : {}) };
     const observation = readCheckpointGit(git, status.workspace.directory);
     if (observation) checkpoint.git = observation;
     held.verify();
-    await workspace.setMetadata({ [CHECKPOINT_KEY]: checkpoint });
+    await workspace.setMetadata({ [CHECKPOINT_KEY]: checkpoint,
+      ...(source !== 'auto' && source !== 'failover' && metadata[STEER_INTERRUPTION_KEY] ? { [STEER_INTERRUPTION_KEY]: null } : {}) });
     return checkpoint;
   });
 }

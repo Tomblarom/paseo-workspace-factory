@@ -343,3 +343,52 @@ test('CLI usage points plan/setup to /factory', () => {
   const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
   assert.match(out, /\/factory in the Paseo composer/);
 });
+
+test('cross-scope adoption detaches and optionally copies the approved checkpoint as history', async () => {
+  for (const copy of ['none', 'approved', 'changed']) {
+    const world = makeWorld();
+    world.checkouts['/p/demo'] = { remotes: {} };
+    world.checkouts['/p/source'] = { remotes: {} };
+    const ws = addMain(world);
+    addSteer(world, ws);
+    const source = addMain(world, { path: '/p/source', scope: { id: 'source', kind: 'dir', locator: '/p/source' } });
+    const owner = addSteer(world, source);
+    owner.labels[LABEL.scope] = owner.labels[LABEL.repo] = 'source';
+    const candidate = addAgent(world, { title: 'Steer B', provider: 'codex', model: 'gpt-6.2-sol',
+      workspaceId: ws.id, labels: { [PARENT_LABEL]: owner.id } });
+    const saved = { task: 'Validate the migration', goal: 'Keep existing sessions', next: 'Run the suite', epoch: 1 };
+    source.metadata['wsf.checkpoint'] = saved;
+    const entries = [{ local: '/p/demo' }];
+    const runner = runnerFor(world);
+    const options = { adopt: { '*': { B: candidate.id } }, detach: true,
+      ...(copy === 'none' ? {} : { sourceCheckpoint: 'source' }) };
+    const [plan] = await runner.runPlans(entries, options);
+    assert.deepEqual(plan.conflicts, []);
+    assert.deepEqual(keys(plan), ['steer.B.detach', 'steer.B', ...(copy === 'none' ? [] : ['workspace.checkpoint.adopt'])]);
+    const authorization = createAuthorization([plan], CONFIG, { entries, ...options });
+    const execute = createExecutors({ client: fakeClient(world), paseoCli: fakePaseoCli(world), lock: (_name, run) => run({ verify() {} }) });
+    const result = await applyPlans({
+      authorization, config: CONFIG, confirm: authorization.hash,
+      runPlans: (list, opts) => runner.runPlans(list, opts),
+      execute: async (op, config) => {
+        if (copy === 'changed' && op.kind === 'paseo.workspace.checkpoint.adopt') {
+          source.metadata['wsf.checkpoint'] = { ...saved, task: 'New source task' };
+        }
+        return execute(op, config);
+      },
+    });
+    if (copy === 'changed') {
+      assert.match(result.report[0].error, /Source checkpoint changed/);
+      assert.equal(ws.metadata['wsf.checkpoint'], undefined);
+      continue;
+    }
+    assert.equal(result.report[0].status, 'complete', result.report[0].error);
+    assert.equal(candidate.labels[PARENT_LABEL], undefined);
+    assert.equal(candidate.labels[LABEL.scope], 'demo');
+    assert.deepEqual(source.metadata['wsf.checkpoint'], saved);
+    if (copy === 'none') assert.equal(ws.metadata['wsf.checkpoint'], undefined);
+    else assert.deepEqual(ws.metadata['wsf.checkpoint'], {
+      ...saved, interrupted: null, adoptedFrom: { workspaceId: source.id, scopeId: 'source', agentId: candidate.id },
+    });
+  }
+});

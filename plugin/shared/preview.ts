@@ -58,6 +58,7 @@ export interface CheckpointPreviewIdentity {
   workspaceId: string;
   epoch: number | null;
   task: string;
+  goal?: string;
   tests: string[];
   blockers: string[];
   next: string | null;

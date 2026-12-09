@@ -241,7 +241,8 @@ export function formatStatus(status, warnContextTokens) {
   }
   const cp = status.checkpoint;
   if (cp?.task) {
-    const stale = cp.epoch !== status.state?.epoch ? ` · from epoch ${cp.epoch}, older than the current one` : '';
+    const stale = cp.adoptedFrom ? ` · historical checkpoint from scope ${cp.adoptedFrom.scopeId}` :
+      cp.epoch !== status.state?.epoch ? ` · from epoch ${cp.epoch}, older than the current one` : '';
     lines.push(`  checkpoint ${cp.updatedAt}${stale}`, `    task: ${cp.task}`);
     if (cp.next) lines.push(`    next: ${cp.next}`);
     if (cp.source === 'failover' && cp.failover) lines.push(`    failover from ${cp.failover.previousSteer ?? '?'}: ${cp.failover.reason ?? 'no reason recorded'}`);

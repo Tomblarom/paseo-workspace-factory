@@ -326,7 +326,7 @@ test("interrupted worker resume reuses a small, warm explicit worker and sends i
   assert.equal(applied.status, "sent");
   const [brief] = sendsTo(world, worker.id);
   assert.match(brief, /Task: Repair PWM/);
-  assert.match(brief, /Next step: ship/);
+  assert.match(brief, /^next: ship$/m);
   assert.doesNotMatch(brief, /ship it/);
   assert.equal(ws.metadata[CHECKPOINT_KEY].task, "ship it");
 });
@@ -589,7 +589,7 @@ test("cold and large interrupted workers use fresh --worker before receiving the
     assert.deepEqual(sendsTo(world, worker.id), []);
     const effects = world.calls.filter(([kind]) => kind.startsWith("rewind"));
     assert.deepEqual(effects[0], ["rewind", worker.id, "user-first", "conversation"]);
-    assert.match(effects[1][2], /Task: Repair PWM[\s\S]*Next step: ship/);
+    assert.match(effects[1][2], /Task: Repair PWM[\s\S]*next: ship/);
     assert.doesNotMatch(effects[1][2], /ship it/);
   }
 });
@@ -609,7 +609,7 @@ test("worker fresh fallback transfers supervision before sending to the replacem
   assert.equal(applied.status, "sent");
   assert.notEqual(applied.agentId, worker.id);
   assert.deepEqual(sendsTo(world, worker.id), []);
-  assert.match(sendsTo(world, applied.agentId)[0], /Task: Repair PWM[\s\S]*Next step: ship/);
+  assert.match(sendsTo(world, applied.agentId)[0], /Task: Repair PWM[\s\S]*next: ship/);
   assert.equal(ws.metadata[WORKERS_KEY][worker.id], undefined);
   assert.equal(ws.metadata[WORKERS_KEY][applied.agentId].task, "Repair PWM");
   assert.equal(ws.metadata[WORKERS_KEY][applied.agentId].pendingWake.state, "interrupted");

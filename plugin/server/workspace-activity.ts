@@ -311,7 +311,7 @@ export function projectWorkspaceActivity(
         if (!delivery) continue;
         const { event, takeover, batchEpoch } = delivery;
         if (failover && takeover && event.state === "delivered" && failoverAt && event.observedAt === failoverAt &&
-            Number.isSafeInteger(batchEpoch) && batchEpoch === checkpoint?.epoch &&
+            Number.isSafeInteger(batchEpoch) && batchEpoch === (failover.deliveryEpoch ?? checkpoint?.epoch) &&
             takeover.activeSlot === failover.previousSteer && takeover.reason === failover.reason) {
           // The supervisor copies these fields from the acknowledged batch to the checkpoint.
           failoverProjected = true;

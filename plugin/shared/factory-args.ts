@@ -85,7 +85,7 @@ export const FACTORY_COMMANDS: Record<string, CommandHelp> = {
     examples: ["/factory quota"],
   },
   plan: {
-    usage: "/factory plan [scope] [--slots B] [--adopt B=<agent-id>] [--local <path>] [--hub <path|workspace:id>] [--name <id>] [--main workspace:<id>] [--domain <id>] [--adopt-worker <agent-id>[@A]] [--account <id>] [--detach]",
+    usage: "/factory plan [scope] [--slots B] [--adopt B=<agent-id>] [--local <path>] [--hub <path|workspace:id>] [--name <id>] [--main workspace:<id>] [--domain <id>] [--adopt-worker <agent-id>[@A]] [--account <id>] [--detach] [--source-checkpoint <scope>]",
     summary: "Preview enrolling one existing workspace, or repairing it. Writes nothing.",
     details: [
       "Ends with a 16-character plan hash; run it with /factory apply <hash>.",
@@ -96,6 +96,7 @@ export const FACTORY_COMMANDS: Record<string, CommandHelp> = {
       "--name sets the scope id of a folder or workspace entry.",
       "--main adopts a worktree workspace as the main workspace of a github scope. --domain sets the domain pointer (--domain \"\" clears it).",
       "--adopt-worker <agent-id>[@A] labels an agent as a worker of a live coordinator (defaults to the active steer). --detach plans a native detach for parented steer candidates.",
+      "--source-checkpoint <scope> copies an existing checkpoint as historical context when adopting one tab with --detach.",
     ],
     examples: ["/factory plan", "/factory plan me/my-repo", "/factory plan me/my-repo --slots B", "/factory plan --adopt B=01234567-89ab-cdef-0123-456789abcdef", "/factory plan me/my-repo --domain my-domain", "/factory plan --hub /data/hub"],
   },
@@ -225,7 +226,7 @@ export type FactoryCommand =
   | { command: "status"; repo?: string }
   | { command: "scopes"; candidates: boolean }
   | { command: "cleanup" }
-  | { command: "plan"; accountId?: string; repos: string[]; slots?: string[]; adopt?: Record<string, string>; local?: string[]; hub?: string[]; name?: string; main?: string; domain?: string; adoptWorker?: Record<string, string | null>; detach?: boolean }
+  | { command: "plan"; accountId?: string; repos: string[]; slots?: string[]; adopt?: Record<string, string>; local?: string[]; hub?: string[]; name?: string; main?: string; domain?: string; adoptWorker?: Record<string, string | null>; detach?: boolean; sourceCheckpoint?: string }
   | { command: "apply"; hash: string }
   | {
       command: "checkpoint";
@@ -320,7 +321,7 @@ interface ParsedFlags {
 }
 
 const REPEATABLE = new Set(["test", "blocker", "adopt", "adopt-worker", "local", "hub"]);
-const VALUE_FLAGS = new Set(["slots", "slot", "worker", "model", "to", "task", "from-agent", "from-steer", "next", "test", "blocker", "agent", "thinking", "mode", "profile", "timeout", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain", "account"]);
+const VALUE_FLAGS = new Set(["slots", "slot", "worker", "model", "to", "task", "from-agent", "from-steer", "next", "test", "blocker", "agent", "thinking", "mode", "profile", "timeout", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain", "account", "source-checkpoint"]);
 const BOOL_FLAGS = new Set(["apply", "candidates", "brief", "dry-run", "detach", "keep-chat-history"]);
 
 function parseFlags(tokens: string[]): ParsedFlags {
@@ -592,7 +593,7 @@ export function parseFactoryArgs(args: string): FactoryCommand {
     return { command: "cleanup" };
   }
   if (sub === "plan") {
-    checkAllowed(flags, "plan", ["slots", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain", "account", "detach"]);
+    checkAllowed(flags, "plan", ["slots", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain", "account", "detach", "source-checkpoint"]);
     // No address: the caller plans the scope of the current workspace.
     // Exactly one entry: several addresses were retired with bulk provisioning.
     const addressCount = flags.positionals.length + (flags.multis.get("local")?.length ?? 0) + (flags.multis.get("hub")?.length ?? 0);
@@ -651,6 +652,7 @@ export function parseFactoryArgs(args: string): FactoryCommand {
       ...(domain !== undefined ? { domain } : {}),
       ...(Object.keys(adoptWorker).length ? { adoptWorker } : {}),
       ...(flags.bools.has("detach") ? { detach: true as const } : {}),
+      ...(flags.singles.has("source-checkpoint") ? { sourceCheckpoint: flags.singles.get("source-checkpoint") } : {}),
     };
   }
   if (sub === "apply") {

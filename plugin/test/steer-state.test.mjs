@@ -272,7 +272,7 @@ test("the profile floor decides Large (efficiency 10k, balanced 60k)", () => {
   assert.equal(projectSteer(base({ liveUsedTokens: 10000, cleanupProfile: "efficiency" })).state, "large");
   assert.equal(projectSteer(base({ liveUsedTokens: 10000 })).state, "warm");
   assert.equal(projectSteer(base({ minContextTokens: 100_000, contextWindowMaxTokens: 1_000_000, liveUsedTokens: 99_999 })).large, false);
-  assert.equal(projectSteer(base({ minContextTokens: 100_000, contextWindowMaxTokens: 1_000_000, liveUsedTokens: 100_000 })).large, true);
+  assert.equal(projectSteer(base({ minContextTokens: 100_000, contextWindowMaxTokens: 1_000_000, liveUsedTokens: 100_000 })).large, false);
 });
 
 // ---------------------------------------------------------------------------
@@ -704,4 +704,23 @@ test("the legacy aggregate only fills in when no window carries a percent", () =
     },
   });
   assert.equal(windows.limited, false);
+});
+
+test("warm context sizing and delivery use the known window fraction", async () => {
+  const { decideSteerDelivery } = await import("../server/steer-routing.ts");
+  const mode = { settings: null, keepChatHistory: false, provider: "codex" };
+  const warm = base({ cleanupProfile: "efficiency", contextWindowMaxTokens: 1_000_000 });
+  for (const tokens of [10_000, 100_000, 499_999, 500_000, 850_000]) {
+    const row = projectSteer({ ...warm, liveUsedTokens: tokens });
+    assert.equal(row.windowFraction, tokens / 1_000_000);
+    assert.equal(row.large, tokens >= 500_000);
+    assert.equal(decideSteerDelivery({ ...mode, ...row, manual: true }), tokens >= 500_000 ? "rewind" : "send");
+  }
+  const smallWindow = projectSteer({ ...warm, contextWindowMaxTokens: 32_000, liveUsedTokens: 25_000 });
+  assert.equal(decideSteerDelivery({ ...mode, ...smallWindow }), "rewind");
+  assert.equal(decideSteerDelivery({ ...mode, warmth: "cold", windowFraction: 0.1 }), "rewind");
+  assert.equal(decideSteerDelivery({ ...mode, warmth: "warm", windowFraction: 0.1, retry: true }), "rewind");
+  const fallback = projectSteer({ ...warm, contextWindowMaxTokens: undefined, liveUsedTokens: 100_000 });
+  assert.equal(fallback.windowFraction, null);
+  assert.equal(decideSteerDelivery({ ...mode, ...fallback }), "rewind");
 });

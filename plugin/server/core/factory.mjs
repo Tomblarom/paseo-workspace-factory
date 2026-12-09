@@ -4,7 +4,7 @@ import { realpathSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { discoverRepository, normalizeEntry } from './discovery.mjs';
 import { scanCheckouts } from './local.mjs';
-import { readPaseoState } from './paseo.mjs';
+import { CHECKPOINT_KEY, readPaseoState } from './paseo.mjs';
 import { planRepository, WORKSPACE_REGISTRATION } from './planner.mjs';
 import { listScopes, resolveScope, scopeToEntry } from './scope.mjs';
 
@@ -52,10 +52,11 @@ export function createRunner({ config, client, gh, git, readState = readPaseoSta
   }
   return {
     discoverAll,
-    async runPlans(entries, { adopt = {}, slots, adoptWorker = {}, detach = false, state = null, enrollmentVersion, creationId, accountId = null } = {}) {
+    async runPlans(entries, { adopt = {}, slots, adoptWorker = {}, detach = false, sourceCheckpoint = null, state = null, enrollmentVersion, creationId, accountId = null } = {}) {
       if (!Array.isArray(entries) || entries.length !== 1) {
         throw new Error(`plan needs exactly one workspace entry, got ${Array.isArray(entries) ? entries.length : '?'}; enroll one existing workspace at a time`);
       }
+      if (sourceCheckpoint && !state) state = await readState(client);
       const discoveries = await discoverAll(entries, { state, exactWorkspace: enrollmentVersion === WORKSPACE_REGISTRATION });
       const d = discoveries[0];
       // Single-entry adoption: the legacy '*' fallback plus exact scope/repo
@@ -63,7 +64,10 @@ export function createRunner({ config, client, gh, git, readState = readPaseoSta
       const adoptFor = adopt['*'] ?? adopt[d.scope?.id?.toLowerCase()] ?? adopt[d.forkName?.toLowerCase()] ?? adopt[String(d.input ?? '').toLowerCase()]
         ?? (enrollmentVersion === WORKSPACE_REGISTRATION ? undefined : {});
       const zerosub = getZerosub ? await getZerosub() : null;
-      return [planRepository(d, config, { adopt: adoptFor, slots, adoptWorker, detach, zerosub, enrollmentVersion, creationId, accountId })];
+      const source = sourceCheckpoint ? resolveScope(sourceCheckpoint, state) : null;
+      const sourceRecord = sourceCheckpoint ? { workspaceId: source?.workspaceId, scopeId: source?.id ?? sourceCheckpoint,
+        checkpoint: source?.workspace?.metadata?.[CHECKPOINT_KEY] } : null;
+      return [planRepository(d, config, { adopt: adoptFor, slots, adoptWorker, detach, sourceCheckpoint: sourceRecord, zerosub, enrollmentVersion, creationId, accountId })];
     },
   };
 }

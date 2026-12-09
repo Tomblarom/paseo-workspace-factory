@@ -217,6 +217,7 @@ export async function submitFactoryCommand(
       ...(parsed.domain !== undefined ? { domain: parsed.domain } : {}),
       ...(parsed.adoptWorker ? { adoptWorker: parsed.adoptWorker } : {}),
       ...(parsed.detach ? { detach: true as const } : {}),
+      ...(parsed.sourceCheckpoint ? { sourceCheckpoint: parsed.sourceCheckpoint } : {}),
     });
     setFactoryResult({ kind: "plan", repos: [...parsed.repos, ...(parsed.local ?? []), ...(parsed.hub ?? [])], at, plan });
     return PANEL;

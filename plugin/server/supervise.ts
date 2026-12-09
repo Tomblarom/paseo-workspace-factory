@@ -1285,9 +1285,8 @@ export async function logFailoverCheckpoint(
       [CHECKPOINT_KEY]: {
         ...checkpoint,
         source: "failover",
-        failover: { previousSteer: args.previousSteer, reason: args.reason },
+        failover: { previousSteer: args.previousSteer, reason: args.reason, deliveryEpoch: args.expectedEpoch },
         updatedAt: args.observedAt ?? stampsOf(deps).nowIso,
-        epoch: wsf.epoch,
       },
     });
     return true;

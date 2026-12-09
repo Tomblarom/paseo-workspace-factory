@@ -100,6 +100,8 @@ import { AGENTS_KEY } from "./core/agent-state.mjs";
 import {
   applyActiveMarker,
   buildResumeBrief,
+  readScopeBriefContext,
+  wantsScopeUserMessage,
   freshSteer,
   lastAssistantText,
   parseCheckpointBlock,
@@ -263,6 +265,13 @@ export async function getCleanup(
   return { candidates: collectCleanupCandidates(await readPaseoState(paseo), cleanupOptions) };
 }
 
+async function scopeResumeContext(paseo: any, status: any, agentState: any, git: any, agentId: string | null, briefed = false) {
+  if (agentId && status.workers?.some((worker: any) => worker.id === agentId)) return null;
+  const active = activeScopeHolder((liveSlotHolders as any)(status.steers, status.state?.activeSteer), status.state);
+  return readScopeBriefContext(paseo, status, agentState, active?.id ?? null,
+    { answer: !briefed, userMessage: wantsScopeUserMessage(status, git) });
+}
+
 export async function getResume(
   input: RpcInput<typeof factoryResume>,
   { paseo }: PluginHandlerContext,
@@ -289,13 +298,16 @@ export async function getResume(
   if (recipients.size) await checkRecipients();
   const git = createGit();
   const agentState = discovery.mainWorkspace?.metadata?.[AGENTS_KEY] ?? null;
+  const gitBrief = status.workspace ? readGitBrief(git, status.workspace.directory, status.checkpoint?.git ?? null) : null;
   const briefOptions: any = {
     agentId,
+    cwd: input.cwd,
+    context: await scopeResumeContext(paseo, status, agentState, gitBrief, agentId),
     workerLastAnswer: await workerResumeAnswer(paseo, status, agentId),
     promptOptions: await loader.loadPromptOptions(paseo),
     agentState,
     assignments: discovery.assignmentRecords ?? [],
-    git: status.workspace ? readGitBrief(git, status.workspace.directory, status.checkpoint?.git ?? null) : null,
+    git: gitBrief,
     scope: discovery.scope ?? scope ?? null,
     config,
     workerModel: (workerModelLine as any)(config, discovery),
@@ -331,15 +343,17 @@ export function createResumeBriefBuilder(loader: ConfigLoader, quotaSource: Zero
     status.openWorkers = await filterStaleWorkerEvents(paseo, metadata,
       (status.openWorkers ?? []).map((entry: any) => ({ ...entry, workerId: entry.id })));
     const git = createGit();
+    const gitBrief = status.workspace ? readGitBrief(git, status.workspace.directory, status.checkpoint?.git ?? null) : null;
     const briefOptions: any = {
       agentId,
       briefed: options?.briefed,
+      context: await scopeResumeContext(paseo, status, metadata?.[AGENTS_KEY], gitBrief, agentId, options?.briefed),
       workerLastAnswer: await workerResumeAnswer(paseo, status, agentId),
       promptOptions: await loader.loadPromptOptions(paseo),
       agentState: metadata?.[AGENTS_KEY] ?? null,
       assignments: discovery.assignmentRecords ?? outgoingAssignmentRecords(snapshot.workspaces, status.workspace?.id,
         (discovery.steers?.labelled ?? []).map((steer: any) => steer.id)),
-      git: status.workspace ? readGitBrief(git, status.workspace.directory, status.checkpoint?.git ?? null) : null,
+      git: gitBrief,
       scope: discovery.scope ?? scope ?? null,
       config,
       quotaSnapshot: getQuotaSnapshot(),
@@ -809,10 +823,11 @@ export async function getPlan(
   const adopt = normalizePlanAdopt(input.adopt ?? {}, entries.length);
   const adoptWorker = normalizePlanAdoptWorker(input.adoptWorker ?? {}, entries.length);
   const detach = input.detach ?? false;
+  const sourceCheckpoint = input.sourceCheckpoint;
   const runnerOptions: any = { config, client: paseo, gh: createGh(), git: createGit(), getZerosub: () => readHandlerZerosub(extra) };
   const runner = createRunner(runnerOptions);
   const creationId = randomUUID();
-  const planOptions: any = { adopt, adoptWorker, detach, creationId, accountId: input.accountId, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}),
+  const planOptions: any = { adopt, adoptWorker, detach, sourceCheckpoint, creationId, accountId: input.accountId, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}),
     ...(registration ? { enrollmentVersion: WORKSPACE_REGISTRATION } : {}) };
   const plans = await runner.runPlans(entries, planOptions);
   const hash = planHash(plans, config);
@@ -822,6 +837,7 @@ export async function getPlan(
       adopt,
       adoptWorker,
       detach,
+      sourceCheckpoint,
       creationId,
       accountId: input.accountId,
       ...(slots ? { slots } : {}),
@@ -1009,6 +1025,7 @@ export async function previewSwitch(
     config,
     workerModel: (workerModelLine as any)(config, discovery),
     callerId: input.callerId ?? null,
+    cwd: input.cwd,
     language: input.language ?? runtime().handoffLanguage,
   };
   const dry: any = await switchSteer(switchOptions);
@@ -1046,7 +1063,7 @@ export async function applySwitch(
   const language = input.language ?? runtime().handoffLanguage;
   const workerModel = (workerModelLine as any)(config, discovery);
   const callerId = input.callerId ?? null;
-  const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, toAgentId, apply: false, git, config, workerModel, callerId, language, queuedSwitch };
+  const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, toAgentId, apply: false, git, config, workerModel, callerId, language, queuedSwitch, cwd: input.cwd };
   const dry: any = await switchSteer(dryOptions);
   if (!queuedSwitch && switchFingerprint(switchIdentityOf(dry, toAgentId)) !== input.fingerprint) {
     throw new Error(
@@ -1066,6 +1083,7 @@ export async function applySwitch(
     notifyPrevious: input.notifyPrevious === true,
     wait: input.wait === true,
     callerId,
+    cwd: input.cwd,
     queuedSwitch,
     checkSelfTakeover: async () => {
       if (await delivery?.isFactoryPaused?.()) throw new Error("Factory is paused. Activate this steer from its tab.");
@@ -1188,7 +1206,7 @@ async function resolveCheckpointFields(
   status: any,
   discovery: any,
   input: CheckpointArgs,
-): Promise<{ task: string; tests: string[]; blockers: string[]; next: string | null; agentId?: string }> {
+): Promise<{ task: string; goal?: string; tests: string[]; blockers: string[]; next: string | null; agentId?: string }> {
   const hasTask = typeof input.task === "string" && input.task.trim() !== "";
   const hasAgent = typeof input.fromAgent === "string" && input.fromAgent.trim() !== "";
   const hasSteer = typeof input.fromSteer === "string" && input.fromSteer.trim() !== "";
@@ -1220,6 +1238,7 @@ async function resolveCheckpointFields(
     return {
       agentId: steer.id,
       task: fields.task,
+      ...(fields.goal ? { goal: fields.goal } : {}),
       tests: fields.tests ?? [],
       blockers: fields.blockers ?? [],
       next: input.next?.trim() ? (input.next as string).trim() : (fields.next ?? null),
@@ -1260,6 +1279,7 @@ export async function previewCheckpoint(
       agentId: fields.agentId ?? null,
       holderId: (liveSlotHolders as any)(status.steers, status.state.activeSteer).map((s: any) => s.id).join(","),
       task: fields.task,
+      ...(fields.goal ? { goal: fields.goal } : {}),
       tests: fields.tests,
       blockers: fields.blockers,
       next: fields.next,
@@ -1287,6 +1307,7 @@ export async function writeCheckpointRpc(
     agentId: fields.agentId ?? null,
     holderId: (liveSlotHolders as any)(status.steers, status.state.activeSteer).map((s: any) => s.id).join(","),
     task: fields.task,
+    ...(fields.goal ? { goal: fields.goal } : {}),
     tests: fields.tests,
     blockers: fields.blockers,
     next: fields.next,
@@ -1729,6 +1750,7 @@ export async function previewAssign(
     discovery,
     config,
     promptOptions: await loader.loadPromptOptions(paseo),
+    cwd: input.cwd,
     task: input.task,
     tests: input.tests ?? [],
     blockers: input.blockers ?? [],
@@ -1828,6 +1850,7 @@ export async function applyAssign(
     discovery,
     config,
     promptOptions,
+    cwd: input.cwd,
     task: input.task,
     tests: input.tests ?? [],
     blockers: input.blockers ?? [],
@@ -1861,6 +1884,7 @@ export async function applyAssign(
     discovery,
     config,
     promptOptions,
+    cwd: input.cwd,
     task: input.task,
     tests: input.tests ?? [],
     blockers: input.blockers ?? [],

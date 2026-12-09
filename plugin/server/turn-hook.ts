@@ -15,7 +15,9 @@ import {
   agentUsage,
   lastAssistantText,
   parseCheckpointBlock,
+  readEarlierTurnEntries,
   readGitSnapshot,
+  STEER_INTERRUPTION_KEY,
 } from "./core/steer.mjs";
 import { STEER_CHECKPOINT_RULE } from "./core/role-prompts.mjs";
 import { parseFinalCheckpointBlock } from "../shared/checkpoint-block.mjs";
@@ -170,7 +172,7 @@ async function runTurnBefore(payload: TurnBeforePayload, paseo: any, deps: TurnH
     if ((payload.turnId && [previous?.lastTurnId, previous?.openTurnId, worker?.lastFinishedTurnId].includes(payload.turnId)) ||
         Date.parse(String(previous?.turnStartedAt ?? "")) > Date.parse(now)) return;
     const patch: Record<string, unknown> = {
-      [AGENTS_KEY]: { ...entries, [agentId]: { ...previous, openTurnId: payload.turnId ?? null, turnStartedAt: now } },
+      [AGENTS_KEY]: { ...entries, [agentId]: { ...previous, openTurnId: payload.turnId ?? null, turnStartedAt: now, openTurnEpoch: metadata[METADATA_KEY].epoch } },
     };
     if (worker && isExplicitScopeWorker(agent, identity.scopeId)) {
       patch[WORKERS_KEY] = startWorkerTurn(workers, agentId, now);
@@ -384,8 +386,10 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   let entries: any[] = [];
   let exactTurn: any[] = [];
   let tailTurnIds: string[] = [];
+  let earlierUserText: string | null = null;
   try {
-    const page: any = await paseo.agents.ref(agentId).timeline.refetch({
+    const timeline = paseo.agents.ref(agentId).timeline;
+    const page: any = await timeline.refetch({
       direction: "tail",
       limit: 1,
       wholeTurns: true,
@@ -394,6 +398,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     entries = payload.turnId ? all.filter((e: any) => e.turnId === undefined || e.turnId === payload.turnId) : all;
     exactTurn = payload.turnId ? all.filter((e: any) => e.turnId === payload.turnId) : [];
     tailTurnIds = all.map((e: any) => e.turnId).filter((id: unknown): id is string => typeof id === "string");
+    if (kind !== "completed" && payload.turnId && !firstUserText(exactTurn) && page?.hasOlder) {
+      earlierUserText = firstUserText(await readEarlierTurnEntries(timeline, page, payload.turnId));
+    }
   } catch {
     entries = [];
   }
@@ -416,7 +423,10 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const sessionNow = agent?.persistence?.sessionId;
   const sessionChanged = typeof sessionBefore === "string" && sessionBefore && typeof sessionNow === "string" && sessionNow
     ? sessionBefore !== sessionNow : null;
-  let turnUserText = firstUserText(entries);
+  // Prefer entries tied to this turn. If the end event races a new turn,
+  // don't attach that turn's prompt to the interrupted request.
+  const observedUserText = firstUserText(tailTurnIds.length ? exactTurn : entries) ?? earlierUserText;
+  let turnUserText = observedUserText;
   if (pending?.kind === "clear") {
     const messageId = pending.messageId;
     const prompt = exactTurn.find(({ item }) => item?.type === "user_message")?.item ??
@@ -450,6 +460,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     };
   }
 
+  const turnEpoch = previous?.openTurnId && previous.openTurnId === payload.turnId ? previous.openTurnEpoch ?? wsf.epoch : wsf.epoch;
   const decision = decideTurnUpdate({
     agentId,
     slot: identity.slot,
@@ -461,10 +472,10 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     error: turnError,
     block,
     lastAnswer,
-    turnUserText,
+    turnUserText: isCleanupTurn ? turnUserText : observedUserText,
     git,
     contextTokens: usage?.usedTokens ?? null,
-    epoch: wsf.epoch,
+    epoch: turnEpoch,
     checkpoint,
     previous: previous ? { ...previous, ...Object.fromEntries(ACTION_FACTS.map((key: string) => [key, actionFact(previous, key)])), ...(pending ? { pendingAction: pending } : {}) } : previous,
     effect,
@@ -555,7 +566,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     if (checkpointWrite || patchInterrupted) {
       try {
         if (config === false) throw new Error("scope configuration unavailable");
-        await (guardScope as any)({ client: paseo, held, workspaceId: mainId, scopeId: identity.scopeId, epoch: wsf.epoch, agentId, config });
+        await (guardScope as any)({ client: paseo, held, workspaceId: mainId, scopeId: identity.scopeId, epoch: turnEpoch, agentId, config });
       } catch (error) {
         console.log(`[factory] turn hook: skip scope write for ${agentId}: ${String(error)}`);
         checkpointWrite = null;
@@ -592,8 +603,13 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       ...(kind === "completed" && identity.role === "steer" && liveSessionId &&
         firstUserText(exactTurn)?.split("\n").includes(STEER_CHECKPOINT_RULE)
         ? { briefedSessionId: liveSessionId } : {}),
-      ...(newerTurnOpen ? { openTurnId: prev.openTurnId, turnStartedAt: prev.turnStartedAt } : {}),
+      ...(newerTurnOpen ? { openTurnId: prev.openTurnId, turnStartedAt: prev.turnStartedAt, openTurnEpoch: prev.openTurnEpoch } : {}),
     };
+    const scopeCurrent = asRecord(freshMeta[STEER_INTERRUPTION_KEY]);
+    const ownsTurn = config !== false && !isCleanupTurn && identity.role === "steer" && freshWsf && freshWsf.epoch === turnEpoch &&
+        freshWsf.activeSteer === identity.slot && (!freshWsf.activeAgentId || freshWsf.activeAgentId === agentId) &&
+        !newerTurnOpen && !(Date.parse(prev.lastTurnEndedAt) > Date.parse(String(completedAt)));
+    if (ownsTurn) merged.lastSteerTurn = { epoch: turnEpoch, turnId: payload.turnId, at: completedAt };
     if (decision.resolvePending) {
       const action = readSteerAction(prev);
       if (action) merged.action = decision.cleanupUncertain
@@ -636,8 +652,13 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     const normalized = mergeActionFacts(prev, merged);
     const patch: Record<string, unknown> = { [AGENTS_KEY]: { ...freshAgents, [agentId]: normalized } };
     if (workerUpdate?.register) patch[WORKERS_KEY] = workerUpdate.register;
+    if (ownsTurn && decision.entryUpdate?.interrupted && !(Date.parse(String(scopeCurrent?.at)) > Date.parse(String(completedAt)))) {
+      patch[STEER_INTERRUPTION_KEY] = { agentId, epoch: turnEpoch, turnId: payload.turnId, ...asRecord(decision.entryUpdate.interrupted) };
+    }
     const freshCheckpoint = asRecord(freshMeta[CHECKPOINT_KEY]);
     if (checkpointWrite) {
+      if (scopeCurrent && !(Date.parse(String(scopeCurrent.at)) > Date.parse(String(completedAt)))) patch[STEER_INTERRUPTION_KEY] = null;
+      if (!block?.goal && typeof freshCheckpoint?.goal === "string") checkpointWrite.goal = freshCheckpoint.goal;
       const observation = readCheckpointGit(createGit(), scope.directory ?? null);
       patch[CHECKPOINT_KEY] = observation ? { ...checkpointWrite, git: observation } : checkpointWrite;
       if (request?.fromId === agentId && request.epoch === freshWsf?.epoch && request.turnId === payload.turnId &&

@@ -5,7 +5,7 @@
 import { createHash } from 'node:crypto';
 import { providerIsSensitive, slotOrder, configWarnings } from './config.mjs';
 import { resolveProfile } from './models.mjs';
-import { LABEL, METADATA_KEY, describeParent, parentOf, agentUsage } from './paseo.mjs';
+import { CHECKPOINT_KEY, LABEL, METADATA_KEY, describeParent, parentOf, agentUsage } from './paseo.mjs';
 import { STEER_DIGIT_TITLE, discoveredRepoPublic, resolveScopeHolders, scopeHolderWarnings, steerTitleSlot } from './discovery.mjs';
 import { sameScopeId, validScope } from './scope.mjs';
 import { buildSteerCreate, idempotencyKey, requestDigest, steerCreateLabels } from './steer-create.mjs';
@@ -13,9 +13,11 @@ import { resolveContinuations, resolveFactoryLabels } from './zerosub.mjs';
 
 export { idempotencyKey, requestDigest };
 
+export const adoptionCheckpointHash = (checkpoint) => createHash('sha256').update(JSON.stringify(checkpoint ?? null)).digest('hex');
+
 export const WORKSPACE_REGISTRATION = 'workspace-registration';
 
-export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, zerosub = null, enrollmentVersion, creationId, accountId = null } = {}) {
+export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, sourceCheckpoint = null, zerosub = null, enrollmentVersion, creationId, accountId = null } = {}) {
   const ops = [];
   const conflicts = [];
   const notes = [...(discovery.github?.notes ?? [])];
@@ -221,6 +223,28 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
     }
   }
 
+  if (sourceCheckpoint && main) {
+    const { workspaceId: sourceId, scopeId: sourceScope, checkpoint } = sourceCheckpoint;
+    const target = main.metadata?.[CHECKPOINT_KEY];
+    const agentId = Object.values(adopt)[0];
+    const candidate = discovery.agents?.find((agent) => agent.id === agentId);
+    if (!detach || Object.keys(adopt).length !== 1 || !candidate || candidate.workspaceId !== main.id) {
+      conflict('workspace.checkpoint.adopt', '--source-checkpoint requires one local --adopt candidate and --detach');
+    } else if (sourceId === main.id) {
+      conflict('workspace.checkpoint.adopt', 'Source checkpoint must come from a different scope');
+    } else if (target?.adoptedFrom?.workspaceId === sourceId && target.adoptedFrom.agentId === agentId) {
+      // The confirmed copy already landed.
+    } else if (!sourceId || typeof checkpoint?.task !== 'string' || !checkpoint.task.trim()) {
+      conflict('workspace.checkpoint.adopt', 'Source scope has no task checkpoint');
+    } else if (target != null) {
+      conflict('workspace.checkpoint.adopt', 'Destination already has a checkpoint');
+    } else {
+      add('workspace.checkpoint.adopt', 'paseo.workspace.checkpoint.adopt', `Copy the checkpoint from ${sourceScope} as historical context`, {
+        workspaceId: main.id, scopeId: effScopeId, agentId, slot: Object.keys(adopt)[0], sourceId, sourceScope,
+        sourceHash: adoptionCheckpointHash(checkpoint),
+      });
+    }
+  }
   enrollment?.planWorkers();
 
   // Digit-titled candidates are never auto-assigned; each gets a plan note with
@@ -232,10 +256,10 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
     notes.push(`Rename candidate "Steer ${digit}" ${candidate.id} to a free Steer letter in Paseo, then use --adopt <slot>=${candidate.id}.`);
   }
 
-  // Workers of other scopes' steers are never steer candidates; each keeps its
-  // hint ("Worker von <scope> Steer <slot>") so the plan names the owner.
+  // Foreign children are excluded from implicit adoption. Show their current owner.
   for (const worker of discovery.steers.foreignWorkers ?? []) {
     const agent = worker.agent ?? {};
+    if (ops.some(({ kind, params }) => kind === 'paseo.agent.adopt' && params.agentId === agent.id)) continue;
     notes.push(`${agent.id ?? '?'} "${agent.title ?? ''}" (${agent.provider}/${agent.model}, ${agent.status}) is ${worker.hint} (${describeParent(agent)}), not a steer candidate`);
   }
 
@@ -318,18 +342,26 @@ export function enrollmentTabSnapshot(tabs, config) {
   ]);
 }
 
-export function enrollmentAdoptionProblem({ agent, agents, tabs, workspaceId, scopeId, aliases, slot, config, repoPublic }) {
+export function enrollmentAdoptionProblem({ agent, agents, tabs, workspaceId, scopeId, aliases, slot, config, repoPublic, detach = false }) {
   if (!agent || agent.archivedAt || agent.workspaceId !== workspaceId || agent.background === true) {
     return 'must name a live foreground tab in the main workspace';
   }
   const foreignParent = enrollmentForeignParent(agent, agents, scopeId, aliases);
-  if (foreignParent) return `is a worker of ${foreignParent} (${describeParent(agent)}); workers of other scopes cannot become steers`;
-  if (resolveFactoryLabels(agent, agents)?.[LABEL.role] || agent.labels?.[LABEL.role] ||
-      [LABEL.scope, LABEL.repo].some((label) => agent.labels?.[label] &&
-        ![scopeId, ...aliases].some((id) => sameScopeId(agent.labels[label], id)))) {
-    return 'already has a Factory role or belongs to another scope';
+  const foreignLabels = [LABEL.scope, LABEL.repo].some((label) => agent.labels?.[label] &&
+    ![scopeId, ...aliases].some((id) => sameScopeId(agent.labels[label], id)));
+  if (resolveFactoryLabels(agent, agents)?.[LABEL.role] || agent.labels?.[LABEL.role]) {
+    return 'already has a Factory role';
   }
-  const entries = tabs.get(slot) ?? [];
+  if (foreignParent && !detach) return `is a worker of ${foreignParent} (${describeParent(agent)}); use --detach for explicit cross-scope adoption`;
+  if (foreignLabels && !detach) return 'already belongs to another scope; use --detach for explicit cross-scope adoption';
+  if ((foreignParent || foreignLabels) && (['running', 'initializing'].includes(agent.status) || agent.pendingPermissions?.length)) {
+    return 'finish the running turn or pending interaction before cross-scope adoption';
+  }
+  const entries = (tabs.get(slot) ?? []).filter(({ agent: tab }) => tab.id !== agent.id);
+  if (steerTitleSlot(agent.title) === slot && !agent.superseded && !resolveContinuations(agents).superseded.includes(agent.id) &&
+      (detach || tabs.get(slot)?.some((entry) => entry.agent.id === agent.id && !entry.registered))) {
+    entries.push({ agent, registered: false });
+  }
   if (entries.length > 1) return `several live agents are titled Steer ${slot}: ${entries.map(({ agent: rival }) => rival.id).join(', ')}`;
   if (entries.length !== 1 || entries[0].agent.id !== agent.id || entries[0].registered) {
     return `must name the unique unregistered tab titled Steer ${slot} in the main workspace`;
@@ -383,7 +415,7 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
     requestedIds.add(id);
     const entries = tabs.get(slot) ?? [];
     if (entries.length === 1 && entries[0].registered && entries[0].agent.id === id && !parentOf(entries[0].agent)) continue;
-    const problem = enrollmentAdoptionProblem({ agent: candidate, agents, tabs, workspaceId, scopeId, aliases, slot, config, repoPublic });
+    const problem = enrollmentAdoptionProblem({ agent: candidate, agents, tabs, workspaceId, scopeId, aliases, slot, config, repoPublic, detach });
     if (problem) {
       const action = problem.includes('restricted to public code')
         ? `Steer ${slot} uses a provider restricted to public workspaces. Change its model or rename the tab, then select Register workspace again.`
@@ -483,7 +515,8 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
     activeSlot, activeHolderId: activeAgentId ?? null };
   for (const { slot, candidate, labels, parent } of adoptions) {
     const key = `steer.${slot}`;
-    const enrollmentGuard = { ...guard, slot, runtime: enrollmentRuntime(candidate), role: labels[LABEL.steerRole] };
+    const enrollmentGuard = { ...guard, slot, runtime: enrollmentRuntime(candidate), role: labels[LABEL.steerRole],
+      ...(detach ? { detach, sourceLabels: [candidate.labels?.[LABEL.scope] ?? null, candidate.labels?.[LABEL.repo] ?? null] } : {}) };
     if (parent) add(`${key}.detach`, 'agent.detach', `Detach candidate ${candidate.id} from ${describeParent(candidate)}`, { agentId: candidate.id, parent, enrollmentGuard });
     add(key, 'paseo.agent.adopt', `Adopt ${candidate.id} (${candidate.provider}/${candidate.model}) as Steer ${slot} (${labels[LABEL.steerRole]})`, {
       agentId: candidate.id, labels, enrollmentGuard,

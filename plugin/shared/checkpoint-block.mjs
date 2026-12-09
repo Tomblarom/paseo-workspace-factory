@@ -1,8 +1,8 @@
 // Shared by the server parser and the chat checkpoint renderer.
 const HEADER = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?`*\s*CHECKPOINT\s*:?\s*`*(?:\*\*|__)?\s*$/i;
 const FIELD = /^\s*(?:[-*+]\s+)?(?:\*\*|__|`)?([a-z][\w-]*(?:[ \t]+[\w-]+)*)\s*(?:(?:\*\*|__|`)\s*:|:(?:\*\*|__|`)?)\s*(.*)$/i;
-const CANONICAL_FIELD = /^\s*[-*]?\s*(task|tests|blockers|next|status|workers)\s*:\s*(.*)$/i;
-const FIELD_NAMES = new Set(['task', 'tests', 'blockers', 'next', 'status']);
+const CANONICAL_FIELD = /^\s*[-*]?\s*(task|goal|tests|blockers|next|status|workers)\s*:\s*(.*)$/i;
+const FIELD_NAMES = new Set(['task', 'goal', 'tests', 'blockers', 'next', 'status']);
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/;
 const NONE = /^(keine?|none|n\/a|[-–—])\.?$/i;
 const normalize = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
@@ -42,10 +42,12 @@ function readFields(lines, start, end, { requireAll = false, fenced = false, can
     return value ? [value] : [];
   };
   const status = optional('status')?.toLowerCase();
+  const goal = optional('goal');
   return {
     lastField,
     checkpoint: {
       task,
+      ...(goal ? { goal } : {}),
       tests: list('tests'),
       blockers: list('blockers'),
       next: optional('next'),
@@ -98,4 +100,10 @@ export function parseFinalCheckpointBlock(text) {
   if (!block || block.end !== lines.length - 1 || !/^```(?:text)?$/i.test(lines[block.start].trim()) ||
       lines[block.start + 1]?.trim() !== 'CHECKPOINT' || lines[block.end].trim() !== '```') return null;
   return readFields(lines, block.start + 2, block.end, { requireAll: true, canonical: true })?.checkpoint ?? null;
+}
+
+export function formatCheckpointBlock({ task, goal, tests = [], blockers = [], next = null, status }) {
+  const oneLine = (value) => String(value ?? '').replace(/\s*\n\s*/g, ' ').trim();
+  const list = (values) => values?.map(oneLine).filter(Boolean).join('; ') || 'none';
+  return ['```text', 'CHECKPOINT', `task: ${oneLine(task)}`.trimEnd(), ...(goal ? [`goal: ${oneLine(goal)}`] : []), `tests: ${list(tests)}`, `blockers: ${list(blockers)}`, `next: ${next ? oneLine(next) : 'none'}`, ...(status ? [`status: ${status}`] : []), '```'].join('\n');
 }

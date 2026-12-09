@@ -1,3 +1,4 @@
+import { LARGE_CONTEXT_FRACTION } from "../shared/steer-state.js";
 import { planRoutes } from "./core/routing.mjs";
 import { reserveManagedSteerCreation } from "./core/managed-steer.mjs";
 import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyScopes, type AdmissionDeps, type AdmissionSnapshot } from "./steer-admission.js";
@@ -57,15 +58,19 @@ export function routingProjection(state: any, snapshot: RoutingSnapshot) {
 
 /** The same preparation for explicit activation, delivery and automatic takeover. */
 export function decideSteerDelivery({
-  warmth, large, provider, manual, recovery, retry, settings, keepChatHistory,
+  warmth, large, windowFraction, provider, manual, recovery, retry, settings, keepChatHistory,
 }: {
-  warmth?: string; large?: boolean; provider?: string; manual?: boolean; recovery?: boolean; retry?: boolean;
+  warmth?: string; large?: boolean; windowFraction?: number | null; provider?: string; manual?: boolean; recovery?: boolean; retry?: boolean;
   settings: ResumeClearSettings | null; keepChatHistory: boolean;
 }): "send" | "clear" | "rewind" {
   if (keepChatHistory && !manual) return "send";
   const mode = isClaudeProvider(provider) && !keepChatHistory && mayResumeClear(provider, settings)
     ? "clear" : "rewind";
-  if (large || warmth === "cold" || retry || (manual && mode === "rewind")) return mode;
+  if (warmth === "cold" || retry) return mode;
+  if ((warmth === "warm" || warmth === "cooling") && typeof windowFraction === "number" && Number.isFinite(windowFraction)) {
+    return windowFraction < LARGE_CONTEXT_FRACTION ? "send" : mode;
+  }
+  if (large || (manual && mode === "rewind")) return mode;
   if (warmth === "warm" || warmth === "cooling") return "send";
   return manual || recovery ? mode : "send";
 }
@@ -84,7 +89,7 @@ export function steerRouteCandidate(args: {
   const kind = args.kind ?? "continue";
   const admission = (kind === "move" ? args.move?.admission : args.admission) ?? quotaAdmission(agent, entry, snapshot, entries);
   const privacy = snapshot.privacyDecisions?.[agent.id] ?? privacyAdmission(agent, snapshot.config, snapshot.privacyScopes?.[agent.workspaceId] ?? null);
-  const delivery = decideSteerDelivery({ warmth: row?.warmth, large: row?.large,
+  const delivery = decideSteerDelivery({ warmth: row?.warmth, large: row?.large, windowFraction: row?.windowFraction,
     provider: String(agent.provider ?? "").trim().toLowerCase(), manual: args.manual,
     recovery: !!entry?.needsResume, retry: args.retry, settings: snapshot.resume,
     keepChatHistory: snapshot.keepChatHistory });

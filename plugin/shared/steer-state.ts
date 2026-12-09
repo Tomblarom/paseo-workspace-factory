@@ -120,6 +120,9 @@ export function resolveContextTokens(args: {
   return null;
 }
 
+/** At half the known window, preserve room for a substantial follow-up. */
+export const LARGE_CONTEXT_FRACTION = 0.5;
+
 /** A context is large once it reaches the profile's configured floor. */
 export function isLargeContext(
   tokens: number | null,
@@ -621,6 +624,7 @@ export interface SteerProjection {
   billingUnconfirmed: boolean;
   ageMs: number | null;
   tokens: number | null;
+  windowFraction: number | null;
   large: boolean;
   freshHint: string | null;
   quota: QuotaResult;
@@ -685,12 +689,15 @@ export function projectAgentContext(input: Pick<SteerProjectionInput,
     storedTokens: input.storedTokens,
     storedSameSession: input.storedSameSession === true,
   });
-  const large = isLargeContext(
+  const window = finiteNumber(input.contextWindowMaxTokens);
+  const windowFraction = tokens !== null && window !== null && window > 0 ? tokens / window : null;
+  const reusable = warmth.warmth === "warm" || warmth.warmth === "cooling";
+  const large = reusable && windowFraction !== null ? windowFraction >= LARGE_CONTEXT_FRACTION : isLargeContext(
     tokens,
     input.cleanupProfile,
     Number.isFinite(input.minContextTokens) ? (input.minContextTokens as number) : STEER_MIN_CONTEXT_TOKENS,
   );
-  return { ttl, warmth, ageMs, tokens, large };
+  return { ttl, warmth, ageMs, tokens, windowFraction, large };
 }
 
 /**
@@ -744,6 +751,7 @@ export function projectSteer(input: SteerProjectionInput): SteerProjection {
     billingUnconfirmed: ttl.billingUnconfirmed,
     ageMs,
     tokens,
+    windowFraction: projected.windowFraction,
     large,
     freshHint,
     quota,

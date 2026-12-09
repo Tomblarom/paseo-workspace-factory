@@ -174,7 +174,7 @@ test('resume brief addresses advisor steers and carries the worker model', () =>
   const status = steerStatus(discovery, { config: CONFIG });
   const line = 'Worker model: codex/gpt-6.2-sol (mode full-access) - start workers with `paseo-factory worker pick`';
   const advisor = buildResumeBrief(status, { agentId: 'agent-e', config: CONFIG, workerModel: line });
-  assert.match(advisor, /^Resume brief for example\/repo \(unknown\) · epoch 1 · active steer A \(agent-a\)\.\nYou are an advisor steer: answer only, never coordinate or take over\.\nWorker model: codex/);
+  assert.match(advisor, /^Resume brief for example\/repo \(unknown\) · epoch 1 · active steer A \(agent-a\)\.\nYou are an advisor steer: answer only, never coordinate or take over\.[\s\S]*\nWorker model: codex/);
   const active = buildResumeBrief(status, { agentId: 'agent-a', config: CONFIG, workerModel: line });
   assert.match(active, /You are the active steer of this scope\./);
   assert.ok(active.includes(line));

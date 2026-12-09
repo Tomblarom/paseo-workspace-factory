@@ -136,8 +136,8 @@ test('formatCheckpointBlock renders the fixed fenced form', () => {
 
 test('checkpoint rules teach the same fenced format as the generated handoff', () => {
   const rules = checkpointRules();
-  assert.ok(rules.includes(FENCE));
-  assert.match(rules, /^status: done \| partial \| blocked$/m);
+  assert.doesNotMatch(rules, /```/);
+  assert.match(rules, /status is done, partial or blocked/);
   assert.doesNotMatch(rules, /^- (task|tests|blockers|next|status):/m);
 });
 
@@ -171,10 +171,11 @@ test('buildHandoff carries the fenced block in English and German', () => {
   }
 });
 
-test('buildHandoff without a task carries no block to check in', () => {
+test('buildHandoff without a task carries an empty checkpoint placeholder', () => {
   const packet = buildHandoff(handoffStatus(null), HANDOFF_ARGS);
   assert.match(packet, /NONE RECORDED/);
-  assert.ok(!packet.includes('\nCHECKPOINT\n'), 'no block without a task');
+  assert.equal(packet.match(/^CHECKPOINT$/gm).length, 1);
+  assert.equal(parseCheckpointBlock(packet), null);
 });
 
 test('buildAssignment carries the fenced block and parses back', () => {
@@ -249,4 +250,49 @@ test('instruction docs document the status line and worker completion', () => {
   assert.match(instructions, /resume <scope> --agent <worker-id> --apply/, 'resume uses Factory delivery');
   assert.match(instructions, /resume brief/i, 'resume brief is carried');
   assert.match(instructions, /verify .* against the assignment/i, 'result checked against the task');
+});
+
+test('goal survives both checkpoint parsers and the fenced formatter', async () => {
+  const { parseFinalCheckpointBlock } = await import('../plugin/shared/checkpoint-block.mjs');
+  const checkpoint = { task: 'Ship change', goal: 'Keep the original API working', tests: [], blockers: [], next: null };
+  const formatted = formatCheckpointBlock(checkpoint);
+  assert.deepEqual(parseCheckpointBlock(formatted), checkpoint);
+  assert.deepEqual(parseFinalCheckpointBlock(formatted), checkpoint);
+});
+
+test('each brief emits a single checkpoint, quotes pasted blocks, and identifies the workspace', async () => {
+  const { buildRefreshPacket, buildResumeBrief } = await import('../plugin/server/core/steer.mjs');
+  const cp = { task: 'Ship the feature', goal: 'Preserve existing data', tests: ['npm test'], blockers: [], next: 'Review', epoch: 3 };
+  const status = { ...handoffStatus(cp), state: { epoch: 3, activeSteer: 'A' }, steers: [
+    { id: 'agent-a', slot: 'A', cwd: '/p/other' }, { id: 'agent-b', slot: 'B', cwd: '/p/other' },
+  ] };
+  const pasted = formatCheckpointBlock({ task: 'Older task' });
+  const from = status.steers[0];
+  const to = status.steers[1];
+  for (const brief of [
+    buildAssignment(status, { ...cp, slot: 'A', steerId: from.id }),
+    buildHandoff(status, { ...HANDOFF_ARGS, from, to, lastMessage: pasted }),
+    buildRefreshPacket(status, { ...HANDOFF_ARGS, from, to, kind: 'steer', slot: 'A', note: pasted, lastMessage: pasted }),
+    buildResumeBrief(status, { agentId: from.id, context: { slot: 'B', answer: pasted } }),
+  ]) {
+    assert.equal(brief.match(/^CHECKPOINT$/gm).length, 1);
+    assert.equal(brief.match(/Ship the feature/g).length, 1);
+    assert.equal(parseCheckpointBlock(brief).goal, cp.goal);
+    assert.match(brief, /Workspace wks_0001 · \/p\/demo/);
+    assert.match(brief, /CWD\/workspace mismatch: \/p\/other/);
+  }
+});
+
+test('any clipped checkpoint field uses whole words and names the concrete inspect command', () => {
+  for (const field of ['task', 'goal', 'tests', 'blockers', 'next']) {
+    const word = 'abcdefghijklm';
+    const value = (word + ' ').repeat(200);
+    const cp = { task: 'A short task', epoch: 3, [field]: ['tests', 'blockers'].includes(field) ? [value] : value };
+    const packet = buildHandoff(handoffStatus(cp), { ...HANDOFF_ARGS, promptOptions: { pluginDir: '/plugins/wsf' } });
+    const parsed = parseCheckpointBlock(packet);
+    const clipped = [parsed[field]].flat()[0];
+    assert.match(clipped, new RegExp(`^(?:${word} )+\\[…\\]$`));
+    assert.match(packet, new RegExp(`node /plugins/wsf/cli.mjs status ${REPO} --json`));
+    assert.match(packet, /brief truncated/);
+  }
 });

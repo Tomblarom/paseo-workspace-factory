@@ -121,12 +121,13 @@ test('brief shows checkpoint with source, age, stale and interrupted warnings', 
   const d = discoveryOf(world);
   const brief = buildResumeBrief(steerStatus(d), { agentState: d.mainWorkspace.metadata[AGENTS_KEY], scope: d.scope, now: () => NOW });
   assert.match(brief, /Task checkpoint \(agent, 3h ago\):/);
-  assert.match(brief, /- Task: Ship it/);
+  assert.match(brief, /^> task: Ship it$/m);
   assert.match(brief, /! Checkpoint is stale: from epoch 2, scope is at epoch 3/);
-  assert.match(brief, /! Interrupted: agent-2 at .* — last answer tail:/);
+  assert.match(brief, /! Interrupted: agent-2 at /);
   assert.match(brief, /tail of the last answer/);
-  assert.match(brief, /Open hub items:\n- hub:needs-review/);
-  assert.ok(!brief.includes('flaky\n- hub') || true);
+  assert.match(brief, /^> blockers: hub:needs-review; flaky$/m);
+  assert.doesNotMatch(brief, /Open hub items:\n- hub:needs-review/);
+  assert.equal(parseCheckpointBlock(brief), null);
 });
 
 test('brief handles missing checkpoint, git and notes gracefully', () => {
@@ -273,7 +274,7 @@ test('brief shows git state and worker note first lines', () => {
     git: { branch: 'feat', sha: 'abcdef1234567890', ahead: 2, behind: 1, changed: 1, paths: ['src/a.ts'] },
     scope: d.scope, now: () => NOW,
   });
-  assert.match(brief, /Git: feat @ abcdef123456 · ahead 2\/behind 1 · 1 changed files:/);
+  assert.match(brief, /Git: feat @ abcdef123456 · ahead 2\/behind 1 · 1 changed paths\nChanged paths:/);
   assert.match(brief, /- src\/a\.ts/);
   assert.match(brief, new RegExp(`- ${worker.id} "PWM" idle · fixed pwm`));
   assert.ok(!brief.includes('second line'));
@@ -318,7 +319,7 @@ test('an interrupted worker resumes its register task and latest checkpoint', ()
     task: 'PWM fix implemented', tests: ['npm test'], blockers: ['need the board'], next: 'Run the hardware check', status: 'partial',
   });
   assert.doesNotMatch(resume, /Scope rollout|Publish the release|Previous worker progress/);
-  assert.match(buildResumeBrief(status, { agentId: worker.id, agentState }), /Next step: Read the board/);
+  assert.match(buildResumeBrief(status, { agentId: worker.id, agentState }), /^next: Read the board$/m);
   assert.match(buildResumeBrief(status, { agentId: worker.id }), /Worker CHECKPOINT: none recorded/);
 });
 
@@ -379,7 +380,7 @@ test('brief caps long sections without losing the tail', () => {
   d.workers = workers;
   const brief = buildResumeBrief(steerStatus(d), { agentState, scope: d.scope, now: () => NOW });
   assert.ok(brief.length <= BRIEF_BUDGET);
-  assert.ok(!brief.includes('[…brief truncated'), 'no hard cut when caps suffice');
+  assert.match(brief, /paseo-factory status example-owner\/example-repo --json/);
   assert.match(brief, /… \+4 more workers/);
   assert.match(brief, /- hub:a/);
 });
@@ -509,15 +510,13 @@ test('switch handoff carries a single brief for interruptions or recorded assign
     agents: { 'agent-2': { interrupted: { excerpt: 'boom tail' } } },
   });
   const dry = await runSwitch({ client: fakeClient(world), discovery: discoveryOf(world), toSlot: 'B', git: fakeGit({}), lock: noLock, promptOptions: { factoryRoot: '/srv/factory' } });
-  assert.match(dry.packet, /Previous steer was interrupted at .*; verify git state before continuing\./);
+  assert.match(dry.packet, /! Interrupted: agent-2 at .*Verify git state/);
   assert.match(dry.packet, /triple-backtick CHECKPOINT block.*task:, tests:, blockers:, next:/);
   assert.equal((dry.packet.match(/Task checkpoint/g) ?? []).length, 1);
-  assert.match(dry.packet, /Resume brief for/);
-  assert.match(dry.packet, /epoch 4 · active steer B/);
+  assert.match(dry.packet, /Steer handoff.*epoch 3 → 4/i);
   assert.match(dry.packet, /You are the active steer of this scope/);
   assert.doesNotMatch(dry.packet, /You are not active/);
   assert.match(dry.packet, /boom tail/);
-  assert.match(dry.packet, /Check the latest user request in the previous steer tab \(agent-2\)/);
   assert.deepEqual(parseCheckpointBlock(dry.packet), { task: 't', tests: [], blockers: [], next: null });
   assert.equal(dry.packet.match(/FINDINGS\.md/g)?.length, 1, 'nested resume and handoff share a reminder');
   const clean = makeWorld();
@@ -557,8 +556,8 @@ test('fresh preview carries the brief when interrupted', async () => {
   const providers = [{ provider: 'codex', enabled: true, status: 'ready', models: [{ id: 'gpt-6.2-sol', thinkingOptions: [] }], modes: [] }];
   const discovery = { ...discoveryOf(world), providers };
   const preview = await freshSteer({ client: fakeClient(world), discovery, config, git: fakeGit({}), lock: noLock, promptOptions: { factoryRoot: '/srv/factory' } });
-  assert.match(preview.packet, /Previous steer was interrupted at .*; verify git state before continuing\./);
-  assert.match(preview.packet, /epoch 4 · active steer A \(new agent, created on apply\)/);
+  assert.match(preview.packet, /! Interrupted: agent-2 at .*Verify git state/);
+  assert.match(preview.packet, /Steer A \(new agent, created on apply\)/);
   assert.match(preview.packet, /You are the active steer of this scope/);
   assert.match(preview.packet, /fresh tail/);
   assert.equal(preview.packet.match(/FINDINGS\.md/g)?.length, 1);
@@ -567,4 +566,51 @@ test('fresh preview carries the brief when interrupted', async () => {
 test('CLI usage documents resume', () => {
   const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
   assert.match(out, /resume \[scope\] \[--agent <id>\] \[--json\]/);
+});
+
+test('handoff and resume recover the latest scope epoch over a more recent answer in the outgoing tab', async () => {
+  const { readScopeBriefContext } = await import('../plugin/server/core/steer.mjs');
+  const status = {
+    repo: REPO, workspace: { id: 'ws', directory: '/p/demo' },
+    state: { activeSteer: 'A', epoch: 5 }, checkpoint: { task: 'Obsolete permission', blockers: ['hub:obsolete'], epoch: 3 },
+    steers: [{ id: 'agent-a', slot: 'A' }, { id: 'agent-b', slot: 'B' }],
+    workers: [{ id: 'worker', title: 'Build', status: 'idle' }],
+  };
+  const git = { branch: 'main', sha: 'abc', changes: 1, changed: 1, paths: ['src/build.ts'] };
+  const agentState = {
+    'agent-a': { lastSteerTurn: { epoch: 3, at: hoursAgo(1), turnId: 'old' } },
+    'agent-b': { lastSteerTurn: { epoch: 4, at: hoursAgo(2), turnId: 'recorded' } },
+    worker: { note: 'task: Verify the build result' },
+  };
+  const reads = [];
+  const client = { agents: { ref: (id) => {
+    reads.push(id);
+    return { timeline: { refetch: async () => ({ entries: id === 'agent-a' ? [
+      { turnId: 'old', item: { type: 'user_message', text: 'Keep the changes and finish' } },
+      { turnId: 'old', item: { type: 'assistant_message', text: 'Superseded outgoing answer' } },
+    ] : [
+      { turnId: 'recorded', item: { type: 'user_message', text: 'Older request in the previous tab' } },
+      { turnId: 'recorded', item: { type: 'assistant_message', text: 'Latest authoritative answer' } },
+      { turnId: 'later-standby', item: { type: 'assistant_message', text: 'Unrelated standby answer' } },
+    ] }) } };
+  } } };
+  const context = await readScopeBriefContext(client, status, agentState, 'agent-a', { userMessage: true });
+  assert.deepEqual(reads, ['agent-b', 'agent-a']);
+  for (const brief of [
+    buildHandoff(status, { from: status.steers[0], to: status.steers[1], epoch: 5, git, agentState, context }),
+    buildResumeBrief(status, { agentId: 'agent-a', agentState, git, context, handoff: true }),
+  ]) {
+    assert.match(brief, /stale: from epoch 3, scope is at epoch 5/);
+    assert.match(brief, /^> task: Obsolete permission$/m);
+    assert.match(brief, /Keep the changes and finish/);
+    assert.match(brief, /Verify the build result/);
+    assert.match(brief, /Changed paths:\n- src\/build\.ts/);
+    assert.match(brief, /Latest authoritative answer/);
+    assert.doesNotMatch(brief, /Unrelated standby answer|Superseded outgoing answer|Older request in the previous tab|Open hub items:\n- hub:obsolete/);
+    assert.equal(parseCheckpointBlock(brief), null);
+  }
+  const adopted = { ...status, checkpoint: { ...status.checkpoint, epoch: 5, adoptedFrom: { scopeId: 'source' } } };
+  const brief = buildResumeBrief(adopted, { agentId: 'agent-a' });
+  assert.match(brief, /Historical checkpoint from scope source, epoch 5/);
+  assert.equal(parseCheckpointBlock(brief), null);
 });

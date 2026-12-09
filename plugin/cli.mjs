@@ -6,6 +6,7 @@ import { connectPluginRpc } from './server/core/paseo.mjs';
 import { FACTORY_PLUGIN_ID } from './server/core/findings.mjs';
 
 const USAGE = `Usage: paseo-factory <command> [options]
+  plan [scope] --adopt <slot>=<agent-id> --detach [--source-checkpoint <scope>] [--json]
   status [scope] [--json]
   resume [scope] [--agent <id>] [--json]   cold-start brief: task, next step, git, workers
   resume [scope] --agent <worker> --apply [--json]   continue an interrupted or partial worker via the plugin
@@ -20,7 +21,7 @@ const USAGE = `Usage: paseo-factory <command> [options]
   worker list [scope] [--json]         worker priority with availability; → marks what worker pick returns
   help
 
-Requires the running workspace-factory Paseo plugin. Setup and management commands (plan, apply, fresh, steer, model, models, scopes, cleanup, drain) live in /factory in the Paseo composer.`;
+Requires the running workspace-factory Paseo plugin. Setup and management commands (apply, fresh, steer, model, models, scopes, cleanup, drain) live in /factory in the Paseo composer.`;
 
 const REMOVED_COMMANDS = new Set(['plan', 'apply', 'fresh', 'steer', 'model', 'models', 'scopes', 'cleanup', 'drain']);
 
@@ -31,6 +32,7 @@ const OPTIONS = {
   'to-agent': STR, wait: BOOL, 'notify-previous': BOOL, language: STR, task: STR,
   test: { type: 'string', multiple: true }, blocker: { type: 'string', multiple: true }, next: STR,
   'from-agent': STR, 'from-steer': STR, 'report-to': STR, 'expect-epoch': STR,
+  adopt: { type: 'string', multiple: true }, detach: BOOL, 'source-checkpoint': STR,
   agent: STR, prune: BOOL, title: STR, failed: STR, reason: STR, confirm: STR,
 };
 
@@ -99,7 +101,7 @@ function oneScope(command, args) {
 export async function runCli(argv = process.argv.slice(2), { connectRpc = connectPluginRpc, env = process.env,
   cwd = process.cwd(), out = console.log, err = console.error,
   setExitCode = (code) => { process.exitCode = code; } } = {}) {
-  if (REMOVED_COMMANDS.has(argv[0])) {
+  if (REMOVED_COMMANDS.has(argv[0]) && !(argv[0] === 'plan' && argv.includes('--detach'))) {
     throw new Error(`CLI command "${argv[0]}" was removed; use \`/factory ${argv[0]}\` in the Paseo composer or the Factory panel. Run \`paseo-factory --help\` for CLI commands.`);
   }
   if (argv[0] === 'worker' && (argv[1] === 'set' || argv[1] === 'rm')) {
@@ -143,6 +145,37 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
             ...(values.title ? { title: values.title } : {}), ...(values.apply ? { apply: true } : {}),
           });
       return out(values.json ? JSON.stringify(omit(res, ['text']), null, 2) : need(res, `factory.worker.${sub}`));
+    } finally {
+      await client.close();
+    }
+  }
+
+  if (command === 'plan') {
+    const scope = oneScope(command, args);
+    if (!values.detach || !values.adopt?.length ||
+        Object.keys(values).some((option) => !['adopt', 'detach', 'source-checkpoint', 'json'].includes(option))) {
+      throw new Error('Use plan [scope] --adopt <slot>=<agent-id> --detach [--source-checkpoint <scope>], or /factory plan for other enrollment options.');
+    }
+    const adopt = {};
+    for (const pair of values.adopt) {
+      const match = pair.match(/^([A-Z])=([^=\s]+)$/i);
+      if (!match || adopt[match[1].toUpperCase()]) throw new Error('Each --adopt must name a distinct slot A-Z and an agent id');
+      adopt[match[1].toUpperCase()] = match[2];
+    }
+    const client = await openRpc(connectRpc);
+    try {
+      const result = await client.call('factory.plan', {
+        ...(scope ? { repos: [scope] } : targetInput(null, env)),
+        adopt, detach: true, ...(values['source-checkpoint'] ? { sourceCheckpoint: values['source-checkpoint'] } : {}),
+      });
+      if (values.json) return out(JSON.stringify(result, null, 2));
+      for (const plan of result.plans ?? []) {
+        out(`${plan.repo} · ${plan.status}`);
+        for (const op of plan.ops ?? []) out(`- ${op.summary}`);
+        for (const conflict of plan.conflicts ?? []) out(`! ${conflict.reason}`);
+        for (const note of plan.notes ?? []) out(note);
+      }
+      return out(`Plan ${result.hash}. Apply in Paseo with /factory apply ${result.hash}`);
     } finally {
       await client.close();
     }
@@ -209,7 +242,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
         if (applied.status === 'blocked') setExitCode(1);
         return;
       }
-      const res = await client.call('factory.resume', { ...base, ...(targetAgent ? { agentId: targetAgent } : {}),
+      const res = await client.call('factory.resume', { ...base, ...(cwd ? { cwd } : {}), ...(targetAgent ? { agentId: targetAgent } : {}),
         ...(agentId && agentId !== targetAgent ? { callerId: agentId } : {}) });
       noteAlias(res, scope, err);
       if (values.json) {
@@ -237,7 +270,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       return out(JSON.stringify(need(written, 'factory.checkpoint', 'checkpoint'), null, 2));
     }
     if (command === 'switch') {
-      const common = { ...base, ...(values['to-agent'] ? { toAgentId: values['to-agent'] } : { to: values.to }), ...(agentId ? { callerId: agentId } : {}), ...(values.language ? { language: values.language } : {}) };
+      const common = { ...base, ...(cwd ? { cwd } : {}), ...(values['to-agent'] ? { toAgentId: values['to-agent'] } : { to: values.to }), ...(agentId ? { callerId: agentId } : {}), ...(values.language ? { language: values.language } : {}) };
       const preview = await client.call('factory.switch.preview', common);
       noteAlias(preview, scope, err);
       const result = values.apply
@@ -264,7 +297,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       const expectEpoch = values['expect-epoch'] !== undefined ? Number.parseInt(values['expect-epoch'], 10) : undefined;
       const send = !values['no-send'];
       const assignInput = {
-        ...base, task: values.task, tests: values.test ?? [], blockers: values.blocker ?? [],
+        ...base, ...(cwd ? { cwd } : {}), task: values.task, tests: values.test ?? [], blockers: values.blocker ?? [],
         ...(values.next ? { next: values.next } : {}), ...(values['report-to'] ? { reportTo: values['report-to'] } : {}),
         ...caller, ...(expectEpoch !== undefined ? { expectEpoch } : {}),
       };

@@ -59,6 +59,7 @@ function tail(text: string, max: number): string {
 
 export interface CheckpointBlock {
   task: string;
+  goal?: string;
   tests: string[];
   blockers: string[];
   next: string | null;
@@ -67,6 +68,7 @@ export interface CheckpointBlock {
 
 export function serializeNote(block: CheckpointBlock): string {
   const lines = [`task: ${block.task}`];
+  if (block.goal) lines.push(`goal: ${block.goal}`);
   if (block.tests.length) lines.push(`tests: ${block.tests.join("; ")}`);
   if (block.blockers.length) lines.push(`blockers: ${block.blockers.join("; ")}`);
   if (block.next) lines.push(`next: ${block.next}`);
@@ -215,6 +217,7 @@ export function decideTurnUpdate(input: TurnDecisionInput): TurnDecision {
     contextTokens: input.contextTokens,
     // P1: every turn.after clears the open-turn tracking from turn.before.
     openTurnId: null,
+    openTurnEpoch: null,
     turnStartedAt: null,
   };
   const pending = (input.previous?.pendingAction ?? null) as {
@@ -317,6 +320,7 @@ export function decideTurnUpdate(input: TurnDecisionInput): TurnDecision {
         entryUpdate: { ...base, freshHint: null, ...settleBase, interrupted: null, lastActionFailed: null },
         checkpoint: {
           task: input.block.task,
+          ...(input.block.goal || input.checkpoint?.goal ? { goal: input.block.goal ?? input.checkpoint?.goal } : {}),
           tests: input.block.tests,
           blockers: input.block.blockers,
           next: input.block.next,
@@ -392,6 +396,7 @@ function interruptedOf(
   return {
     at,
     outcome: input.outcome,
+    turnUserText: input.turnUserText,
     error: input.error ? truncate(input.error, MAX_ERROR) : null,
     excerpt: input.lastAnswer ? tail(input.lastAnswer, MAX_EXCERPT) : null,
     git: input.git ? { branch: input.git.branch, sha: input.git.sha, changes: input.git.changes } : null,

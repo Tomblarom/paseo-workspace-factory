@@ -1081,7 +1081,7 @@ function unansweredWorld() {
   const { ws, steers } = provisioned(world, {
     workers: {},
     agents: {},
-    checkpoint: { task: "ship it", tests: ["npm test"], blockers: [], next: "release" },
+    checkpoint: { task: "ship it", tests: ["npm test"], blockers: [], next: "release", epoch: 3 },
   });
   const worker = addWorker(world, ws);
   world.workspaces[0].metadata[WORKERS_KEY] = {
@@ -1397,7 +1397,7 @@ test("unanswered wake transfers local authority and sends one continuation", asy
   assert.equal(checkpoint.source, "failover");
   assert.deepEqual(checkpoint.failover, { kind: "local-switch", previousSteer: "A", reason: "no answer within 10m" });
   assert.equal(checkpoint.task, "ship it", "task preserved");
-  assert.equal(checkpoint.epoch, 4);
+  assert.equal(checkpoint.epoch, 3);
   assert.deepEqual(ws.metadata[WORKERS_KEY][worker.id], before);
   assert.equal(ws.metadata[AGENTS_KEY][steers.B.id].action.phase, "done");
   assert.equal((await supervise.runFailoverCheck(paseo, scope, deps)).reason, "no-wake");
@@ -1856,13 +1856,14 @@ test("watchdog can fail over an unanswered final worker result and ignores an an
 
 test("failover log is epoch-checked and needs a task checkpoint", async () => {
   const world = makeWorld();
-  const { ws } = provisioned(world, { checkpoint: { task: "ship it", tests: [], blockers: [], next: null } });
+  const { ws } = provisioned(world, { checkpoint: { task: "ship it", tests: [], blockers: [], next: null, epoch: 2 } });
   const paseo = fakeClient(world);
   const args = { mainId: ws.id, previousSteer: "A", reason: "no answer within 10m" };
   assert.equal(await supervise.logFailoverCheckpoint(paseo, { ...args, expectedEpoch: 99 }, depsOf()), false);
   assert.equal(world.workspaces[0].metadata[CHECKPOINT_KEY].source, undefined);
   assert.equal(await supervise.logFailoverCheckpoint(paseo, { ...args, expectedEpoch: 3 }, depsOf()), true);
   assert.equal(world.workspaces[0].metadata[CHECKPOINT_KEY].source, "failover");
+  assert.equal(world.workspaces[0].metadata[CHECKPOINT_KEY].epoch, 2);
   delete world.workspaces[0].metadata[CHECKPOINT_KEY].task;
   assert.equal(await supervise.logFailoverCheckpoint(paseo, { ...args, expectedEpoch: 3 }, depsOf()), false);
 });

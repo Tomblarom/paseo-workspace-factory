@@ -69,6 +69,7 @@ export interface SteerFeedRow {
   state: string;
   warmth: string;
   tokens: number | null;
+  windowFraction?: number | null;
   large: boolean;
   limited: boolean;
   quotaConfirmation: QuotaConfirmation | null;
@@ -248,6 +249,7 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
         state: projection.state,
         warmth: projection.warmth,
         tokens: projection.tokens,
+        ...(projection.windowFraction !== null ? { windowFraction: projection.windowFraction } : {}),
         large: projection.large,
         limited: admission.confirmation === "depleted",
         quotaConfirmation: admission.confirmation,

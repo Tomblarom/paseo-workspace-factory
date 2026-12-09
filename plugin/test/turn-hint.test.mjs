@@ -1605,3 +1605,77 @@ test("replan waits for the exact queued worker event and marks its receipt once"
     assert.equal(f.action().batch.events[0].queuedAt, queuedAt);
   }
 });
+
+test("failed, canceled and quota-aborted prompts survive handoff and resume without a checkpoint", async () => {
+  const { buildResumeBrief, readScopeBriefContext, steerStatus, STEER_INTERRUPTION_KEY } = await import("../server/core/steer.mjs");
+  const outcomes = [
+    { kind: "failed", error: { message: "provider failed" } },
+    { kind: "canceled", reason: "user paused" },
+    { kind: "failed", error: { message: "You've hit your 5-hour limit" } },
+  ];
+  for (const [index, outcome] of outcomes.entries()) {
+    const world = makeWorld();
+    const { ws, steers } = provisioned(world);
+    const paseo = fakeClient(world);
+    const trigger = "Check inventory limits\nKeep the current approval";
+    const turnId = "failed-turn-" + index;
+    const entries = [{ turnId, item: { type: "user_message", text: trigger } }];
+    // The failed turn has already left the tail in this case.
+    world.timelines[steers.A.id] = entries;
+    if (index === 0) {
+      const ref = paseo.agents.ref;
+      paseo.agents.ref = (id) => {
+        const handle = ref(id);
+        if (id === steers.A.id) handle.timeline.refetch = async ({ direction }) => direction === "before"
+          ? { entries, startCursor: { seq: 1 } }
+          : { entries: [{ turnId: "newer", item: { type: "user_message", text: "Unrelated newer prompt" } }],
+              hasOlder: true, startCursor: { seq: 2 } };
+        return handle;
+      };
+    }
+    const discovery = () => ({ forkName: REPO, mainWorkspace: ws, steers: { labelled: Object.values(steers), legacy: [] }, workers: [] });
+    await handleTurnAfter({ agent: { id: steers.A.id }, turnId, outcome }, { paseo }, turnDeps(world));
+    assert.equal(ws.metadata[AGENTS_KEY][steers.A.id].interrupted.turnUserText, trigger);
+    assert.equal(ws.metadata[STEER_INTERRUPTION_KEY].turnUserText, trigger);
+    const dry = await switchSteer({ client: paseo, discovery: discovery(), toSlot: "B", lock: noLock });
+    assert.match(dry.packet, /Triggering user message.*\n> Check inventory limits\n> Keep the current approval/);
+    assert.match(dry.packet, /No checkpoint recorded for the current epoch 3 before handoff/);
+    assert.doesNotMatch(dry.packet, /Unrelated newer prompt/);
+    // Per-agent records can be pruned when an outgoing tab is archived.
+    delete ws.metadata[AGENTS_KEY][steers.A.id];
+    steers.A.archivedAt = "2026-12-09T14:00:00Z";
+    ws.metadata[METADATA_KEY] = { ...ws.metadata[METADATA_KEY], activeSteer: "B", activeAgentId: steers.B.id, epoch: 4 };
+    const status = steerStatus(discovery());
+    const context = await readScopeBriefContext(paseo, status, ws.metadata[AGENTS_KEY], steers.B.id);
+    const resume = buildResumeBrief(status, { agentId: steers.B.id, context, agentState: ws.metadata[AGENTS_KEY] });
+    assert.match(resume, /Triggering user message.*\n> Check inventory limits\n> Keep the current approval/);
+  }
+});
+
+test("checkpoint captures the original goal and retains it on the next recorded turn", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const paseo = fakeClient(world);
+  const goal = "Keep the original user workflow";
+  for (const [index, task] of ["Start", "Continue"].entries()) {
+    const turnId = "goal-" + index;
+    const answer = checkpointOf(task, "partial").replace("CHECKPOINT", index === 0 ? `CHECKPOINT\ngoal: ${goal}` : "CHECKPOINT");
+    world.timelines[steers.A.id] = [{ turnId, item: { type: "assistant_message", text: answer } }];
+    await handleTurnAfter({ agent: { id: steers.A.id }, turnId, outcome: { kind: "completed" } }, { paseo }, turnDeps(world));
+    assert.equal(ws.metadata[CHECKPOINT_KEY].goal, goal);
+    assert.equal(ws.metadata[CHECKPOINT_KEY].task, task);
+  }
+});
+
+test("a turn that started in an older epoch cannot publish a current checkpoint", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const paseo = fakeClient(world);
+  await handleTurnBefore({ agent: { id: steers.A.id }, turnId: "old-turn" }, { paseo }, turnDeps(world));
+  assert.equal(ws.metadata[AGENTS_KEY][steers.A.id].openTurnEpoch, 3);
+  ws.metadata[METADATA_KEY].epoch = 5;
+  world.timelines[steers.A.id] = [{ turnId: "old-turn", item: { type: "assistant_message", text: checkpointOf("Obsolete approval", "partial") } }];
+  await handleTurnAfter({ agent: { id: steers.A.id }, turnId: "old-turn", outcome: { kind: "completed" } }, { paseo }, turnDeps(world));
+  assert.equal(ws.metadata[CHECKPOINT_KEY], undefined);
+  assert.equal(ws.metadata[AGENTS_KEY][steers.A.id].lastSteerTurn, undefined);
+});
