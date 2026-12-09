@@ -16,7 +16,6 @@ import { readPrivacyAdmission } from "./steer-admission.js";
 import { agentContextInputs, hasActiveAgentWork } from "./agent-context.js";
 import { projectAgentContext } from "../shared/steer-state.js";
 import { resolveZerosub } from "./zerosub-runtime.js";
-import { workerIdentityFromMetadata } from "../shared/supervise.js";
 import { openTurnOf, type CheckpointBlock } from "../shared/auto-checkpoint.js";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
@@ -73,7 +72,7 @@ async function applyWorkerResume(paseo: any, mainId: string, agentId: string, sc
     const meta = workspace?.metadata ?? {};
     const scope = asRecord(meta[METADATA_KEY]);
     if (!scope) throw new Error("The worker scope is no longer active.");
-    const identity = cleanupIdentity(agent?.labels) ?? workerIdentityFromMetadata(agent);
+    const identity = cleanupIdentity(agent?.labels);
     const entry = asRecord(meta[AGENTS_KEY]?.[agentId]);
     const worker = meta[WORKERS_KEY]?.[agentId];
 
@@ -119,7 +118,7 @@ async function applyWorkerResume(paseo: any, mainId: string, agentId: string, sc
         const [{ metadata }, live] = await Promise.all([checkScope(), ref.refresh()]);
         const latestWorker = metadata?.[WORKERS_KEY]?.[agentId];
         const latestEntry = metadata?.[AGENTS_KEY]?.[agentId];
-        const liveIdentity = cleanupIdentity(live?.agent?.labels) ?? workerIdentityFromMetadata(live?.agent);
+        const liveIdentity = cleanupIdentity(live?.agent?.labels);
         return metadata?.[METADATA_KEY]?.epoch === scope.epoch &&
           latestWorker?.state === "partial" && latestWorker.task === worker.task &&
           latestWorker.startedBy === worker.startedBy && latestWorker.epoch === worker.epoch &&
@@ -270,7 +269,7 @@ export async function applyResume(
   const state: any = await readPaseoState(paseo);
   const agent: any = (state.agents ?? []).find((a: any) => a?.id === agentId) ?? null;
   if (!agent) throw new Error(`Unknown agent ${JSON.stringify(agentId)}`);
-  const identity = cleanupIdentity(agent.labels ?? null) ?? workerIdentityFromMetadata(agent);
+  const identity = cleanupIdentity(agent.labels ?? null);
   if (!identity) {
     throw new Error(
       `/factory resume is available for steers and workers with interrupted or partial work; ${agentId} is outside that scope.`,

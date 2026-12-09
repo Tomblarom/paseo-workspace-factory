@@ -1155,7 +1155,8 @@ test("a turn.before that arrives after its turn.after leaves the steer free", as
   const stale = { openTurnId: "t5", lastTurnId: "t5" };
   assert.equal(hasActiveAgentWork({ status: "idle", activeTurn: null }, stale), false);
   assert.equal(steerWakeResponse({ entry: stale, status: "idle", lastWakeAt: "2026-01-01T00:00:00Z" }), "unanswered");
-  assert.equal(hasActiveAgentWork({ status: "idle", activeTurn: null }, { openTurnId: "t6", lastTurnId: "t5" }), true);
+  assert.equal(hasActiveAgentWork({ status: "idle", activeTurn: null }, { openTurnId: "t6", lastTurnId: "t5", turnStartedAt: new Date().toISOString() }), true);
+  assert.equal(hasActiveAgentWork({ status: "idle", activeTurn: null }, { openTurnId: "t6", lastTurnId: "t5", turnStartedAt: "2026-01-01T00:00:00Z" }), false);
   ws.metadata[AGENTS_KEY][steers.A.id] = { ...ws.metadata[AGENTS_KEY][steers.A.id], ...stale };
   setTurn(world, steers.A.id, checkpointOf("next", null));
   await handleTurnAfter({ agent: { id: steers.A.id }, turnId: "t7", outcome: { kind: "completed" } }, { paseo }, turnDeps(world));
@@ -1588,7 +1589,7 @@ test("replan waits for the exact queued worker event and marks its receipt once"
     const source = addWorkspace(f.world, { metadata: { [METADATA_KEY]: { epoch: 5 } } });
     const queuedAt = f.deps.now();
     source.metadata[WORKERS_KEY] = { worker: { state: "done", pendingWake: { state: "done", queuedAt } } };
-    addAgent(f.world, { id: "worker", workspaceId: source.id });
+    addAgent(f.world, { id: "worker", workspaceId: source.id, labels: { [LABEL.role]: "worker", [LABEL.scope]: REPO } });
     f.action().batch = { workspaceId: source.id, epoch: 5, events: [{ workerId: "worker", state: "done", queuedAt }] };
     const account = f.zerosub.accounts.find((item) => item.id === "acc-b");
     account.windows[0].usedPct = 95;

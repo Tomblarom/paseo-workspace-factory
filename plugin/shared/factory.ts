@@ -316,7 +316,7 @@ const coldAgent = z.looseObject({
  * legacy `cold` key.
  */
 const attentionAgent = coldAgent.extend({
-  reason: z.enum(["daemon-restart", "limit", "failed", "cold"]).optional(),
+  reason: z.enum(["daemon-restart", "limit", "auth", "failed", "cold"]).optional(),
 });
 
 const attentionEvent = z.looseObject({

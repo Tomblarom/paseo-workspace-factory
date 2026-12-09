@@ -834,12 +834,14 @@ export function projectSteer(input: SteerProjectionInput): SteerProjection {
   }
   if (
     needsResume === "daemon-restart" ||
+    needsResume === "auth" ||
     needsResume === "failed" ||
     (needsResume === "limit" && limitEffectiveRecovered) ||
     input.interruptedUnrecovered === true
   ) {
     let detail = "Turn interrupted · recovery pending";
     if (needsResume === "daemon-restart") detail = "Paseo restarted · recovery pending";
+    else if (needsResume === "auth") detail = "Authentication failed · check credentials";
     else if (needsResume === "failed") detail = "Last reply failed · recovery pending";
     else if (needsResume === "limit") detail = "Usage limit hit · recovery pending";
     return finish("needs-resume", detail, "preview-recovery");

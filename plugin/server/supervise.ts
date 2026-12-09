@@ -22,7 +22,7 @@ import { readCleanupAction, readEffectReceipt, readStagedSteerBrief, readSteerAc
 import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyAdmission } from "./steer-admission.js";
 import { managedSteerRouteCandidate, noSuitableSteerPolicy, readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type ManagedCreation, type RoutingSnapshot } from "./steer-routing.js";
 import { hasActiveAgentWork } from "./agent-context.js";
-import { canMarkWorkerStale, filterStaleWorkerEvents } from "./worker-wakes.js";
+import { canMarkWorkerStale, filterStaleWorkerEvents, isExplicitScopeWorker } from "./worker-wakes.js";
 import { retryWorkerHandover } from "./core/workers.mjs";
 import * as paseoCore from "./core/paseo.mjs";
 import * as scopeCore from "./core/scope.mjs";
@@ -70,10 +70,10 @@ const {
   zerosubMoveDecision,
   zerosubPendingTarget,
 } = S;
-const { AGENTS_KEY } = AS;
+const { AGENTS_KEY, updateAgentEntry } = AS;
 const { lastAssistantText, parseCheckpointBlock } = ST;
 const { QUOTA_DEFAULTS, accountForAgent, liveAgentPool, quotaExhausted } = Q;
-import { factoryIdentity, openTurnOf } from "../shared/auto-checkpoint.js";
+import { factoryIdentity, isStaleOpenTurn, liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import {
   findZerosubSwitch,
   futureWakeAtMs,
@@ -85,14 +85,10 @@ import {
 } from "./zerosub-runtime.js";
 import {
   DRAIN_METADATA_KEY,
-  WORKER_METADATA_KEY,
-  buildWorkerMetadata,
   firstUserText,
   formatScopeTakeover,
   hasAdvisorRequest,
   isDrainMarkerActive,
-  isWorkerMetadata,
-  workerIdentityFromMetadata,
   maxStampMs,
   scopeLastWakeAt,
   steerWakeResponse,
@@ -398,15 +394,23 @@ function domainHubSteers(
   scope: any,
   wsf: Record<string, any> | null,
   config: any,
-): { domainSteer: { steerId: string; scopeId: string } | null; hubSteer: { steerId: string; scopeId: string } | null } {
-  const holderOf = (target: any): string | null => {
-    if (!target) return null;
+): {
+  domainSteers: { steerId: string; scopeId: string }[];
+  hubSteers: { steerId: string; scopeId: string }[];
+} {
+  const candidatesOf = (target: any): { steerId: string; scopeId: string }[] => {
+    if (!target) return [];
     const targetWsf = wsfOf(target.workspace?.metadata ?? {});
-    if (!targetWsf) return null;
+    if (!targetWsf) return [];
     const entries = asRecord(target.workspace?.metadata?.[AGENTS_KEY]) ?? {};
-    const rows = steerRows(paseoState, target.id, entries, config);
-    const id = resolveWakeTarget(targetWsf, rows);
-    return rows.find((row) => row.id === id)?.advisor ? null : id;
+    const rows = steerRows(paseoState, target.id, entries, config)
+      .filter((row) => row && !row.archivedAt && !row.superseded && !row.advisor && row.status !== "error" && !row.interrupted);
+    const activeId = resolveWakeTarget(targetWsf, rows);
+    const ordered = [
+      ...rows.filter((row) => row.id === activeId),
+      ...rows.filter((row) => row.id !== activeId).sort((a, b) => String(a.slot).localeCompare(String(b.slot))),
+    ];
+    return ordered.map((row) => ({ steerId: row.id, scopeId: target.id }));
   };
   const stored = asRecord(wsf?.scope);
   const domainId =
@@ -414,12 +418,10 @@ function domainHubSteers(
     (typeof stored?.domain === "string" && (stored.domain as string)) ||
     null;
   const domainScope = domainId ? (scopes ?? []).find((s: any) => s && sameScopeId(s.id, domainId)) ?? null : null;
-  const domainHolder = holderOf(domainScope);
   const hubScope = (scopes ?? []).find((s: any) => s && s.kind === "hub") ?? null;
-  const hubHolder = holderOf(hubScope);
   return {
-    domainSteer: domainScope && domainHolder ? { steerId: domainHolder, scopeId: domainScope.id } : null,
-    hubSteer: hubScope && hubHolder ? { steerId: hubHolder, scopeId: hubScope.id } : null,
+    domainSteers: candidatesOf(domainScope),
+    hubSteers: candidatesOf(hubScope),
   };
 }
 
@@ -465,14 +467,14 @@ export interface CreateAfterResult {
 }
 
 /**
- * Registers an agent started by a labelled steer of a scope (parent is a
- * steer with wsf.scope) in wsf.workers as running, and writes the immutable
- * plugin metadata (scope id, starting steer, epoch, task excerpt). Skips
- * background agents. The metadata is written once and never updated.
+ * Registers an agent created with an explicit Factory worker contract
+ * (`wsf.role === "worker"` and matching `wsf.scope`) in `wsf.workers` as
+ * running. Never auto-captures unlabeled `paseo run` subagents or agents in
+ * unrelated workspaces, and never writes immutable `wsf.worker` shadow metadata.
  */
 export async function runCreateAfter(
   paseo: any,
-  hookAgent: { id?: unknown; parentAgentId?: unknown; background?: unknown } | null,
+  hookAgent: { id?: unknown; parentAgentId?: unknown; background?: unknown; labels?: Record<string, string> } | null,
   deps: SuperviseDeps,
 ): Promise<CreateAfterResult> {
   const settings = await resolveSettings(deps);
@@ -481,22 +483,22 @@ export async function runCreateAfter(
   const workerId = typeof hookAgent?.id === "string" ? hookAgent.id : null;
   if (!workerId) return { ok: true, action: "skip", reason: "no-id" };
   if (hookAgent?.background === true) return { ok: true, action: "skip", reason: "background" };
-  const parentId = typeof hookAgent?.parentAgentId === "string" ? hookAgent.parentAgentId : null;
-  if (!parentId) return { ok: true, action: "skip", reason: "no-parent" };
-  const state: any = await readPaseoState(paseo);
-  const parent = (state.agents ?? []).find((a: any) => a && a.id === parentId) ?? null;
-  if (!parent) return { ok: true, action: "skip", reason: "no-parent-snapshot" };
-  const parentIdentity = factoryIdentity(parent.labels ?? null);
-  if (!parentIdentity || parentIdentity.role !== "steer") {
-    return { ok: true, action: "skip", reason: "parent-not-steer" };
+  const live = await refreshAgent(paseo, workerId);
+  const labels = live?.labels ?? hookAgent?.labels ?? null;
+  const workerIdentity = factoryIdentity(labels);
+  if (!workerIdentity || workerIdentity.role !== "worker") {
+    return { ok: true, action: "skip", reason: "not-explicit-worker" };
   }
-  const scope = findScope(listScopes(state), parentIdentity.scopeId);
+  const state: any = await readPaseoState(paseo);
+  const scope = findScope(listScopes(state), workerIdentity.scopeId);
   if (!scope) return { ok: true, action: "skip", reason: "no-scope" };
   const wsf = wsfOf(scope.workspace?.metadata ?? {});
   if (!wsf) return { ok: true, action: "skip", reason: "no-wsf" };
   const epoch = typeof wsf.epoch === "number" && Number.isInteger(wsf.epoch) ? wsf.epoch : null;
-  const startedBy = parentIdentity.slot ?? parentId;
-  const live = await refreshAgent(paseo, workerId);
+  const parentId = typeof hookAgent?.parentAgentId === "string" ? hookAgent.parentAgentId : P.parentOf(live);
+  const parent = parentId ? (state.agents ?? []).find((a: any) => a && a.id === parentId) ?? null : null;
+  const parentIdentity = parent ? factoryIdentity(parent.labels ?? null) : null;
+  const startedBy = parentIdentity?.slot ?? labels?.[OWNER_KEY] ?? parentId ?? null;
   let excerpt = "";
   try {
     excerpt = firstUserText(await readTurnTail(paseo, workerId, null)) ?? "";
@@ -515,22 +517,8 @@ export async function runCreateAfter(
     lock: lockOf(deps),
     now: () => stampsOf(deps).nowIso,
   });
-  let metaWritten = false;
-  try {
-    const meta = asRecord(live?.metadata) ?? {};
-    if (!isWorkerMetadata(meta[WORKER_METADATA_KEY])) {
-      await paseo.agents.ref(workerId).setMetadata({
-        [WORKER_METADATA_KEY]: buildWorkerMetadata({ scopeId: scope.id, startedBy, epoch, task }),
-      });
-      metaWritten = true;
-    }
-  } catch (error) {
-    log(
-      `[factory] supervise: worker metadata for ${workerId} not written (${error instanceof Error ? error.message : String(error)})`,
-    );
-  }
-  log(`[factory] supervise: registered worker ${workerId} of ${scope.id} (started by ${startedBy})`);
-  return { ok: true, action: "registered", scopeId: scope.id, epoch, startedBy, metaWritten };
+  log(`[factory] supervise: registered worker ${workerId} of ${scope.id} (started by ${startedBy ?? "?"})`);
+  return { ok: true, action: "registered", scopeId: scope.id, epoch, startedBy, metaWritten: false };
 }
 
 /** Never throws out of the hook (log and continue). */
@@ -802,10 +790,8 @@ export async function runWorkerTurnAfter(
   if (payload?.agent?.background === true) return { ok: true, action: "skipped", reason: "background" };
   const agent = await refreshAgent(paseo, agentId);
   if (!agent) return { ok: true, action: "skipped", reason: "gone" };
-  // Workers started by a steer usually carry no wsf labels (only the native
-  // parent label); runCreateAfter registers them and writes the worker
-  // metadata with the scope id, so that metadata identifies them here too.
-  const identity = factoryIdentity(agent.labels ?? null) ?? workerIdentityFromMetadata(agent);
+  // Explicit Factory worker contract only: never supervise unlabeled agents.
+  const identity = factoryIdentity(agent.labels ?? null);
   const state: any = await readPaseoState(paseo);
   const scope = identity ? findScope(listScopes(state), identity.scopeId) : null;
   if (agent.archivedAt) {
@@ -816,19 +802,25 @@ export async function runWorkerTurnAfter(
   }
   if (!identity || identity.role !== "worker") return { ok: true, action: "skipped", reason: "not-worker" };
   if (!scope) return { ok: true, action: "skipped", reason: "no-scope" };
+  if (isBusyStatus(agent.status) || agent.activeTurn) {
+    return { ok: true, action: "skipped", reason: "worker-running" };
+  }
   const mainId: string = scope.workspaceId;
   let meta = await refreshWorkspaceMeta(paseo, mainId);
   const wsf = wsfOf(meta);
   if (!wsf) return { ok: true, action: "skipped", reason: "no-wsf" };
   let register = readWorkers(meta);
   const workerAgentState = asRecord(asRecord(meta[AGENTS_KEY])?.[agentId]);
+  const turnId = typeof payload?.turnId === "string" ? payload.turnId : null;
+  if (turnId && register[agentId]?.lastReportedTurnId === turnId) {
+    return { ok: true, action: "skipped", reason: "duplicate-turn" };
+  }
   if (!register[agentId]) {
     await backfillWorker(paseo, scope, agent, wsf, workerAgentState, deps);
     meta = await refreshWorkspaceMeta(paseo, mainId);
     register = readWorkers(meta);
     log(`[factory] supervise: backfilled worker ${agentId} of ${scope.id}`);
   }
-  const turnId = typeof payload?.turnId === "string" ? payload.turnId : null;
   const entries = await readTurnTail(paseo, agentId, turnId);
   const lastAnswer = lastAssistantText({ entries });
   const block = kind === "completed" && lastAnswer ? parseCheckpointBlock(lastAnswer) : null;
@@ -905,6 +897,15 @@ export async function runWorkerTurnAfter(
     return { ok: true, action: "queued", reason: "send-failed", event, state: newState };
   }
   if (!sent.sent) return { ok: true, action: "queued", reason: sent.reason ?? "no-target", event, state: newState };
+  if (turnId) {
+    await updateWorkerEntry({
+      client: paseo,
+      workspaceId: mainId,
+      workerId: agentId,
+      patch: { lastReportedTurnId: turnId },
+      lock: lockOf(deps),
+    }).catch(() => {});
+  }
   return { ok: true, action: "sent", event, state: newState, target: sent.target ?? null };
 }
 
@@ -1161,8 +1162,13 @@ export async function runBootFinished(
       if (!scope) continue;
       const meta = await refreshWorkspaceMeta(paseo, scope.workspaceId);
       const register = readWorkers(meta);
-      const supervised = identity?.role === "worker" || !!register[agentId];
-      if (!supervised) continue;
+      const supervised = isExplicitScopeWorker(agent, scope.id);
+      if (!supervised) {
+        if (register[agentId]) {
+          await removeWorker({ client: paseo, workspaceId: scope.workspaceId, workerId: agentId, lock: lockOf(deps) });
+        }
+        continue;
+      }
       const wsf = wsfOf(meta);
       if (!register[agentId] && identity?.role === "worker") {
         const agentState = asRecord(meta[AGENTS_KEY]) ?? {};
@@ -1184,10 +1190,38 @@ export async function runBootFinished(
   }
   const drainingFlag = deps.draining ?? isDraining();
   const { nowMs } = stampsOf(deps);
+  const agentById = new Map<string, any>((paseoState.agents ?? []).map((agent: any) => [agent?.id, agent]));
   const wakes: { scopeId: string; sent: boolean; reason?: string }[] = [];
   for (const scope of scopes) {
     try {
-      const bootMeta = await refreshWorkspaceMeta(paseo, scope.workspaceId);
+      let bootMeta = await refreshWorkspaceMeta(paseo, scope.workspaceId);
+      const bootAgentState = asRecord(bootMeta[AGENTS_KEY]) ?? {};
+      for (const [agentId, entry] of Object.entries(bootAgentState)) {
+        const live = agentById.get(agentId);
+        if (live && isStaleOpenTurn(live, entry as any, nowMs)) {
+          await updateAgentEntry({
+            client: paseo,
+            workspaceId: scope.workspaceId,
+            agentId,
+            patch: (current: any) => (isStaleOpenTurn(live, current, nowMs) ? { openTurnId: null, turnStartedAt: null } : null),
+            liveIds: null,
+            lock: lockOf(deps),
+          });
+          log(`[factory] supervise: boot cleared stale openTurnId for ${agentId} in ${scope.id}`);
+        }
+      }
+      const bootRegister = readWorkers(bootMeta);
+      let prunedAny = false;
+      for (const id of Object.keys(bootRegister)) {
+        const listed = agentById.get(id) ?? null;
+        const live = listed && !listed.archivedAt ? listed : await refreshAgent(paseo, id);
+        if (live && (live.archivedAt || !isExplicitScopeWorker(live, scope.id))) {
+          await removeWorker({ client: paseo, workspaceId: scope.workspaceId, workerId: id, lock: lockOf(deps) });
+          prunedAny = true;
+          log(`[factory] supervise: boot pruned non-worker ${id} from ${scope.id} worker register`);
+        }
+      }
+      if (prunedAny) bootMeta = await refreshWorkspaceMeta(paseo, scope.workspaceId);
       let quiet = await deps.delivery?.isFactoryPaused?.() ? "paused"
         : drainingFlag || isDrainMarkerActive(bootMeta[DRAIN_METADATA_KEY], nowMs) ? "drain" : null;
       if (!quiet) {
@@ -1361,13 +1395,15 @@ function failoverRouteCandidates(chain: any[], state: any, routing: RoutingSnaps
       liveSlotHolders(rows, target.slot).length !== 1 || agent?.workspaceId !== mainId ||
       P.parentOf(agent) || readStagedSteerBrief(entry) || readCleanupAction(entry) || (action && action.phase !== "done")
     );
-    const eligible = !!agent && !agent.archivedAt && canWakeAgent(agent) &&
+    const agentErrored = agent?.status === "error" || Boolean(entry?.interrupted);
+    const eligible = !!agent && !agent.archivedAt && !agentErrored && canWakeAgent(agent) &&
       !hasActiveAgentWork(agent, entry) && !pendingSteerDelivery(entry) &&
       admission?.allowed === true && !sharesLimit && !unavailableForSwitch;
     return { ...steerRouteCandidate({ agent: agent ?? { id: target.steerId }, entry, entries,
       row: projections.find((row) => row.agentId === target.steerId), snapshot: routing,
       admission: admission ?? undefined, kind: "handover", eligible, preferenceRank,
-      reason: unavailableForSwitch ? "target unavailable for authority switch" :
+      reason: agentErrored ? "target in error or interrupted state" :
+        unavailableForSwitch ? "target unavailable for authority switch" :
         sharesLimit ? "same limited account and model" : admission?.reason ?? "target ineligible" }),
       target };
   });
@@ -1643,6 +1679,7 @@ export async function runFailoverCheck(
       entry: asRecord(agentState[holder]),
       status: holderAgent?.activeTurn ? "running" : holderAgent?.status ?? null,
       lastWakeAt: currentWake,
+      nowMs,
     });
     if (!deps.force && (response === "answered" || response === "busy")) {
       failoverAsked.delete(scope.id);
@@ -1759,8 +1796,12 @@ export async function runFailoverCheck(
   if (!next) {
     const domain = alternatives.filter(({ target }) => target.kind === "domain");
     const hub = alternatives.filter(({ target }) => target.kind === "hub");
+    // Circuit breaker: ask each eligible domain/hub steer at most once per (epoch, activeSlot).
     next = select(domain.filter(({ agentId }) => !asked.has(agentId))) ??
-      select(hub.filter(({ agentId }) => !asked.has(agentId))) ?? select(domain) ?? select(hub);
+      select(hub.filter(({ agentId }) => !asked.has(agentId)));
+    if (!next && (domain.length > 0 || hub.length > 0) && [...domain, ...hub].some(({ agentId }) => asked.has(agentId))) {
+      return waitReset() ?? { action: "none", reason: "escalation-exhausted" };
+    }
   }
   if (!next) {
     return waitReset() ?? (config?.routing?.noSuitableSteer === undefined
@@ -1936,12 +1977,31 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
       meta = await refreshWorkspaceMeta(paseo, mainId);
       register = readWorkers(meta);
       agentState = asRecord(meta[AGENTS_KEY]) ?? {};
+      const agentById = new Map<string, any>((paseoState.agents ?? []).map((agent: any) => [agent?.id, agent]));
+      for (const [agentId, entry] of Object.entries(agentState)) {
+        const live = agentById.get(agentId);
+        if (live && isStaleOpenTurn(live, entry as any, nowMs)) {
+          await updateAgentEntry({
+            client: paseo,
+            workspaceId: mainId,
+            agentId,
+            patch: (current: any) => (isStaleOpenTurn(live, current, nowMs) ? { openTurnId: null, turnStartedAt: null } : null),
+            liveIds: null,
+            lock,
+          });
+          log(`[factory] supervise: cleared stale openTurnId for ${agentId} in ${scope.id}`);
+        }
+      }
       for (const id of Object.keys(register)) {
-        const listed = (paseoState.agents ?? []).some((agent: any) => agent?.id === id && !agent.archivedAt);
-        if (!listed && (await refreshAgent(paseo, id))?.archivedAt) {
+        const listed = agentById.get(id) ?? null;
+        const live = listed && !listed.archivedAt ? listed : await refreshAgent(paseo, id);
+        if (live && (live.archivedAt || !isExplicitScopeWorker(live, scope.id))) {
           await removeWorker({ client: paseo, workspaceId: mainId, workerId: id, lock });
           result.removed.push(id);
           delete register[id];
+          if (!live.archivedAt) {
+            log(`[factory] supervise: pruned non-worker ${id} from ${scope.id} worker register`);
+          }
         }
       }
       for (const [id, entry] of Object.entries(register)) {
@@ -1956,7 +2016,7 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
         const agentEntry = asRecord(agentState[id]);
         const busy =
           (agent && (isBusyStatus(agent.status) || agent.activeTurn !== null && agent.activeTurn !== undefined)) ||
-          openTurnOf(agentEntry) !== null;
+          liveOpenTurnOf(agent, agentEntry, nowMs) !== null;
         if ((typed.state === "running" || typed.state === "stale") && !busy) {
           const interrupted = asRecord(agentEntry?.interrupted);
           const reason = typeof interrupted?.reason === "string" ? (interrupted.reason as string) : null;

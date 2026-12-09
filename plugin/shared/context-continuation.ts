@@ -1,6 +1,6 @@
 import type { CacheWarmth } from "./cache-profiles.js";
 
-export type AttentionReason = "daemon-restart" | "limit" | "failed" | "cold";
+export type AttentionReason = "daemon-restart" | "limit" | "auth" | "failed" | "cold";
 
 export type ContextAction = "continue" | "refresh" | "unavailable";
 
@@ -33,6 +33,7 @@ export function attentionStatus({
 }): string {
   if (reason === "daemon-restart") return "Paseo restarted";
   if (reason === "limit") return "Usage limit reached";
+  if (reason === "auth") return "Authentication failed";
   if (reason === "failed") return "Last reply failed";
   if (freshHint) return "Chat refresh recommended";
   const idle = idleMinutes < 60 ? `${idleMinutes} min` : `${Math.floor(idleMinutes / 60)} h`;

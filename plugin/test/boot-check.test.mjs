@@ -99,7 +99,7 @@ function recoveryWorld(entries, receipts = {}) {
   };
   const agents = [
     { id: "steer", workspaceId: workspace.id, status: "closed", labels: { [LABEL.scope]: SCOPE, [LABEL.role]: "steer", [LABEL.slot]: "A" } },
-    { id: "worker", workspaceId: workspace.id, status: "closed", metadata: { "wsf.worker": { scopeId: SCOPE, task: "Worker task" } } },
+    { id: "worker", workspaceId: workspace.id, status: "closed", labels: { [LABEL.scope]: SCOPE, [LABEL.role]: "worker" } },
   ];
   const writes = [];
   const paseo = {

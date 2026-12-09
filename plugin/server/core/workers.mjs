@@ -17,8 +17,8 @@ export function planWorkerHandover({ agents, scopeId, workspaceId, fromId, fromS
     if (agent.archivedAt || agent.background || !agent.workspaceId) return [];
     const labels = agent.labels ?? {};
     const scope = labels[LABEL.scope] ?? labels[LABEL.repo];
-    if ((labels[LABEL.role] && labels[LABEL.role] !== 'worker') ||
-        (scope && ![scopeId, ...aliases].some((id) => sameScopeId(id, scope)))) return [];
+    if (labels[LABEL.role] !== 'worker' ||
+        !scope || ![scopeId, ...aliases].some((id) => sameScopeId(id, scope))) return [];
     const parent = parentOf(agent);
     const detachedWorker = !parent && agent.workspaceId === workspaceId && scope &&
       labels[LABEL.role] === 'worker' && labels[LABEL.owner] === fromSlot;

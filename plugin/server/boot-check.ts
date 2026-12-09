@@ -13,7 +13,6 @@ import {
 import { isAdvisorSteer } from "./core/config.mjs";
 import { factoryIdentity } from "../shared/auto-checkpoint.js";
 import { RESUME_CLEAR_DEFAULTS, bootResumeReason } from "../shared/idle-cleanup.js";
-import { workerIdentityFromMetadata } from "../shared/supervise.js";
 import { continuedFromId, resolveFactoryLabels, resolveContinuations } from "./core/zerosub.mjs";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
@@ -260,7 +259,7 @@ export async function runBootCheck({
   for (const agent of state.agents ?? []) {
     if (agent?.archivedAt || superseded.has(agent.id)) continue;
     const labels = resolveFactoryLabels(agent, state.agents);
-    const identity = factoryIdentity(labels) ?? workerIdentityFromMetadata(agent);
+    const identity = factoryIdentity(labels);
     if (!identity) continue;
     const scope = byId.get(identity.scopeId) ?? null;
     if (!scope) continue;

@@ -322,12 +322,12 @@ test("the active steer menu lists direct handover targets in slot order with con
     handoverRoute: "GPT-6.2 Sol, High, Work Codex" });
   const items = menu.describeSteerMenu(active, [active, recovery, warmup]);
   assert.deepEqual(items.map((entry) => entry.title ?? entry.kind), [
-    "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown",
+    "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown (Busy (turn running))",
     "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Reset Steer", "separator", "Copy current brief", "Open Factory",
   ]);
   const [busy, eligible, reset] = items;
   assert.deepEqual(busy, {
-    kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown",
+    kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown (Busy (turn running))",
     icon: "ArrowRight", disabled: true, target: { slot: "B", agentId: "steer-b" },
   });
   assert.deepEqual(eligible, {

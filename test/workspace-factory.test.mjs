@@ -934,12 +934,13 @@ test('handover reparents live workers in place and preserves a retry after a par
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
   const addWorker = (fields = {}) => addAgent(world, {
-    title: 'Worker', status: 'running', workspaceId: ws.id, labels: { [PARENT_LABEL]: steers.A.id }, ...fields,
+    title: 'Worker', status: 'running', workspaceId: ws.id,
+    labels: { [PARENT_LABEL]: steers.A.id, [LABEL.role]: 'worker', [LABEL.scope]: FIRMWARE, [LABEL.owner]: 'A' }, ...fields,
   });
   const first = addWorker();
   const second = addWorker();
   const archived = addWorker({ archivedAt: 'now' });
-  const other = addWorker({ labels: { [PARENT_LABEL]: steers.B.id } });
+  const other = addWorker({ labels: { [PARENT_LABEL]: steers.B.id, [LABEL.role]: 'worker', [LABEL.scope]: FIRMWARE, [LABEL.owner]: 'B' } });
   const independent = addWorker({ labels: {} });
   const detached = addWorker({ labels: { [LABEL.role]: 'worker', [LABEL.scope]: FIRMWARE, [LABEL.owner]: 'A' } });
   const workerSpace = addWorkspace(world, { path: '/p/worker-worktree', title: 'Worker checkout', kind: 'worktree' });

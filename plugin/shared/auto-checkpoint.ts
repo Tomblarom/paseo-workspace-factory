@@ -137,15 +137,63 @@ export interface TurnDecision {
   log: string;
 }
 
+/** Grace window for turn.before landing slightly ahead of live Paseo status. */
+export const OPEN_TURN_RACE_MS = 15_000;
+
 /**
  * The turn recorded by turn.before that turn.after has not ended yet, or null.
  * Paseo runs both hooks concurrently, so a slow turn.before can write the id
  * of a turn that turn.after already recorded as lastTurnId; that turn is over.
- * Every busy check reads the open turn through this function.
+ * Boot-check uses this raw marker across daemon restarts; live busy checks use
+ * liveOpenTurnOf so live Paseo status always wins over a stale openTurnId.
  */
 export function openTurnOf(entry: { openTurnId?: unknown; lastTurnId?: unknown } | null | undefined): string | null {
   const id = entry?.openTurnId;
   return typeof id === "string" && id && id !== entry?.lastTurnId ? id : null;
+}
+
+/**
+ * Authoritative open-turn check combining live Paseo state with openTurnId.
+ * Live Paseo wins: closed/error agents are never running, running/initializing/
+ * activeTurn agents always are, and an idle agent only honors openTurnId during
+ * the brief startup race window (OPEN_TURN_RACE_MS) so a dropped turn.after
+ * (e.g. lock timeout) can never permanently brick handover or reset.
+ */
+export function liveOpenTurnOf(
+  agent: { status?: unknown; activeTurn?: unknown } | null | undefined,
+  entry: { openTurnId?: unknown; lastTurnId?: unknown; turnStartedAt?: unknown } | null | undefined,
+  nowMs: number = Date.now(),
+): string | null {
+  const status = typeof agent?.status === "string" ? agent.status.trim().toLowerCase() : null;
+  if (agent?.activeTurn) {
+    const activeId = (agent.activeTurn as { turnId?: unknown } | null)?.turnId;
+    return typeof activeId === "string" && activeId ? activeId : (openTurnOf(entry) ?? "live");
+  }
+  if (status === "running") {
+    return openTurnOf(entry) ?? "live";
+  }
+  if (status === "initializing" || status === "closed" || status === "error") {
+    return null;
+  }
+  const open = openTurnOf(entry);
+  if (!open) return null;
+  if (status === "idle") {
+    const startedMs = typeof entry?.turnStartedAt === "string" ? Date.parse(entry.turnStartedAt) : NaN;
+    if (!Number.isFinite(startedMs)) return null;
+    return nowMs - startedMs < OPEN_TURN_RACE_MS ? open : null;
+  }
+  return open;
+}
+
+/** True when entry holds a stale openTurnId that disagrees with live Paseo status. */
+export function isStaleOpenTurn(
+  agent: { status?: unknown; activeTurn?: unknown } | null | undefined,
+  entry: { openTurnId?: unknown; lastTurnId?: unknown; turnStartedAt?: unknown } | null | undefined,
+  nowMs: number = Date.now(),
+): boolean {
+  const open = openTurnOf(entry);
+  if (!open) return false;
+  return liveOpenTurnOf(agent, entry, nowMs) === null;
 }
 
 /**

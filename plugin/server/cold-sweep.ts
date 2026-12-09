@@ -31,7 +31,6 @@ import { randomUUID } from "node:crypto";
 import { AgentBusyError, agentContextInputs, hasActiveAgentWork } from "./agent-context.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
 import { projectAgentContext, type CacheWarmth } from "../shared/steer-state.js";
-import { workerIdentityFromMetadata } from "../shared/supervise.js";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 
@@ -866,7 +865,7 @@ export async function collectColdAgents(
   for (const scope of lookup.scopes) lookup.byId.set(scope.id, scope);
   const cold: ColdAgent[] = [];
   for (const agent of state.agents ?? []) {
-    const identity = cleanupIdentity(agent?.labels ?? null) ?? workerIdentityFromMetadata(agent);
+    const identity = cleanupIdentity(agent?.labels ?? null);
     if (!identity) continue;
     const scope = lookup.byId.get(identity.scopeId) ?? null;
     const reads = scope ? scopeReads(scope) : null;

@@ -19,7 +19,7 @@ export const factoryWorkspaceActivity = defineRpc({
       state: z.enum(["recorded", "confirmed", "uncertain", "pending", "blocked", "delivered"]),
       reason: z.enum([
         "slot-changed", "holder-replaced", "steer-created", "worker-created", "context-cleared", "context-compacted",
-        "context-rewound", "renewal-unconfirmed", "clear-reserved", "clear-attempt-unconfirmed", "daemon-restart", "provider-limit", "turn-failed",
+        "context-rewound", "renewal-unconfirmed", "clear-reserved", "clear-attempt-unconfirmed", "daemon-restart", "provider-limit", "auth-failed", "turn-failed",
         "brief-staged", "delivery-queued", "waiting-for-renewal", "delivery-unconfirmed", "delivery-blocked",
         "delivery-blocked-after-attempt", "dispatch-acknowledged", "takeover-recorded", "assignment-recorded", "assignment-report-delivered",
         "worker-completed", "worker-partial", "worker-blocked", "worker-interrupted", "worker-stale", "worker-update", "wake-recorded",

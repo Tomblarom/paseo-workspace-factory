@@ -27,7 +27,7 @@ interface AttentionRow {
 }
 
 function isAttentionReason(value: unknown): value is AttentionReason {
-  return value === "daemon-restart" || value === "limit" || value === "failed" || value === "cold";
+  return value === "daemon-restart" || value === "limit" || value === "auth" || value === "failed" || value === "cold";
 }
 
 /**

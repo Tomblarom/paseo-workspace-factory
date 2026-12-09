@@ -12,7 +12,7 @@ import {
   QUOTA_DEFAULTS,
   isDrainMarkerActive as coreIsDrainMarkerActive,
 } from "./defaults.mjs";
-import { openTurnOf } from "./auto-checkpoint.js";
+import { liveOpenTurnOf } from "./auto-checkpoint.js";
 
 /** Agent metadata key carrying the immutable worker facts (plugin-owned). */
 export const WORKER_METADATA_KEY = "wsf.worker";
@@ -168,18 +168,20 @@ export function steerWakeResponse(args: {
   entry: {
     openTurnId?: unknown;
     lastTurnId?: unknown;
+    turnStartedAt?: unknown;
     lastTurnEndedAt?: unknown;
     outcome?: unknown;
   } | null | undefined;
   status: string | null | undefined;
   lastWakeAt: string | null | undefined;
+  nowMs?: number;
 }): SteerWakeResponse {
   const wakeMs = typeof args.lastWakeAt === "string" ? Date.parse(args.lastWakeAt) : NaN;
   if (!Number.isFinite(wakeMs)) return "answered";
   const entry = args.entry ?? null;
   const endMs = typeof entry?.lastTurnEndedAt === "string" ? Date.parse(entry.lastTurnEndedAt) : NaN;
   if (Number.isFinite(endMs) && endMs > wakeMs && entry?.outcome === "completed") return "answered";
-  if (openTurnOf(entry) !== null) return "busy";
+  if (liveOpenTurnOf({ status: args.status }, entry, args.nowMs) !== null) return "busy";
   if (args.status === "running" || args.status === "initializing") return "busy";
   return "unanswered";
 }

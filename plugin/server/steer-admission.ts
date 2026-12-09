@@ -7,6 +7,7 @@ import { ACCOUNT_METADATA_KEY, continuationOrigin, continuedFromId, resolveFacto
 import { discoveredRepoPublic, steerTitleSlot } from "./core/discovery.mjs";
 import { createGh, getRepo, parseRepoInput } from "./core/github.mjs";
 import type { QuotaConfirmation } from "../shared/factory.js";
+import { isAuthFailure } from "../shared/idle-cleanup.js";
 import { getQuotaSampledAt, getQuotaSnapshot } from "./quota.js";
 import { resolveZerosub, type ZerosubSource } from "./zerosub-runtime.js";
 
@@ -149,6 +150,18 @@ export function quotaAdmission(agent: any, entry: any, observed: AdmissionSnapsh
   const poolEntry = quotaEntry(snapshot, pool);
   const known = accountId ? accountPct !== null : quotaPct(poolEntry) !== null ||
     Number.isFinite(poolEntry?.weeklyPct) || poolEntry?.unlimited === true;
+  const authBlocked = entry?.needsResume?.reason === "auth" ||
+    (entry?.interrupted?.outcome === "failed" && isAuthFailure(entry?.interrupted?.error));
+  if (authBlocked) {
+    return {
+      confirmation: "depleted" as QuotaConfirmation,
+      allowed: false,
+      pendingMove: false,
+      reason: "authentication failed",
+      pool, accountId,
+      resetAt: null,
+    };
+  }
   const ownLimit = entry?.quotaLimit ?? (entry?.needsResume?.reason === "limit" ? entry.needsResume : null);
   const successAt = accountId ? quotaSuccessAt(agent, entry, accountId, provider, model) : Number.NaN;
   const limitApplies = (limit: any, shared = false) => {

@@ -293,9 +293,10 @@ export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): Ste
       disabled: true, target: null,
     });
   }
-  for (const { slot, agentId, eligible, context, route } of destinations) {
+  for (const { slot, agentId, eligible, reason, context, route } of destinations) {
+    const base = `Handover to Steer ${slot} · ${context.state} · ${route}`;
     items.push({
-      kind: "handover", id: `handover-${agentId}`, title: `Handover to Steer ${slot} · ${context.state} · ${route}`,
+      kind: "handover", id: `handover-${agentId}`, title: !eligible && reason ? `${base} (${reason})` : base,
       icon: "ArrowRight", disabled: !eligible, target: { slot, agentId },
     });
   }

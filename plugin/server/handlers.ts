@@ -122,11 +122,10 @@ import { formatSteerQuota, shapeWorkspaceResources, type WorkspaceResources } fr
 import { withLock, workspaceLockName, withWorkspaceLock } from "./core/lock.mjs";
 import { readZerosubStateSafe, resolveZerosub, zerosubAccountAliases, type ZerosubSource } from "./zerosub-runtime.js";
 import { readZerosubState } from "./core/zerosub.mjs";
-import { workerIdentityFromMetadata } from "../shared/supervise.js";
-import { filterStaleWorkerEvents } from "./worker-wakes.js";
+import { filterStaleWorkerEvents, isExplicitScopeWorker } from "./worker-wakes.js";
 import { loadCatalog } from "./models-rpc.js";
 import { applySteerSettings, previewSteerSettings, revertSteerSettings } from "./steer-settings.js";
-import { openTurnOf } from "../shared/auto-checkpoint.js";
+import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 
 function workspaceIdFromAddress(address: string): string | null {
   const prefixed = address.match(/^(?:workspace|worktree)\s*:\s*(.+)$/i);
@@ -135,9 +134,9 @@ function workspaceIdFromAddress(address: string): string | null {
   return null;
 }
 
-/** Scope id of one agent snapshot: scope/repo labels, else worker metadata. */
+/** Scope id of one agent snapshot from explicit Factory scope/repo labels. */
 function agentScopeId(agent: any): string | null {
-  const id = agent?.labels?.[LABEL.scope] ?? agent?.labels?.[LABEL.repo] ?? workerIdentityFromMetadata(agent)?.scopeId;
+  const id = agent?.labels?.[LABEL.scope] ?? agent?.labels?.[LABEL.repo];
   return typeof id === "string" && id ? id : null;
 }
 
@@ -1217,7 +1216,7 @@ export async function finishQueuedSwitch(
   if (!request || await delivery.isFactoryPaused?.()) return false;
   const entry = metadata[AGENTS_KEY]?.[request.fromId];
   const holder = (await paseo.agents.ref(request.fromId).refresh())?.agent;
-  const turn = holder?.activeTurn?.turnId ?? openTurnOf(entry);
+  const turn = liveOpenTurnOf(holder, entry);
   const laterTurnEnded = entry?.lastTurnId !== request.turnId && Date.parse(entry?.lastTurnEndedAt) >= Date.parse(request.requestedAt);
   const discard = async (reason: string) => {
     await withWorkspaceLock(workspaceId, async (held: { verify(): void }) => {
@@ -1504,9 +1503,9 @@ export async function getWorkers(
       text: (formatWorkersPruneText as any)(scopeId, epoch, pruned.removed.length, { applied: true }),
     };
   }
-  const liveIds = new Set((discovery.agents ?? []).map((agent: any) => agent.id));
+  const agentById = new Map<string, any>((discovery.agents ?? []).map((agent: any) => [agent.id, agent]));
   const report = (workersReport as any)((readWorkers as any)(discovery.mainWorkspace?.metadata ?? null))
-    .filter(({ id }: any) => liveIds.has(id));
+    .filter(({ id }: any) => isExplicitScopeWorker(agentById.get(id), scopeId));
   return {
     scope: scopeId,
     epoch,

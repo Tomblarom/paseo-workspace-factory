@@ -57,6 +57,7 @@ const descriptions: Record<ActivityEvent["reason"], string> = {
   "clear-attempt-unconfirmed": "Context clear attempt unconfirmed.",
   "daemon-restart": "Recovery needed after a daemon restart.",
   "provider-limit": "Recovery needed after a provider limit.",
+  "auth-failed": "Recovery needed after an authentication error.",
   "turn-failed": "Recovery needed after a failed turn.",
   "brief-staged": "Brief staged in the composer queue.",
   "delivery-queued": "Brief queued for delivery.",

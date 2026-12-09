@@ -617,7 +617,7 @@ test("sendScopeWake auto-resumes a flagged steer instead of the wake text", asyn
     labels: { [LABEL.repo]: REPO, [LABEL.role]: "steer", [LABEL.slot]: "A", [LABEL.scope]: REPO },
   });
   const workerId = "worker-1";
-  addAgent(world, { id: workerId, workspaceId: ws.id });
+  addAgent(world, { id: workerId, workspaceId: ws.id, labels: { [LABEL.scope]: REPO, [LABEL.role]: "worker", [LABEL.owner]: "A" } });
   world.workspaces[0].metadata[WORKERS_KEY] = {
     [workerId]: {
       task: "do it",
@@ -696,7 +696,7 @@ test("sendScopeWake without health information and without a recovery flag sends
     labels: { [LABEL.repo]: REPO, [LABEL.role]: "steer", [LABEL.slot]: "A", [LABEL.scope]: REPO },
   });
   const workerId = "worker-1";
-  addAgent(world, { id: workerId, workspaceId: ws.id });
+  addAgent(world, { id: workerId, workspaceId: ws.id, labels: { [LABEL.scope]: REPO, [LABEL.role]: "worker", [LABEL.owner]: "A" } });
   const register = () => ({
     [workerId]: {
       task: "do it",

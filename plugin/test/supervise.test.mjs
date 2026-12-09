@@ -289,7 +289,7 @@ test("supervision settings: host scope, enabled by default", () => {
 // agent.create.after: registration plus immutable metadata.
 // ---------------------------------------------------------------------------
 
-test("create.after registers steer-started agents as running with metadata", async () => {
+test("create.after registers explicit wsf.role=worker agents as running without shadow metadata", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
   const worker = addWorker(world, ws, { title: "PWM worker" });
@@ -300,15 +300,13 @@ test("create.after registers steer-started agents as running with metadata", asy
     { id: worker.id, parentAgentId: steers.A.id, background: false },
     depsOf(),
   );
-  assert.deepEqual(result, { ok: true, action: "registered", scopeId: REPO, epoch: 3, startedBy: "A", metaWritten: true });
+  assert.deepEqual(result, { ok: true, action: "registered", scopeId: REPO, epoch: 3, startedBy: "A", metaWritten: false });
   const written = world.workspaces[0].metadata[WORKERS_KEY][worker.id];
   assert.equal(written.state, "running");
   assert.equal(written.task, "Fix the PWM table");
   assert.equal(written.startedBy, "A");
   assert.equal(written.epoch, 3);
-  assert.deepEqual(world.agents.find((a) => a.id === worker.id).metadata[WORKER_METADATA_KEY], {
-    scopeId: REPO, startedBy: "A", epoch: 3, task: "Fix the PWM table",
-  });
+  assert.equal(world.agents.find((a) => a.id === worker.id).metadata[WORKER_METADATA_KEY], undefined);
 });
 
 test("create.after retries a busy workspace lock and preserves a result captured before registration", async () => {
@@ -332,7 +330,7 @@ test("create.after retries a busy workspace lock and preserves a result captured
   assert.equal(tracked.task, "Late registration");
 });
 
-test("create.after skips background agents and non-steer parents", async () => {
+test("create.after skips background agents and unlabeled non-workers (no auto-capture)", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
   const paseo = fakeClient(world);
@@ -341,19 +339,21 @@ test("create.after skips background agents and non-steer parents", async () => {
     (await supervise.runCreateAfter(paseo, { id: bg.id, parentAgentId: steers.A.id, background: true }, depsOf())).action,
     "skip",
   );
-  const orphan = addWorker(world, ws);
-  assert.equal((await supervise.runCreateAfter(paseo, { id: orphan.id, parentAgentId: null, background: false }, depsOf())).reason, "no-parent");
-  const sub = addWorker(world, ws);
-  const parentWorker = addWorker(world, ws);
-  assert.equal((await supervise.runCreateAfter(paseo, { id: sub.id, parentAgentId: parentWorker.id, background: false }, depsOf())).reason, "parent-not-steer");
-  const foreign = addAgent(world, { title: "Steer X", workspaceId: ws.id, labels: { [LABEL.role]: "steer", [LABEL.slot]: "X" } });
-  const foreignChild = addWorker(world, ws);
-  assert.equal((await supervise.runCreateAfter(paseo, { id: foreignChild.id, parentAgentId: foreign.id, background: false }, depsOf())).reason, "parent-not-steer");
+  const unlabeled = addAgent(world, { title: "Steer A", workspaceId: "wks_other", labels: {} });
+  assert.equal(
+    (await supervise.runCreateAfter(paseo, { id: unlabeled.id, parentAgentId: steers.A.id, background: false }, depsOf())).reason,
+    "not-explicit-worker",
+  );
+  const foreignSteer = addAgent(world, { title: "Steer G", workspaceId: "wks_other", labels: { [LABEL.role]: "steer", [LABEL.slot]: "G" } });
+  assert.equal(
+    (await supervise.runCreateAfter(paseo, { id: foreignSteer.id, parentAgentId: steers.A.id, background: false }, depsOf())).reason,
+    "not-explicit-worker",
+  );
   assert.ok(!world.workspaces[0].metadata[WORKERS_KEY], "no register writes for skipped agents");
   assert.equal((await supervise.runCreateAfter(paseo, { id: bg.id, parentAgentId: steers.A.id, background: false }, depsOf({ settings: settings({ enabled: false }) }))).action, "disabled");
 });
 
-test("create.after never overwrites worker metadata and falls back for excerpts", async () => {
+test("create.after falls back for excerpts and never overwrites existing metadata", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
   const paseo = fakeClient(world);
@@ -361,7 +361,6 @@ test("create.after never overwrites worker metadata and falls back for excerpts"
   const result = await supervise.runCreateAfter(paseo, { id: fixed.id, parentAgentId: steers.A.id, background: false }, depsOf());
   assert.equal(result.metaWritten, false);
   assert.deepEqual(world.agents.find((a) => a.id === fixed.id).metadata[WORKER_METADATA_KEY].task, "original");
-  // No timeline: the title becomes the excerpt; without a title it stays empty.
   assert.equal(world.workspaces[0].metadata[WORKERS_KEY][fixed.id].task, "Later title");
   const untitled = addWorker(world, ws, { title: null });
   await supervise.runCreateAfter(paseo, { id: untitled.id, parentAgentId: steers.B.id, background: false }, depsOf());
@@ -437,27 +436,30 @@ test("a worker result without a CHECKPOINT label routes normally and a missing b
   assert.match(sendsTo(world, steers.A.id)[2], /interrupted.*whether the worker can continue/);
 });
 
-test("a worker registered through create.after wakes the active steer without wsf labels", async () => {
+test("unlabeled child agents never get supervised or wake the steer (explicit worker contract)", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
   const paseo = fakeClient(world);
-  const worker = addWorker(world, ws, {
+  const phantom = addAgent(world, {
+    title: "Steer A",
+    workspaceId: "wks_other",
     labels: {},
-    parentAgentId: steers.A.id,
+    metadata: { [WORKER_METADATA_KEY]: { scopeId: REPO, startedBy: "A", epoch: 3, task: "legacy" } },
   });
-  await supervise.runCreateAfter(paseo, { id: worker.id, parentAgentId: steers.A.id }, depsOf());
-  assert.equal(worker.metadata[WORKER_METADATA_KEY].scopeId, REPO);
-  assert.deepEqual(worker.labels, {});
+  assert.equal((await supervise.runCreateAfter(paseo, { id: phantom.id, parentAgentId: steers.A.id }, depsOf())).reason, "not-explicit-worker");
+  assert.equal((await turnedOut(world, phantom, { assistant: "Normal reply to user without checkpoint." })).reason, "not-worker");
+  assert.equal(sendsTo(world, steers.A.id).length, 0);
+
+  // Explicit worker still wakes the active steer once per turnId (no duplicate wakes).
+  const explicit = addWorker(world, ws);
   ws.metadata[METADATA_KEY].activeSteer = "B";
-  const result = await turnedOut(world, worker, { assistant: checkpointOf("t", "done") });
-  assert.equal(result.event, "checkpoint-done");
-  assert.equal(result.state, "done");
-  assert.equal(result.action, "sent");
-  assert.equal(result.target, steers.B.id);
-  assert.ok(ws.metadata[WORKERS_KEY][worker.id].lastWakeAt);
-  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake, null);
-  const unlabelled = addWorker(world, ws, { labels: {} });
-  assert.equal((await turnedOut(world, unlabelled, { assistant: checkpointOf("u", "done") })).reason, "not-worker");
+  const first = await turnedOut(world, explicit, { turnId: "t-done", assistant: checkpointOf("t", "done") });
+  assert.equal(first.action, "sent");
+  assert.equal(first.target, steers.B.id);
+  const duplicate = await turnedOut(world, explicit, { turnId: "t-done", assistant: checkpointOf("t", "done") });
+  assert.equal(duplicate.action, "skipped");
+  assert.equal(duplicate.reason, "duplicate-turn");
+  assert.equal(sendsTo(world, steers.B.id).length, 1);
 });
 
 test("a failed worker wake stays queued and flush delivers it after recovery", async () => {
@@ -1529,7 +1531,7 @@ test("answered and busy steers stop failover; fresh wakes wait", async () => {
   };
   assert.equal((await supervise.runFailoverCheck(paseo, scope, depsOf())).action, "answered");
   world.workspaces[0].metadata[AGENTS_KEY][steers.A.id] = {
-    lastTurnEndedAt: at(NOW - 30 * MIN), outcome: "completed", openTurnId: "t9", turnStartedAt: at(NOW - 2 * MIN),
+    lastTurnEndedAt: at(NOW - 30 * MIN), outcome: "completed", openTurnId: "t9", turnStartedAt: at(NOW - 5_000),
   };
   assert.equal((await supervise.runFailoverCheck(paseo, scope, depsOf())).action, "busy");
   world.workspaces[0].metadata[AGENTS_KEY][steers.A.id] = {
@@ -1538,6 +1540,11 @@ test("answered and busy steers stop failover; fresh wakes wait", async () => {
   const waiting = await supervise.runFailoverCheck(paseo, scope, depsOf({ nowMs: NOW - 5 * MIN, nowIso: at(NOW - 5 * MIN) }));
   assert.equal(waiting.action, "wait");
   assert.equal(world.calls.filter((c) => c[0] === "agent.send").length, 0);
+  // Stale openTurnId past the startup race window on an idle steer does NOT block failover.
+  world.workspaces[0].metadata[AGENTS_KEY][steers.A.id] = {
+    lastTurnEndedAt: at(NOW - 30 * MIN), outcome: "completed", openTurnId: "t-stale", turnStartedAt: at(NOW - 2 * MIN),
+  };
+  assert.notEqual((await supervise.runFailoverCheck(paseo, scope, depsOf())).action, "busy");
 });
 
 test("external failover walks domain then hub and preserves the source authority", async () => {
@@ -2319,4 +2326,69 @@ test("boot finished queues post-boot wakes while all accounts are exhausted", as
   assert.equal(result.wakes[0].reason, "wait-reset");
   assert.equal(sendsTo(world, steers.A.id).length, 0);
   assert.ok(world.workspaces[0].metadata[WORKERS_KEY][worker.id].pendingWake, "interrupted news queued");
+});
+
+test("watchdog prunes zombie non-workers and clears stale openTurnId on idle steers", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const zombie = addAgent(world, { title: "Steer G", workspaceId: "wks_other", labels: {} });
+  const realWorker = addWorker(world, ws);
+  ws.metadata[WORKERS_KEY] = {
+    [zombie.id]: entry("done", "phantom"),
+    [realWorker.id]: entry("running", "real"),
+  };
+  ws.metadata[AGENTS_KEY] = {
+    [steers.B.id]: { openTurnId: "stuck-turn", turnStartedAt: at(NOW - 10 * MIN), lastTurnId: "prev-turn", lastTurnEndedAt: at(NOW - 12 * MIN) },
+  };
+  const result = await supervise.watchdogScan(fakeClient(world), depsOf());
+  assert.deepEqual(result.removed, [zombie.id]);
+  assert.equal(ws.metadata[WORKERS_KEY][zombie.id], undefined);
+  assert.ok(ws.metadata[WORKERS_KEY][realWorker.id]);
+  assert.equal(ws.metadata[AGENTS_KEY][steers.B.id].openTurnId, null);
+  assert.equal(ws.metadata[AGENTS_KEY][steers.B.id].turnStartedAt, null);
+});
+
+test("hub escalation skips error/401 hub steer, fails over to standby hub steer, and stops at circuit breaker", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world, { checkpoint: { task: "ship it", tests: [], blockers: [], next: null } });
+  const worker = addWorker(world, ws);
+  steers.B.archivedAt = steers.C.archivedAt = at(NOW);
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("interrupted", "lost", { lastWakeAt: at(NOW - 11 * MIN) }) };
+  ws.metadata[AGENTS_KEY] = { [steers.A.id]: { lastTurnEndedAt: at(NOW - 20 * MIN), outcome: "completed" } };
+
+  const hubWs = addWorkspace(world, {
+    metadata: { [METADATA_KEY]: { main: true, activeSteer: "C", epoch: 1, scope: { id: "ari-code", kind: "hub", locator: "ari-code" } } },
+  });
+  const hubC = addAgent(world, {
+    title: "Steer C",
+    workspaceId: hubWs.id,
+    status: "error",
+    labels: { [LABEL.scope]: "ari-code", [LABEL.role]: "steer", [LABEL.slot]: "C" },
+  });
+  const hubE = addAgent(world, {
+    title: "Steer E",
+    workspaceId: hubWs.id,
+    status: "idle",
+    labels: { [LABEL.scope]: "ari-code", [LABEL.role]: "steer", [LABEL.slot]: "E" },
+  });
+  hubWs.metadata[AGENTS_KEY] = {
+    [hubC.id]: { needsResume: { reason: "auth", at: at(NOW - 5 * MIN) }, interrupted: { at: at(NOW - 5 * MIN), outcome: "failed", error: "401 Unauthorized: Invalid API key" } },
+  };
+  const paseo = fakeClient(world);
+  const scope = { id: REPO, workspaceId: ws.id };
+
+  // First check skips errored/401 Hub Steer C and escalates to healthy standby Hub Steer E.
+  const first = await supervise.runFailoverCheck(paseo, scope, depsOf());
+  assert.equal(first.action, "failover");
+  assert.equal(first.to.kind, "hub");
+  assert.equal(first.to.steerId, hubE.id);
+  assert.equal(sendsTo(world, hubC.id).length, 0);
+  assert.equal(sendsTo(world, hubE.id).length, 1);
+
+  // After answer window expires (15m watchdog > 10m answer window), circuit breaker stops repeat spam.
+  const second = await supervise.runFailoverCheck(paseo, scope, depsOf({ nowMs: NOW + 15 * MIN, nowIso: at(NOW + 15 * MIN) }));
+  assert.equal(second.action, "none");
+  assert.equal(second.reason, "escalation-exhausted");
+  assert.equal(sendsTo(world, hubC.id).length, 0);
+  assert.equal(sendsTo(world, hubE.id).length, 1);
 });

@@ -27,7 +27,7 @@ import {
   needsResumeForFailedTurn,
   scanCleanupEvidence,
 } from "../shared/idle-cleanup.js";
-import { firstUserText, workerIdentityFromMetadata } from "../shared/supervise.js";
+import { firstUserText } from "../shared/supervise.js";
 import { decideAssignmentReport } from "../shared/assignment-report.js";
 import { ASSIGNMENT_KEY } from "./core/assign.mjs";
 import { extractTurnUsage, getQuotaSnapshot, mergeTurnUsage } from "./quota.js";
@@ -141,7 +141,6 @@ async function runTurnBefore(payload: TurnBeforePayload, paseo: any, deps: TurnH
   if (!identity && continuedFromId(agent)) {
     identity = factoryIdentity(resolveFactoryLabels(agent, await readPaseoAgents(paseo)));
   }
-  identity ??= workerIdentityFromMetadata(agent);
   if (!identity) return;
   paseoState ??= await readPaseoState(paseo);
   const scope: any = listScopes(paseoState).find((s: any) => s.id === identity.scopeId) ?? null;
@@ -196,7 +195,7 @@ async function withWorkspaceLockRetry(
   fn: (held: { verify: () => void }) => Promise<any>,
   deps: TurnHookDeps,
 ): Promise<any> {
-  const lock = lockOf(deps);
+  const lock = lockOf(deps, 10_000);
   const name = (workspaceLockName as unknown as (id: string) => string)(mainId);
   return lock(name, fn);
 }
@@ -334,7 +333,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   }
   const labels = factoryIdentity(agent.labels ?? null) ? agent.labels :
     continuedFromId(agent) ? resolveFactoryLabels(agent, await readPaseoAgents(paseo)) : null;
-  const identity = factoryIdentity(labels) ?? workerIdentityFromMetadata(agent);
+  const identity = factoryIdentity(labels);
   if (!identity) return;
   if (!factoryIdentity(agent.labels ?? null) && continuedFromId(agent)) {
     try {
@@ -611,7 +610,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   await reportAssignment({ paseo, mainId, scopeId: scope.id, agentId, identity, kind, block, lastAnswer,
     epoch: wsf.epoch, config, deps });
 
-  if (needsResumePatch?.needsResume && (needsResumePatch.needsResume as any).reason === "limit") {
+  const failoverReason = needsResumePatch?.needsResume ? (needsResumePatch.needsResume as any).reason : null;
+  if (failoverReason === "limit" || failoverReason === "auth") {
     try {
       const settings = (await deps.getSupervisionSettings?.()) ?? {
         enabled: true,
@@ -621,17 +621,24 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
         staleMinutes: 60,
         maxAutoResumes: 2,
       };
-      await requestQuotaFailover(paseo, mainId, agentId, "provider limit on the active steer", agent.provider ?? "", {
-        settings,
-        zerosub: deps.zerosub,
-        getZerosub: deps.getZerosub,
-        getConfig: deps.getConfig,
-        delivery: deps.delivery,
-        lock: deps.lock,
-      });
+      await requestQuotaFailover(
+        paseo,
+        mainId,
+        agentId,
+        failoverReason === "auth" ? "authentication failed on the active steer" : "provider limit on the active steer",
+        agent.provider ?? "",
+        {
+          settings,
+          zerosub: deps.zerosub,
+          getZerosub: deps.getZerosub,
+          getConfig: deps.getConfig,
+          delivery: deps.delivery,
+          lock: deps.lock,
+        },
+      );
     } catch (error) {
       console.error(
-        `[factory] turn hook: limit failover failed (${error instanceof Error ? error.message : String(error)})`,
+        `[factory] turn hook: ${failoverReason} failover failed (${error instanceof Error ? error.message : String(error)})`,
       );
     }
   }

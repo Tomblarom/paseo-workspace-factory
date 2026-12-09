@@ -25,7 +25,7 @@ import {
   type CleanupSettings,
 } from "../shared/idle-cleanup.js";
 import { agentContextInputs } from "./agent-context.js";
-import { openTurnOf } from "../shared/auto-checkpoint.js";
+import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
 import { projectSteer, type SteerMembership } from "../shared/steer-state.js";
 import { steerRouteNames } from "../shared/model-label.js";
@@ -201,7 +201,7 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
     const status = typeof agent.status === "string" ? agent.status : null;
     const permissionNeeded =
       Array.isArray(agent.pendingPermissions) && agent.pendingPermissions.length > 0;
-    const openTurn = status !== "closed" && openTurnOf(entry) !== null;
+    const openTurn = liveOpenTurnOf(agent, entry, nowMs) !== null;
     const confirmedRaw = asRecord(entry?.settingsConfirmed);
     const confirmed = confirmedRaw &&
         (typeof confirmedRaw.provider === "string" || typeof confirmedRaw.model === "string")
@@ -217,7 +217,7 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
     const context = agentContextInputs(agent, entry, settings, deps.zerosub ?? null, nowMs, paseoState.providers);
     const { provider, model, lastTurnEndedAt, cleanedAfter, liveThinking, liveSpeed, liveSessionId, baseline } = context;
     const needsResume = isNeedsResumeReason(asRecord(entry?.needsResume)?.reason)
-      ? ((asRecord(entry?.needsResume)?.reason as "daemon-restart" | "limit" | "failed" | "cold"))
+      ? ((asRecord(entry?.needsResume)?.reason as "daemon-restart" | "limit" | "auth" | "failed" | "cold"))
       : null;
     const refreshed = asRecord(actionFact(entry, "refreshed"));
     const replacementReset = refreshed?.mode === "new-agent" &&
@@ -266,8 +266,9 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
     const action = readSteerAction(entry);
     const active = agent.id === activeHolder;
     let activationEpoch: number | null = null;
+    const titleHasActiveMarker = typeof agent.title === "string" && agent.title.trimStart().startsWith("▷");
     if (reads.epoch !== null && !agent.background && !parentOf(agent) && agent.workspaceId === reads.mainId) {
-      if (active || reads.activeSteer && slot !== reads.activeSteer) activationEpoch = reads.epoch;
+      if ((active && !titleHasActiveMarker) || (reads.activeSteer && slot !== reads.activeSteer)) activationEpoch = reads.epoch;
       if (active && action?.kind === "activate" && action.epoch === reads.epoch && action.phase !== "done" && reads.epoch > 0) {
         activationEpoch = reads.epoch - 1;
       }

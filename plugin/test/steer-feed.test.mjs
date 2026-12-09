@@ -206,12 +206,21 @@ test("recovery flags, operations and open turns map to faces", () => {
         entries: {
           "steer-a": { ...TURN, needsResume: { reason: "daemon-restart", at: iso(NOW - MIN) } },
           "steer-b": { ...TURN },
-          "steer-c": { ...TURN, openTurnId: "turn-1", turnStartedAt: iso(NOW - MIN), action: { kind: "cleanup", wakeId: "c", phase: "renewing", cleanup: { kind: "compact", at: iso(NOW - MIN) } } },
+          "steer-c": { ...TURN, openTurnId: "turn-1", turnStartedAt: iso(NOW - 5_000), action: { kind: "cleanup", wakeId: "c", phase: "renewing", cleanup: { kind: "compact", at: iso(NOW - MIN) } } },
         },
       },
     ),
   );
   assert.deepEqual(rows.map((row) => [row.slot, row.state]), [["A", "needs-resume"], ["B", "waiting"], ["C", "running"]]);
+  // Live Paseo idle beats a stale openTurnId past the startup race window.
+  const staleOpen = feed(
+    paseoState([agent("steer-a", { title: "▷ Steer A" })], {
+      entries: { "steer-a": { ...TURN, openTurnId: "stale-turn", turnStartedAt: iso(NOW - 2 * MIN) } },
+    }),
+  );
+  assert.equal(staleOpen[0].state, "warm");
+  assert.equal(staleOpen[0].activationEpoch, null);
+  assert.equal(staleOpen[0].activationMarkerOnly, false);
   const interrupted = feed(
     paseoState([agent("steer-a")], { entries: { "steer-a": { ...TURN, interrupted: { at: iso(NOW - MIN), outcome: "canceled" } } } }),
   );

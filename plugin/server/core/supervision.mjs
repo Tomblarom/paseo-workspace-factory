@@ -416,7 +416,7 @@ export function isStaleWake(wakeEpoch, currentEpoch) {
  * slot: a slot appears once (its first entry in the final order), so no
  * duplicate candidate is asked twice.
  */
-export function failoverChain({ steers = [], activeSlot = null, interruptedIds = [], advisorIds = [], domainSteer = null, hubSteer = null, failingPool = null } = {}) {
+export function failoverChain({ steers = [], activeSlot = null, interruptedIds = [], advisorIds = [], domainSteer = null, domainSteers = null, hubSteer = null, hubSteers = null, failingPool = null } = {}) {
   const interrupted = new Set(interruptedIds ?? []);
   const advisors = new Set(advisorIds ?? []);
   const live = (steers ?? [])
@@ -437,8 +437,19 @@ export function failoverChain({ steers = [], activeSlot = null, interruptedIds =
     seenSlots.add(key);
     chain.push({ kind: 'steer', slot: s.slot, steerId: s.id });
   }
-  if (domainSteer?.steerId && !advisors.has(domainSteer.steerId)) chain.push({ kind: 'domain', steerId: domainSteer.steerId, scopeId: domainSteer.scopeId ?? null });
-  if (hubSteer?.steerId && !advisors.has(hubSteer.steerId)) chain.push({ kind: 'hub', steerId: hubSteer.steerId, scopeId: hubSteer.scopeId ?? null });
+  const seenRemote = new Set();
+  const domainList = Array.isArray(domainSteers) ? domainSteers : domainSteer ? [domainSteer] : [];
+  for (const d of domainList) {
+    if (!d?.steerId || advisors.has(d.steerId) || seenRemote.has(d.steerId)) continue;
+    seenRemote.add(d.steerId);
+    chain.push({ kind: 'domain', steerId: d.steerId, scopeId: d.scopeId ?? null });
+  }
+  const hubList = Array.isArray(hubSteers) ? hubSteers : hubSteer ? [hubSteer] : [];
+  for (const h of hubList) {
+    if (!h?.steerId || advisors.has(h.steerId) || seenRemote.has(h.steerId)) continue;
+    seenRemote.add(h.steerId);
+    chain.push({ kind: 'hub', steerId: h.steerId, scopeId: h.scopeId ?? null });
+  }
   return chain;
 }
 
@@ -479,6 +490,10 @@ export async function updateWorkerEntry({ client, workspaceId, workerId, patch =
     if (event === null && entryPatch === null) return state[workerId] ?? null;
     if (event !== null) {
       state = applyWorkerEvent(state, workerId, event, eventDetails);
+      if (entryPatch && entryPatch.remove !== true && state[workerId]) {
+        const { remove: _remove, ...rest } = entryPatch;
+        state[workerId] = clipWorkerEntry({ ...state[workerId], ...rest });
+      }
     } else if (entryPatch.remove === true) {
       delete state[workerId];
     } else {

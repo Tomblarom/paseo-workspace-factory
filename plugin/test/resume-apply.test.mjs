@@ -341,8 +341,8 @@ function interruptedWorker({ minutes = 8, tokens = 2000, native = false } = {}) 
   return { world, ws, worker, discovery, paseo: fakeClient(world) };
 }
 
-test("interrupted worker resume reuses a small, warm native worker and sends its brief", async () => {
-  const { world, ws, worker, discovery, paseo } = interruptedWorker({ minutes: 1, native: true });
+test("interrupted worker resume reuses a small, warm explicit worker and sends its brief", async () => {
+  const { world, ws, worker, discovery, paseo } = interruptedWorker({ minutes: 1 });
   const applied = await resumeApply.applyResume(paseo, { workspaceId: ws.id, agentId: worker.id }, {
     lock: noLock, now: () => at(NOW),
     refreshWorker: async () => assert.fail("warm worker should reuse context"),

@@ -1,6 +1,6 @@
 import { readSteerAction, readCleanupAction, unsettledAccountMove } from "./core/steer-action.mjs";
 import { actionFact } from "./core/action-facts.mjs";
-import { openTurnOf } from "../shared/auto-checkpoint.js";
+import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import { cacheTtlForAgent } from "../shared/cache-profiles.js";
 import { type CleanupSettings } from "../shared/idle-cleanup.js";
 import { normalizeModel, normalizeProvider, normalizeThinking, speedOfLiveOptions, tupleFromLive, tuplesEqual } from "../shared/steer-settings.js";
@@ -26,9 +26,9 @@ function contextUsageOf(agent: any) {
 }
 
 /** Snapshot checks complement turn hooks, which run asynchronously. */
-export function hasActiveAgentWork(agent: any, entry?: any): boolean {
+export function hasActiveAgentWork(agent: any, entry?: any, nowMs: number = Date.now()): boolean {
   return Boolean(unsettledAccountMove(readSteerAction(entry)) || agent?.activeTurn || agent?.status === "running" || agent?.status === "initializing" ||
-    agent?.pendingPermissions?.length || (agent?.status !== "closed" && openTurnOf(entry)));
+    agent?.pendingPermissions?.length || liveOpenTurnOf(agent, entry, nowMs) !== null);
 }
 
 export class AgentBusyError extends Error {}

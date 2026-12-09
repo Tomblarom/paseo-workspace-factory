@@ -35,6 +35,7 @@ const wakeReasons = {
 const recoveryReasons = {
   "daemon-restart": "daemon-restart",
   limit: "provider-limit",
+  auth: "auth-failed",
   failed: "turn-failed",
 } as const;
 

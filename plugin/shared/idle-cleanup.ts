@@ -35,7 +35,7 @@ export const RESUME_NOT_CLEARED_NOTICE =
   "The context was kept because the clear command had no effect. The brief below reflects the current task.";
 
 /** Why a steer needs `/factory resume` (E4); "cold" keeps the C6 hint shape. */
-export type NeedsResumeReason = "daemon-restart" | "limit" | "failed" | "cold";
+export type NeedsResumeReason = "daemon-restart" | "limit" | "auth" | "failed" | "cold";
 
 export interface NeedsResume {
   reason: NeedsResumeReason;
@@ -43,7 +43,7 @@ export interface NeedsResume {
 }
 
 export function isNeedsResumeReason(value: unknown): value is NeedsResumeReason {
-  return value === "daemon-restart" || value === "limit" || value === "failed" || value === "cold";
+  return value === "daemon-restart" || value === "limit" || value === "auth" || value === "failed" || value === "cold";
 }
 
 /**
@@ -70,8 +70,28 @@ export function isLimitFailure(text: string | null | undefined): boolean {
   });
 }
 
+/** Failure-text patterns that classify a failed steer turn as an authentication/API-key error. */
+export const RESUME_AUTH_PATTERNS: readonly RegExp[] = [
+  /\b401\b.*\bunauthorized\b/i,
+  /\bunauthorized\b/i,
+  /\binvalid\s*api\s*key\b/i,
+  /\bauthentication\s*(failed|error|required)\b/i,
+  /\b403\b.*\bforbidden\b/i,
+  /\binvalid\s*(auth|access|bearer)?\s*token\b/i,
+  /\bapi\s*key\s*(invalid|missing|expired|revoked)\b/i,
+];
+
+/** True when a turn failure text looks like a provider authentication/credential failure. */
+export function isAuthFailure(text: string | null | undefined): boolean {
+  if (typeof text !== "string" || !text) return false;
+  return RESUME_AUTH_PATTERNS.some((pattern) => {
+    pattern.lastIndex = 0;
+    return pattern.test(text);
+  });
+}
+
 /**
- * needsResume value for a failed steer turn (limit vs failed), else null.
+ * needsResume value for a failed steer turn (limit vs auth vs failed), else null.
  * Only steers are resumed; workers and canceled turns never flag.
  */
 export function needsResumeForFailedTurn(args: {
@@ -81,7 +101,12 @@ export function needsResumeForFailedTurn(args: {
   at: string;
 }): NeedsResume | null {
   if (args.role !== "steer" || args.outcome !== "failed") return null;
-  return { reason: isLimitFailure(args.error) ? "limit" : "failed", at: args.at };
+  const reason: NeedsResumeReason = isLimitFailure(args.error)
+    ? "limit"
+    : isAuthFailure(args.error)
+      ? "auth"
+      : "failed";
+  return { reason, at: args.at };
 }
 
 /** Providers allowed to receive /clear during `/factory resume`. */
@@ -158,7 +183,7 @@ export function countActiveResumeRows(
 ): number {
   return rows.filter(
     (row) =>
-      (row.reason === "daemon-restart" || row.reason === "limit" || row.reason === "failed") &&
+      (row.reason === "daemon-restart" || row.reason === "limit" || row.reason === "auth" || row.reason === "failed") &&
       row.canFresh === true,
   ).length;
 }
