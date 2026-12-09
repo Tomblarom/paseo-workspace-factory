@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
-import { daemonHost, runtime } from './runtime.mjs';
+import { daemonHome, daemonHost, runtime } from './runtime.mjs';
 import { pathToFileURL } from 'node:url';
 
 export const LABEL = {
@@ -84,9 +84,9 @@ async function createDaemonClient({ url, cliPath, clientId }) {
       if (error.code !== 'MODULE_NOT_FOUND' && error.code !== 'ERR_PACKAGE_PATH_NOT_EXPORTED') throw error;
     }
     if (controlPath) {
-      const { readLocalCredentialForTarget, resolvePaseoHome } = await import(pathToFileURL(controlPath).href);
-      if (readLocalCredentialForTarget && resolvePaseoHome) {
-        const home = resolvePaseoHome();
+      const { readLocalCredentialForTarget } = await import(pathToFileURL(controlPath).href);
+      if (readLocalCredentialForTarget) {
+        const home = daemonHome();
         localCredential = () => readLocalCredentialForTarget(home, endpoint.host) ?? undefined;
       }
     }
@@ -157,6 +157,7 @@ export function createPaseoCli(exec = execFileSync, binary = paseoBinary()) {
   return function paseoCli(args) {
     const env = { ...process.env };
     delete env.PASEO_AGENT_ID;
+    env.PASEO_HOME = daemonHome();
     const password = daemonPassword();
     if (password) env.PASEO_PASSWORD = password;
     let output;

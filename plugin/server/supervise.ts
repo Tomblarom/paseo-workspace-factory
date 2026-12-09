@@ -18,7 +18,7 @@ import * as managedSteerCore from "./core/managed-steer.mjs";
 import { resolveSteerAdd } from "./core/models.mjs";
 import { requestDigest } from "./core/steer-create.mjs";
 import { readCleanupAction, readEffectReceipt, readStagedSteerBrief, readSteerAction } from "./core/steer-action.mjs";
-import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyAdmission } from "./steer-admission.js";
+import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyAdmission, steerRouteFailure } from "./steer-admission.js";
 import { managedSteerRouteCandidate, noSuitableSteerPolicy, readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type ManagedCreation, type RoutingSnapshot } from "./steer-routing.js";
 import { hasActiveAgentWork } from "./agent-context.js";
 import { canMarkWorkerStale, filterStaleWorkerEvents, isExplicitScopeWorker, type WakeEvent } from "./worker-wakes.js";
@@ -1329,6 +1329,17 @@ function quotaLimitUnconfirmed(trigger: SuperviseDeps["quotaTrigger"], admission
     (trigger.accountId && trigger.accountId !== admission.accountId));
 }
 
+/** Preserve generic interruption guards. Route-specific failures can be
+ * recovered by a verified model/account change and are checked by admission. */
+function failedForFailover(agent: any, entry: any, accountId: string | null) {
+  const interruption = Q.classifyProfileFailure(entry?.interrupted?.error);
+  if (entry?.routeFailure?.kind === "model" || entry?.routeFailure?.kind === "auth" ||
+      interruption === "model" || interruption === "auth") {
+    return steerRouteFailure(agent, entry, accountId) !== null;
+  }
+  return agent?.status === "error" || Boolean(entry?.interrupted);
+}
+
 function failoverRouteCandidates(chain: any[], state: any, routing: RoutingSnapshot,
   rows: ReturnType<typeof steerRows>, mainId: string, holder: any, holderQuota: ReturnType<typeof quotaAdmission> | null) {
   const byId = new Map<string, any>(state.agents.map((agent: any) => [agent.id, agent]));
@@ -1344,7 +1355,7 @@ function failoverRouteCandidates(chain: any[], state: any, routing: RoutingSnaps
       liveSlotHolders(rows, target.slot).length !== 1 || agent?.workspaceId !== mainId ||
       P.parentOf(agent) || readStagedSteerBrief(entry) || readCleanupAction(entry) || (action && action.phase !== "done")
     );
-    const agentErrored = agent?.status === "error" || Boolean(entry?.interrupted);
+    const agentErrored = failedForFailover(agent, entry, admission?.accountId ?? null);
     const eligible = !!agent && !agent.archivedAt && !agentErrored && canWakeAgent(agent) &&
       !hasActiveAgentWork(agent, entry) && !pendingSteerDelivery(entry) &&
       admission?.allowed === true && !sharesLimit && !unavailableForSwitch;
@@ -1500,7 +1511,7 @@ async function prepareManagedFailover(
       const eligibleAccounts: [string, string | null][] = [];
       for (const { id } of accounts) {
         const quota = quotaAdmission(prospective, null, {
-          ...routing, zerosub: { ...routing.zerosub, agentAccount: { "": id } },
+          ...routing, providers, zerosub: { ...routing.zerosub, agentAccount: { "": id } },
         }, entries);
         if (quota.allowed && !sharesLimitedAccount(holder, holderQuota, prospective, quota)) eligibleAccounts.push([id, quota.resetAt]);
       }
@@ -1795,7 +1806,7 @@ export async function runFailoverCheck(
               outgoing && refreshAgent(paseo, outgoing.id),
             ]);
             if (!canWakeAgent(liveTarget, scope.id) || liveTarget.workspaceId !== mainId || P.parentOf(liveTarget) ||
-                entries[target.id]?.interrupted ||
+                failedForFailover(liveTarget, entries[target.id], observed.zerosub?.agentAccount?.[target.id] ?? null) ||
                 hasActiveAgentWork(liveTarget, entries[target.id]) ||
                 (outgoing && (!liveHolder || liveHolder.archivedAt || liveHolder.workspaceId !== mainId ||
                   P.parentOf(liveHolder) || hasActiveAgentWork(liveHolder, entries[outgoing.id])))) {

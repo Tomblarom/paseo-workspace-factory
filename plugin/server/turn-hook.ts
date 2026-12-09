@@ -1,3 +1,4 @@
+import { modelMatches, providerFamily, routeTuple } from "../shared/quota-engine.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { dispatchAssignmentReport, finishSteerDelivery, pendingSteerDelivery, type SteerDeliveryDeps } from "./steer-delivery.js";
 import { LABEL, METADATA_KEY, createPaseoCli, parentOf, readPaseoAgents, readPaseoState, readPaseoWorkspaces } from "./core/paseo.mjs";
@@ -5,7 +6,7 @@ import { steerTitleSlot } from "./core/discovery.mjs";
 import { applySteerTitleLabels } from "./steer-title-labels.js";
 import { listScopes, sameScopeId } from "./core/scope.mjs";
 import { guardScope } from "./core/scope-guard.mjs";
-import { continuedFromId, resolveFactoryLabels } from "./core/zerosub.mjs";
+import { ACCOUNT_METADATA_KEY, continuedFromId, invalidateZerosubState, recordZerosubCooldown, resolveFactoryLabels } from "./core/zerosub.mjs";
 import { readCleanupAction, readSteerAction } from "./core/steer-action.mjs";
 import { ACTION_FACTS, actionFact, mergeActionFacts } from "./core/action-facts.mjs";
 import { pushPreviousSession } from "../shared/idle-cleanup.js";
@@ -40,7 +41,7 @@ import {
 import { applyWorkerEvent, readWorkers, startWorkerTurn, WORKERS_KEY } from "./core/supervision.mjs";
 import { isExplicitScopeWorker } from "./worker-wakes.js";
 import { resolveZerosub, type ZerosubSource } from "./zerosub-runtime.js";
-import { earliestResetOf, liveAgentPool, quotaEntry } from "./core/quota.mjs";
+import { classifyProfileFailure, earliestResetOf, liveAgentPool, PROFILE_UNHEALTHY_MINUTES, quotaEntry, storeProfileFailure } from "./core/quota.mjs";
 import { observeEfficiencyTurn } from "./efficiency-ledger.js";
 import {
   cleanupCommandKind,
@@ -185,8 +186,9 @@ async function runTurnBefore(payload: TurnBeforePayload, paseo: any, deps: TurnH
 function failureText(outcome: TurnPayload["outcome"]): string | null {
   if (outcome.kind === "failed") {
     const error = (outcome.error ?? {}) as { message?: unknown; code?: unknown };
-    const message = typeof error.message === "string" ? error.message : "turn failed";
-    return typeof error.code === "string" && error.code ? `${error.code}: ${message}` : message;
+    const message = typeof outcome.error === "string" ? outcome.error :
+      typeof error.message === "string" ? error.message : "turn failed";
+    return (typeof error.code === "string" || typeof error.code === "number") && error.code ? `${error.code}: ${message}` : message;
   }
   if (outcome.kind === "canceled") {
     return typeof outcome.reason === "string" && outcome.reason ? outcome.reason : "turn canceled";
@@ -408,15 +410,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   }
   const lastAnswer = lastAssistantText({ entries });
   const block = kind === "completed" && lastAnswer ? parseCheckpointBlock(lastAnswer) : null;
-  const turnError = failureText(payload.outcome);
-  const workerDeps = deps.supervision && deps.getConfig && config !== false
-    ? { ...deps.supervision, getConfig: async () => config }
-    : deps.supervision;
-  const workerTurn = workerDeps && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
-    ? await prepareWorkerTurn({ agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block, error: turnError, timelineUnavailable }, workerDeps)
-    : null;
-  let workerUpdate: ReturnType<typeof recordWorkerTurn> | undefined;
-
+  let turnError = failureText(payload.outcome);
   const usage: any = agentUsage(agent);
   const turnUsage = extractTurnUsage(payload, agent);
   const git = kind === "completed" ? null : readGitSnapshot(createGit(), scope.directory ?? null);
@@ -457,10 +451,50 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     effect = {
       sessionChanged,
       compactionSeen: scan.compactionSeen,
+      compactionError: scan.compactionError,
       markerSeen: scan.markerSeen,
       turnReadable: scan.turnReadable,
     };
   }
+
+  const failureTextObserved = effect?.compactionError ?? (kind === "failed" ? turnError : null);
+  const failureClass = classifyProfileFailure(failureTextObserved);
+  const actionableFailure = ["model", "auth", "limit", "quota"].includes(failureClass);
+  const turnNow = deps.now?.() ?? new Date().toISOString();
+  const failureAt = turnNow;
+  let failureRoute = actionableFailure ? await resolveZerosub(deps) : null;
+  if (actionableFailure && !failureRoute?.pending?.[agentId] && !failureRoute?.agentAccount?.[agentId] && deps.getZerosub) {
+    // A very fast first turn can fail before the cached state contains its new route.
+    invalidateZerosubState();
+    failureRoute = await resolveZerosub(deps);
+  }
+  const failedAccountId = failureRoute?.pending?.[agentId] ?? failureRoute?.agentAccount?.[agentId] ??
+    agent.metadata?.[ACCOUNT_METADATA_KEY] ?? null;
+  const failedAccount = failureRoute?.accounts.find((item) => item.id === failedAccountId);
+  const fiveHour = /5[- ]hour limit/i.test(failureTextObserved ?? "");
+  const sessionWindows = fiveHour ? (failedAccount?.windows ?? []).filter((window: any) =>
+    window.minutes === 300 || /five.?hour|5.?h/i.test(`${window.id} ${window.label ?? ""}`)) : [];
+  const resetAt = earliestResetOf(sessionWindows.length ? [{ windows: sessionWindows }] : [],
+    { now: Date.parse(failureAt), model: agent.model });
+  const routeFailure = actionableFailure ? {
+    at: failureAt, kind: failureClass, provider: agent.provider ?? null, model: agent.model ?? null, accountId: failedAccountId,
+  } : null;
+  if (routeFailure && (!payload.turnId || previous?.lastTurnId !== payload.turnId)) {
+    const tuple = routeTuple(agent.provider, agent.model, failedAccountId);
+    turnError = `${tuple} ${failureTextObserved}`;
+    // Model-id mismatches belong to the configured model route, not the whole account.
+    if (failureClass !== "model") {
+      recordZerosubCooldown(failedAccountId, resetAt ? Date.parse(resetAt) : Date.parse(failureAt) + PROFILE_UNHEALTHY_MINUTES * 60_000);
+    }
+    console.warn(`[factory] provider turn failure ${failureClass} ${tuple}`);
+  }
+  const workerDeps = deps.supervision && deps.getConfig && config !== false
+    ? { ...deps.supervision, getConfig: async () => config }
+    : deps.supervision;
+  const workerTurn = workerDeps && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
+    ? await prepareWorkerTurn({ agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block, error: turnError, timelineUnavailable }, workerDeps)
+    : null;
+  let workerUpdate: ReturnType<typeof recordWorkerTurn> | undefined;
 
   const turnEpoch = previous?.openTurnId && previous.openTurnId === payload.turnId ? previous.openTurnEpoch ?? wsf.epoch : wsf.epoch;
   const decision = decideTurnUpdate({
@@ -481,7 +515,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     checkpoint,
     previous: previous ? { ...previous, ...Object.fromEntries(ACTION_FACTS.map((key: string) => [key, actionFact(previous, key)])), ...(pending ? { pendingAction: pending } : {}) } : previous,
     effect,
-    now: new Date().toISOString(),
+    now: turnNow,
   });
 
   // E4 needsResume bookkeeping for ordinary turns (resume-cleanup turns are
@@ -499,17 +533,15 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       at: deps.now?.() ?? new Date().toISOString(),
     });
     if (flagged) {
+      if (failureClass === "auth") flagged.reason = "auth";
+      if (failureClass === "limit" || failureClass === "quota") flagged.reason = "limit";
       needsResumePatch = { needsResume: flagged };
       if (flagged.reason === "limit") {
-        limitRoute = await resolveZerosub(deps);
-        const accountId = limitRoute?.pending?.[agentId] ?? limitRoute?.agentAccount?.[agentId] ?? null;
-        const account = limitRoute?.accounts.find((item) => item.id === accountId);
-        const fiveHour = /you(?:'|’)ve hit your 5[- ]hour limit/i.test(turnError ?? "");
-        const windows = fiveHour ? (account?.windows ?? []).filter((window: any) => /five.?hour|5.?h/i.test(`${window.id} ${window.label ?? ""}`)) : [];
+        limitRoute = failureRoute ?? await resolveZerosub(deps);
         needsResumePatch.quotaLimit = {
           at: flagged.at, provider: agent.provider ?? null, model: agent.model ?? null,
-          accountId,
-          resetAt: earliestResetOf(windows.length ? [{ windows }] : [], { now: Date.parse(flagged.at), model: agent.model }),
+          accountId: failedAccountId,
+          resetAt,
         };
       }
     }
@@ -599,6 +631,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       ...prev,
       ...(decision.entryUpdate ?? {}),
       ...(needsResumePatch ?? {}),
+      ...(routeFailure ? { routeFailure } : kind === "completed" && !isCleanupTurn ? { routeFailure: null } : {}),
       ...(quotaSuccess && !(Date.parse(prev.quotaSuccess?.at ?? "") > Date.parse(quotaSuccess.at)) ? { quotaSuccess } : {}),
       ...(turnUsage ? { usage: mergeTurnUsage(prev.usage, turnUsage) } : {}),
       ...(settingsBaseline ? { settingsBaseline } : {}),
@@ -637,9 +670,11 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
         merged.cleared = { ...asRecord(merged.cleared), briefMessageId: queued.wakeId };
       }
       if (pending.kind === "compact" && queued.renewal === "send") {
-        // Compaction is optional preparation. Release the original packet even if the provider failed.
-        readyDelivery = true;
-        merged.action = { ...queued, cleanup: null, phase: "ready" };
+        // An optional compact may have no effect. A provider failure must stop delivery.
+        readyDelivery = !effect?.compactionError && !actionableFailure;
+        merged.action = readyDelivery
+          ? { ...queued, cleanup: null, phase: "ready" }
+          : { ...queued, cleanup: null, phase: "blocked", lastError: turnError ?? effect?.compactionError };
       } else if (queued.renewal === "clear") {
         readyDelivery = decision.entryUpdate?.actionVerified === true;
         if (!readyDelivery) {
@@ -681,6 +716,26 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   }, deps);
 
   if (!applied) return workerUpdate?.result;
+  if (routeFailure) {
+    // Match the observed runtime, including legacy workers with no profile label.
+    // For model failures, require an exact model match so a broken gateway prefix does not poison the bare model.
+    const sameModel = (left: unknown, right: unknown) => failureClass === "model"
+      ? String(left ?? "").trim().toLowerCase() === String(right ?? "").trim().toLowerCase()
+      : modelMatches(left, right);
+    const profiles = Object.entries(config?.profiles ?? {}).filter(([, profile]: [string, any]) =>
+      providerFamily(profile.provider) === providerFamily(agent.provider) && sameModel(profile.model, agent.model) &&
+      (!profile.accountId || profile.accountId === failedAccountId));
+    for (const [profile] of profiles) {
+      try {
+        await retryOnLockBusy(() => storeProfileFailure({
+          client: paseo, workspaceId: mainId, profile, text: failureTextObserved,
+          now: Date.parse(failureAt), lock: deps.lock ?? withLock,
+        }));
+      } catch {
+        console.warn(`[factory] could not store profile failure ${routeTuple(agent.provider, agent.model, failedAccountId)}`);
+      }
+    }
+  }
   const workerResult = workerUpdate?.send && workerTurn && workerDeps
     ? await finishWorkerTurn(paseo, paseoState, workerTurn, workerUpdate.result, workerDeps)
     : workerUpdate?.result;
@@ -690,7 +745,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     epoch: wsf.epoch, config, deps });
 
   const failoverReason = needsResumePatch?.needsResume ? (needsResumePatch.needsResume as any).reason : null;
-  if (failoverReason === "limit" || failoverReason === "auth") {
+  if (failoverReason === "limit" || failoverReason === "auth" ||
+      (identity.role === "steer" && (failureClass === "model" || failureClass === "auth"))) {
     try {
       const settings = (await deps.getSupervisionSettings?.()) ?? {
         enabled: true,
@@ -704,7 +760,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
         paseo,
         mainId,
         agentId,
-        failoverReason === "auth" ? "authentication failed on the active steer" : "provider limit on the active steer",
+        routeFailure && ["auth", "model"].includes(failureClass)
+          ? `${failureClass} failure ${routeTuple(agent.provider, agent.model, failedAccountId)}` :
+          failoverReason === "auth" ? "authentication failed on the active steer" : "provider limit on the active steer",
         agent.provider ?? "",
         {
           settings,

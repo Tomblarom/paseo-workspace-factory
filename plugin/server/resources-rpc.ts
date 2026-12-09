@@ -1,12 +1,13 @@
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { factoryWorkspaceResources, resourceSteerRouting, resourceWorkerExclusion } from "../shared/factory.js";
+import { evaluateQuota, modelMatches, quotaSampleAt, quotaWindowState } from "../shared/quota-engine.mjs";
 import { isQuotaSampleStale, QUOTA_SAMPLE_MINUTES } from "../shared/defaults.mjs";
 import { AGENTS_KEY } from "./core/agent-state.mjs";
 import { workerPriority } from "./core/config.mjs";
 import { LABEL, parentOf } from "./core/paseo.mjs";
 import {
-  familyAccounts, freshMaxUsedPct, liveAgentPool, profileFamily, profilePool,
+  familyAccounts, liveAgentPool, profileFamily, profilePool,
   QUOTA_DEFAULTS, quotaEntry, quotaPct, windowAppliesToModel,
 } from "./core/quota.mjs";
 import { readSteerAction } from "./core/steer-action.mjs";
@@ -54,10 +55,7 @@ function quotaWindow(alias: string, pct: unknown, sampledAt: number | null, rese
   now: number, sampleMinutes = QUOTA_SAMPLE_MINUTES): ResourceWindow {
   const resetMs = stampMs(reset);
   const usedPct = typeof pct === "number" && Number.isFinite(pct) && pct >= 0 ? pct : null;
-  const state = usedPct === null ? "unavailable"
-    : resetMs !== null && resetMs <= now ? "stale"
-    : sampledAt === null || sampledAt > now ? "unavailable"
-    : isQuotaSampleStale(sampledAt, now, sampleMinutes) ? "stale" : "available";
+  const state = quotaWindowState(usedPct, sampledAt, reset, now, sampleMinutes) as ResourceWindow["state"];
   return { alias, usedPct: state === "available" ? usedPct : null,
     sampledAt: iso(sampledAt), resetsAt: iso(resetMs), state };
 }
@@ -88,7 +86,7 @@ export function formatSteerQuota(agent: { id: string; provider?: string; model?:
   const accountId = pending ?? zerosub?.agentAccount?.[agent.id];
   const account = familyAccounts(zerosub, profileFamily(agent)).find(({ id }: { id: string }) => id === accountId);
   const pool = accountId ? null : quotaEntry(snapshot, liveAgentPool(agent, config));
-  const sampledAt = pool && pool.sampledAt === undefined ? quotaSampledAt : stampMs(account?.sampledAt ?? pool?.sampledAt);
+  const sampledAt = quotaSampleAt(accountId ? account : pool, !accountId && pool ? quotaSampledAt : null);
   const name = accountId ? accountAliases.get(accountId) ?? "Linked account" : "Provider pool";
   const label = pending ? `${name} (move pending)` : name;
   if (sampledAt === null || sampledAt > now) return `${label} · usage unknown`;
@@ -180,11 +178,6 @@ export function shapeWorkspaceResources({
     return quotaWindow(alias, pct, sampledAt, reset, nowMs, sampleMinutes);
   }
 
-  function activeLimit(value: unknown): string | null {
-    const until = stampMs(value);
-    return until !== null && until > nowMs ? iso(until) : null;
-  }
-
   const pools = new Map<string, { provider: string; pool: string; alias: string }>();
   const relevantAccounts = new Map<string, { account: any; models: Set<string | null> }>();
   function addPool(provider: string, pool: string): string {
@@ -222,7 +215,7 @@ export function shapeWorkspaceResources({
     const configured = config.profiles?.[profile];
     const provider = profileFamily(configured);
     const model = configured?.model ?? null;
-    const modelLabel = catalogLabel(catalog.get(provider)?.models?.find(({ id }) => id === model)?.label);
+    const modelLabel = catalogLabel(catalog.get(provider)?.models?.find(({ id }) => modelMatches(id, model))?.label);
     const poolAlias = provider ? addPool(provider, profilePool(configured)) : null;
     for (const account of familyAccounts(zerosub, provider)) addAccount(account, model);
     return {
@@ -236,13 +229,13 @@ export function shapeWorkspaceResources({
   const hostAliases = zerosubAccountAliases(zerosub);
   const accountAliases = new Map<string, string>();
   const unknownWindowsByProvider = new Map<string, Map<string, string>>();
-  const accounts = [...relevantAccounts.values()]
+  const accounts: WorkspaceResources["accounts"] = [...relevantAccounts.values()]
     .sort((a, b) => a.account.id.localeCompare(b.account.id))
     .map(({ account, models }) => {
       const alias = hostAliases.get(account.id)!;
       accountAliases.set(account.id, alias);
       const sampledAt = stampMs(account.sampledAt);
-      const provider = account.family.toLowerCase();
+      const provider = profileFamily({ provider: account.family });
       const unknownWindows = unknownWindowsByProvider.get(provider) ?? new Map<string, string>();
       unknownWindowsByProvider.set(provider, unknownWindows);
       const aliasCount = new Map<string, number>();
@@ -257,28 +250,41 @@ export function shapeWorkspaceResources({
           }
           const count = (aliasCount.get(name) ?? 0) + 1;
           aliasCount.set(name, count);
-          return window(count === 1 ? name : `${name} (${count})`, item.usedPct, sampledAt, item.resetsAt);
+          const label = typeof item.label === "string" && /^(?:primary|secondary|session|(?:(?:opus|sonnet|haiku|fable) )?weekly|\d+[- ](?:hour|day|minute)|\d+[hdm])$/i.test(item.label)
+            ? item.label : undefined;
+          return {
+            ...window(count === 1 ? name : `${name} (${count})`, item.usedPct, sampledAt, item.resetsAt),
+            ...(label ? { label } : {}),
+            ...(Number.isSafeInteger(item.minutes) && item.minutes > 0 ? { minutes: item.minutes } : {}),
+          };
         });
       if (!account.windows?.length && Number.isFinite(account.maxUsedPct)) {
         windows.push(window("Reported usage", account.maxUsedPct, sampledAt, null));
       }
       const quotaKind: QuotaKind = account.auth === "api" || account.auth === "subscription" ? account.auth
         : account.windows?.length || windows.length ? "reported" : "unknown";
-      const limitedUntil = activeLimit(account.limitedUntil);
+      const evaluation = evaluateQuota(account, { now: nowMs, sampledAt: null, sampleMinutes,
+        exhaustedPct: config.quota?.exhaustedPct });
+      const limitedUntil = evaluation.limitedUntil;
       return {
         provider, providerLabel: providerLabel(provider), alias, windows, limitedUntil, quotaKind, sampledAt: iso(sampledAt),
-        limited: account.exhausted === true || limitedUntil !== null,
+        limited: evaluation.limited,
       };
     });
   const accountAlias = selectedAccount ? accountAliases.get(selectedAccount) ?? null : null;
   const pickedAccount = selectedAccount ? relevantAccounts.get(selectedAccount)?.account : null;
   const pickedModel = selectedIndex === null ? null : candidates[selectedIndex]?.model ?? null;
-  // The account rank uses the retained peak with unexpired resets. Its age
-  // affects presentation, while the worker picker can still rank by it.
-  const peakUsedPct = freshMaxUsedPct(pickedAccount, nowMs, pickedModel);
-  const peak = pickedAccount && window("Reported usage", peakUsedPct, stampMs(pickedAccount.sampledAt), null);
+  const peakUsedPct = evaluateQuota(pickedAccount, { now: nowMs, model: pickedModel, sampledAt: null, sampleMinutes }).usedPct;
   const pickedQuota = accounts.find(({ alias }) => alias === accountAlias);
-
+  const peakState = pickedQuota?.windows.find(({ usedPct }) => usedPct !== null && usedPct === peakUsedPct)?.state ??
+    (pickedQuota?.windows.some(({ state }) => state === "stale") ? "stale" : peakUsedPct !== null ? "available" : "unavailable");
+  const selectedProfile = selectedIndex === null ? null : config.profiles?.[candidates[selectedIndex]?.profile];
+  const selectedPool = selectedProfile && !selectedAccount ? quotaEntry(snapshot, profilePool(selectedProfile)) : null;
+  const selectedPoolSampledAt = quotaSampleAt(selectedPool, quotaSampledAt);
+  const poolWindowsForPick = poolWindows(selectedPool)
+    .map(({ alias, usedPct, resetsAt }) => window(alias, usedPct, selectedPoolSampledAt, resetsAt));
+  const poolPeak = poolWindowsForPick.sort((a, b) => (b.usedPct ?? -1) - (a.usedPct ?? -1))
+    .find(({ state }) => state === "available") ?? poolWindowsForPick.find(({ state }) => state === "stale") ?? poolWindowsForPick[0];
   return {
     workspaceId,
     warnPct: config.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct,
@@ -286,13 +292,15 @@ export function shapeWorkspaceResources({
     quotaSampleMinutes: sampleMinutes,
     pools: [...pools.values()].map(({ provider, pool, alias }) => {
       const entry = quotaEntry(snapshot, pool);
-      const sampledAt = !entry ? null : entry.sampledAt === undefined ? quotaSampledAt : stampMs(entry.sampledAt);
-      const limitedUntil = activeLimit(entry?.limitUntil ?? entry?.limitedUntil);
+      const sampledAt = entry ? quotaSampleAt(entry, quotaSampledAt) : null;
+      const evaluation = evaluateQuota(entry, { kind: "pool", now: nowMs, sampledAt, sampleMinutes,
+        exhaustedPct: config.quota?.exhaustedPct });
+      const limitedUntil = evaluation.limitedUntil;
       const windows = poolWindows(entry).map(({ alias, usedPct, resetsAt }) => window(alias, usedPct, sampledAt, resetsAt));
       return {
         provider, providerLabel: providerLabel(provider), alias, limitedUntil,
         sampledAt: iso(sampledAt), quotaKind: windows.length > 0 ? "reported" : "unknown",
-        limited: entry?.exhausted === true || limitedUntil !== null,
+        limited: evaluation.limited,
         windows,
       };
     }),
@@ -300,9 +308,9 @@ export function shapeWorkspaceResources({
     zeroSubState: zerosub === null ? "unavailable" : "available",
     workerSelection: {
       scopeVisibility: repoPublic === null ? "unknown" : repoPublic ? "public" : "private",
-      accountEvidence: peak && pickedQuota
-        ? { state: peak.state, usedPct: peakUsedPct !== null && peakUsedPct >= 0 ? peakUsedPct : null, quotaKind: pickedQuota.quotaKind }
-        : null,
+      accountEvidence: pickedQuota ? { state: peakState, usedPct: peakUsedPct, quotaKind: pickedQuota.quotaKind } : null,
+      poolEvidence: poolPeak ? { state: poolPeak.state, usedPct: poolPeak.usedPct,
+        sampledAt: poolPeak.sampledAt, resetsAt: poolPeak.resetsAt } : null,
       candidates: candidates.map((candidate: typeof candidates[number], index: number) => {
         const reason = exclusions.get(index);
         if (reason) return { ...candidate, decision: { state: "excluded", reason: resourceWorkerExclusion.parse(reason) } };

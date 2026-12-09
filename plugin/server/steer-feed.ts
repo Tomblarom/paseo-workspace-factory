@@ -220,7 +220,8 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
       }
       const admission = quotaAdmission(agent, entry, {
         config: deps.config, zerosub: deps.zerosub, nowMs, quota: deps.quotaSnapshot,
-        quotaSampledAt: deps.poolSampledAtMs ?? null, workspaces: paseoState.workspaces,
+        quotaSampledAt: deps.poolSampledAtMs ?? null, quotaSampleMinutes: deps.quotaSampleMinutes,
+        providers: paseoState.providers, workspaces: paseoState.workspaces,
       }, reads.entries);
       const { accountId } = projection.quota;
       const accountAlias = accountId ? accountAliases.get(accountId) : undefined;

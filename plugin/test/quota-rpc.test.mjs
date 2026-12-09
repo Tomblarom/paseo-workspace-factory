@@ -255,7 +255,7 @@ test("workspace Resources exposes current, stale and unavailable provider and ac
   assert.equal(slowerCadence.pools.find(({ provider }) => provider === "codex").windows[1].state, "available");
   assert.equal(slowerCadence.accounts[1].windows[0].state, "available");
   assert.deepEqual(shapeQuotaView({ ...input, sampledAt: SAMPLED }).pools[0], {
-    pool: "codex", sessionPct: 99, weeklyPct: 0, resetAt: pastReset, sampledAt: SAMPLED, state: "exhausted",
+    pool: "codex", sessionPct: null, weeklyPct: 0, resetAt: pastReset, sampledAt: SAMPLED, state: "ok",
   });
 });
 
@@ -330,7 +330,7 @@ test("resources report the quota candidate actually chosen by worker priority", 
     { state: "unevaluated" },
   ]);
   const stale = shapeWorkspaceResources({ ...input, nowMs: NOW + 21 * 60_000 });
-  assert.deepEqual(stale.workerSelection.accountEvidence, { state: "stale", usedPct: 12, quotaKind: "subscription" });
+  assert.deepEqual(stale.workerSelection.accountEvidence, { state: "stale", usedPct: null, quotaKind: "subscription" });
   const noAccount = shapeWorkspaceResources({ ...input, selectedAccount: null, zerosub: null });
   assert.equal(noAccount.workerSelection.accountEvidence, null);
 });

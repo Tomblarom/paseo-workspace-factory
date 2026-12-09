@@ -1049,7 +1049,8 @@ test("steer creation preview and apply refuse a sensitive profile when scope vis
   assert.match(preview.text, /scope publicity is unknown; public scope required/);
 
   await assert.rejects(handlers.applySteerAddRpc({ repo: SCOPE, slot: "C", spec: "sol", fingerprint: "old" },
-    { paseo }, { loadEffectiveConfig: async () => config }), /public scope required/);
+    { paseo }, { loadEffectiveConfig: async () => config }, null,
+    { readZerosub: async () => null, getZerosub: async () => null }), /public scope required/);
   assert.equal(world.agents.length, 3);
 });
 
@@ -1335,9 +1336,9 @@ test("workspace Resources reports the scoped worker decision and leaves later al
     ...CONFIG,
     profiles: {
       ...CONFIG.profiles,
-      sensitive: { ...sol, sensitive: true },
+      sensitive: { ...sol, provider: "muse", sensitive: true },
       unsupported: { ...sol, thinking: "catalog-detail" },
-      late: { ...sol, sensitive: true },
+      late: { ...sol, provider: "muse", sensitive: true },
     },
     workers: { priority: ["sensitive", "unsupported", "sol", "late", "sonnet"] },
   };
@@ -1365,7 +1366,8 @@ test("workspace Resources reports the scoped worker decision and leaves later al
   zerosub.accounts.push({ id: "synthetic-limit", family: "codex", exhausted: true, windows: [] });
   const limited = await handlers.getWorkspaceResources(input, context, selectionLoader, source);
   assert.ok(limited.workerSelection.candidates.every(({ decision }) => decision.state === "excluded"));
-  assert.ok(limited.workerSelection.candidates.every(({ decision }) => decision.reason === "accounts-exhausted"));
+  assert.deepEqual(limited.workerSelection.candidates.map(({ decision }) => decision.reason),
+    ["scope-requires-public", "accounts-exhausted", "accounts-exhausted", "scope-requires-public", "accounts-exhausted"]);
   assert.ok(limited.accounts.every(({ limited, limitedUntil }) => limited && limitedUntil === null));
 });
 

@@ -572,6 +572,7 @@ export interface CleanupEvidence {
   turnReadable: boolean;
   compactionSeen: boolean;
   markerSeen: boolean;
+  compactionError?: string;
 }
 
 interface TimelineItemLike {
@@ -601,6 +602,10 @@ export function scanCleanupEvidence(entries: readonly unknown[]): CleanupEvidenc
     if (item?.type === "compaction" && item.status === "completed") found.compactionSeen = true;
     for (const text of itemTexts(entry)) {
       if (/\[Compacted\]/.test(text)) found.markerSeen = true;
+      if (["assistant_message", "system_message", "system", "error", "notice", "compaction"].includes(String(item?.type))) {
+        const errorAt = text.search(/Error during compaction:/i);
+        if (errorAt >= 0) found.compactionError = text.slice(errorAt);
+      }
     }
   }
   return found;

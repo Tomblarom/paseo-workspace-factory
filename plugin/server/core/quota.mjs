@@ -4,7 +4,9 @@ import { withLock, workspaceLockName } from './lock.mjs';
 import { METADATA_KEY } from './paseo.mjs';
 import { QUOTA_DEFAULTS } from '../../shared/defaults.mjs';
 
-export { QUOTA_DEFAULTS };
+import { accountCatalogAllows, evaluateQuota, modelMatches, providerFamily, quotaEntry, quotaPct, windowAppliesToModel } from '../../shared/quota-engine.mjs';
+
+export { QUOTA_DEFAULTS, quotaEntry, quotaPct, windowAppliesToModel };
 export const PROFILE_UNHEALTHY_MINUTES = 10;
 
 /** Own top-level workspace metadata key for profile failure marks (native patches are top-level). */
@@ -14,9 +16,10 @@ export const PROFILE_HEALTH_KEY = `${METADATA_KEY}.profileHealth`;
 export function classifyProfileFailure(text) {
   const value = String(text ?? '').toLowerCase();
   if (/\b503\b/.test(value) || value.includes('model_capacity_exhausted') || value.includes('capacity exhausted')) return 'capacity';
+  if (/\b429\b/.test(value) || value.includes('rate limit') || value.includes('usage limit') || /\b\d+[- ]hour limit\b/.test(value) || /\blimit\s*(reached|exceeded|reset|hit)\b/.test(value) || value.includes('too many requests')) return 'limit';
+  if (/\b401\b/.test(value) || /\b403\b/.test(value) || value.includes('unauthorized') || value.includes('authentication') || value.includes('auth error') || /invalid\s*(?:api\s*key|(?:auth|access|bearer)?\s*token)|api\s*key\s*(?:invalid|missing|expired|revoked)/.test(value)) return 'auth';
+  if (/\b400\b|model_not_found|invalid.model|issue with the selected model|pick a different model|model.{0,90}(not (?:found|available|supported|offered)|(?:does|may) not exist)/.test(value)) return 'model';
   if (value.includes('quota')) return 'quota';
-  if (/\b429\b/.test(value) || value.includes('rate limit') || value.includes('usage limit') || value.includes('too many requests')) return 'limit';
-  if (/\b401\b/.test(value) || /\b403\b/.test(value) || value.includes('unauthorized') || value.includes('authentication') || value.includes('auth error')) return 'auth';
   return 'other';
 }
 
@@ -84,79 +87,28 @@ export function liveAgentPool(agent, config) {
   const provider = profileFamily(agent);
   if (!provider) return '';
   const pools = new Set(Object.values(config?.profiles ?? {})
-    .filter((profile) => profileFamily(profile) === provider && profile.model === agent.model)
+    .filter((profile) => profileFamily(profile) === provider && modelMatches(profile.model, agent.model))
     .map(profilePool));
-  return pools.size === 1 ? [...pools][0] : provider;
+  return pools.size === 1 ? [...pools][0] : profilePool(agent);
 }
 
-/** ZeroSub family of a profile (its lower-cased provider, e.g. 'claude'). */
+/** ZeroSub family of a live provider or profile. */
 export function profileFamily(profile) {
-  return typeof profile?.provider === 'string' ? profile.provider.toLowerCase() : '';
+  return providerFamily(profile?.provider);
 }
 
-/** Normalized ZeroSub accounts of one family (case-insensitive); [] without state. */
 export function familyAccounts(zerosub, family) {
-  const want = String(family ?? '').toLowerCase();
-  if (!want) return [];
-  return (zerosub?.accounts ?? []).filter((account) => account && String(account.family ?? '').toLowerCase() === want);
+  const want = providerFamily(family);
+  return want ? (zerosub?.accounts ?? []).filter((account) => providerFamily(account?.family) === want || (want === 'claude-api' && account?.family === 'claude' && account.auth === 'api')) : [];
 }
 
-/** Model family tokens that a provider may use to scope a quota window. */
-const MODEL_FAMILY_TOKENS = ['gemini', 'claude', 'gpt', 'opus', 'sonnet', 'haiku', 'codex', 'llama', 'mistral', 'grok', 'qwen', 'deepseek'];
-
-/**
- * True when a quota window applies to `model`. A window whose id or label
- * names model families (e.g. "agy-claude-and-gpt-models-weekly") applies only
- * to models of those families; a window naming none, or an unknown model,
- * applies to everything.
- */
-export function windowAppliesToModel(window, model) {
-  const wanted = String(model ?? '').toLowerCase();
-  if (!wanted) return true;
-  if (Array.isArray(window?.models) && window.models.length) {
-    return window.models.some((name) => String(name).toLowerCase() === wanted);
-  }
-  const text = `${window?.id ?? ''} ${window?.label ?? ''} ${window?.shortLabel ?? ''}`.toLowerCase();
-  const named = MODEL_FAMILY_TOKENS.filter((token) => text.includes(token));
-  return !named.length || named.some((token) => wanted.includes(token));
-}
-
-/**
- * Max usedPct over the windows whose reset has not passed, or null when no
- * window carries a usable percent. A window whose resetsAt is in the past is
- * expired and its usedPct is stale, so it never counts; windows without a
- * reset stamp count (nothing proves them stale). Accounts without windows
- * fall back to the scalar maxUsedPct. An ordinary future resetsAt never marks
- * exhaustion by itself; only an explicit limit or the threshold does. With
- * `model`, only windows that apply to that model count (windowAppliesToModel).
- */
 export function freshMaxUsedPct(account, now = Date.now(), model = null) {
-  const windows = Array.isArray(account?.windows) ? account.windows.filter((window) => windowAppliesToModel(window, model)) : null;
-  if (!windows || !account.windows.length) {
-    return Number.isFinite(account?.maxUsedPct) ? account.maxUsedPct : null;
-  }
-  const pcts = [];
-  for (const window of windows) {
-    if (!Number.isFinite(window?.usedPct)) continue;
-    const reset = Date.parse(window?.resetsAt ?? '');
-    if (Number.isFinite(reset) && reset <= now) continue;
-    pcts.push(window.usedPct);
-  }
-  return pcts.length ? Math.max(...pcts) : null;
+  return evaluateQuota(account, { now, model }).usedPct;
 }
 
-/**
- * Account exhaustion with real percents: the status-based limit flag, a
- * future limitedUntil, or the fresh (non-expired) max usedPct at the
- * exhausted threshold.
- */
-export function accountExhausted(account, { exhaustedPct = QUOTA_DEFAULTS.exhaustedPct, now = Date.now(), model = null } = {}) {
-  if (!account || typeof account !== 'object') return false;
-  if (account.exhausted === true) return true;
-  const until = Date.parse(account.limitedUntil ?? '');
-  if (Number.isFinite(until) && until > now) return true;
-  const pct = freshMaxUsedPct(account, now, model);
-  return pct !== null && pct >= exhaustedPct;
+export function accountExhausted(account, options = {}) {
+  const evaluation = evaluateQuota(account, options);
+  return evaluation.limited || evaluation.unavailableReason !== null;
 }
 
 /** True when the family has accounts and every one of them is exhausted. */
@@ -183,11 +135,11 @@ export function accountForAgent(zerosub, agentId) {
  * last, ties by id), or null when the family has no usable account.
  */
 export function bestFamilyAccount(zerosub, family, opts = {}) {
-  const open = familyAccounts(zerosub, family).filter((account) => !accountExhausted(account, opts));
+  const open = familyAccounts(zerosub, family).filter((account) => !accountExhausted(account, opts) && accountCatalogAllows(account, opts.model));
   if (!open.length) return null;
   const now = opts?.now ?? Date.now();
   const room = (account) => {
-    const pct = freshMaxUsedPct(account, now, opts?.model ?? null);
+    const pct = evaluateQuota(account, { ...opts, now }).usedPct;
     return pct !== null ? pct : Infinity;
   };
   return open.slice().sort((a, b) => room(a) - room(b) || String(a.id).localeCompare(String(b.id)))[0];
@@ -221,32 +173,9 @@ export function earliestFamilyReset(zerosub, family, opts = {}) {
   return earliestResetOf(familyAccounts(zerosub, family), opts);
 }
 
-function entries(snapshot) {
-  if (!snapshot || typeof snapshot !== 'object' || Array.isArray(snapshot)) return {};
-  if (snapshot.pools && typeof snapshot.pools === 'object' && !Array.isArray(snapshot.pools)) return snapshot.pools;
-  return snapshot;
-}
-
-export function quotaEntry(snapshot, pool) {
-  const map = entries(snapshot);
-  const value = Object.hasOwn(map, pool) ? map[pool] : null;
-  if (value && typeof value === 'object') return value;
-  return null;
-}
-
-export function quotaPct(entry) {
-  const pct = Number(entry?.sessionPct ?? entry?.usedPct ?? NaN);
-  return Number.isFinite(pct) ? pct : null;
-}
-
-export function quotaExhausted(snapshot, pool, threshold = QUOTA_DEFAULTS.exhaustedPct, now = Date.now()) {
-  const entry = quotaEntry(snapshot, pool);
-  if (!entry) return false;
-  const pct = quotaPct(entry);
-  if ((pct !== null && pct >= threshold) || (Number.isFinite(entry.weeklyPct) && entry.weeklyPct >= threshold)) return true;
-  if (entry.exhausted === true) return true;
-  const until = Date.parse(entry.limitUntil ?? entry.limitedUntil ?? '');
-  return Number.isFinite(until) && until > now;
+export function quotaExhausted(snapshot, pool, exhaustedPct = QUOTA_DEFAULTS.exhaustedPct, now = Date.now(), freshness = {}) {
+  const evaluation = evaluateQuota(quotaEntry(snapshot, pool), { kind: 'pool', exhaustedPct, now, ...freshness });
+  return evaluation.limited || evaluation.unavailableReason !== null;
 }
 
 export function quotaPools(config, { includeAdvisors = true } = {}) {
@@ -318,10 +247,10 @@ function windowPctOf(window) {
 function selectUsageWindows(report) {
   const windows = Array.isArray(report?.windows) ? report.windows : [];
   const fiveHours = /5[_\s-]*h|five[_\s-]*hour/i;
-  const weekly = windows.find((window) => /week|7[_\s-]*d|seven[_\s-]*day/i.test(windowText(window)));
-  const session = windows.find((window) => window !== weekly && (fiveHours.test(windowText(window)) || /session/i.test(windowText(window)))) ?? windows[0];
+  const weekly = windows.find((window) => window.minutes === 10080 || /week|7[_\s-]*d|seven[_\s-]*day/i.test(windowText(window)));
+  const session = windows.find((window) => window !== weekly && (window.minutes === 300 || fiveHours.test(windowText(window)) || /session/i.test(windowText(window)))) ?? windows[0];
   const sessionWindow = session === weekly && session ? 'weekly' :
-    fiveHours.test(windowText(session)) ? '5-hour' :
+    (session?.minutes === 300 || fiveHours.test(windowText(session))) ? '5-hour' :
     /session/i.test(windowText(session)) ? 'session' : null;
   return { session, sessionWindow, weekly };
 }

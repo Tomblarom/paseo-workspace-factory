@@ -17,6 +17,7 @@ import * as zerosubCore from "./core/zerosub.mjs";
 
 // The synced core is unchecked (@ts-nocheck): talk to it as any.
 const Z = zerosubCore as unknown as {
+  withZerosubCooldowns: (state: ZerosubState, now?: number) => ZerosubState;
   readZerosubState: (args?: Record<string, unknown>) => Promise<ZerosubState | null>;
   SWITCH_ROW_KIND: string;
   parseSwitchData: (data: unknown) => ZerosubSwitchRow | null;
@@ -59,6 +60,7 @@ export interface ZerosubSwitchRow {
 export interface ZerosubSource {
   /** Already-resolved normalized state; null disables ZeroSub for the call. */
   zerosub?: ZerosubState;
+  now?: () => string;
   /** Fail-soft supplier used when `zerosub` is undefined. */
   getZerosub?: () => Promise<ZerosubState>;
 }
@@ -152,10 +154,11 @@ export async function readZerosubStateSafe(): Promise<ZerosubState> {
  * else null. Production wires `getZerosub: readZerosubStateSafe`.
  */
 export async function resolveZerosub(deps: ZerosubSource): Promise<ZerosubState> {
-  if (deps.zerosub !== undefined) return deps.zerosub;
+  const applyCooldowns = (state: ZerosubState) => Z.withZerosubCooldowns(state, deps.now ? Date.parse(deps.now()) : Date.now());
+  if (deps.zerosub !== undefined) return applyCooldowns(deps.zerosub);
   if (typeof deps.getZerosub === "function") {
     try {
-      return await deps.getZerosub();
+      return applyCooldowns(await deps.getZerosub());
     } catch {
       return null;
     }

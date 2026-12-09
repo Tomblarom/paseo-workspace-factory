@@ -91,6 +91,7 @@ export interface CleanupEffect {
   sessionChanged: boolean | null;
   /** A completed `compaction` timeline item was found in the turn. */
   compactionSeen: boolean;
+  compactionError?: string;
   /** A `[Compacted]` marker text was found in the turn. */
   markerSeen: boolean;
   /** Turn timeline entries could be read at all. */
@@ -237,17 +238,20 @@ export function decideTurnUpdate(input: TurnDecisionInput): TurnDecision {
   // cannot retry within the same idle period.
   if (pending?.kind === command && command !== null) {
     const kind = String(pending.kind ?? command);
-    if (input.outcome !== "completed") {
+    const compactionError = kind === "compact" ? input.effect?.compactionError : null;
+    if (compactionError || input.outcome !== "completed") {
       return {
         entryUpdate: {
           ...base,
+          ...(compactionError ? { actionVerified: null } : {}),
           lastActionFailed: {
             at,
-            error: input.error ? truncate(input.error, MAX_ERROR) : `${kind} turn ${input.outcome}`,
+            error: truncate(input.error ?? compactionError ?? `${kind} turn ${input.outcome}`, MAX_ERROR),
           },
         },
         resolvePending: true,
-        cleanupUncertain: true,
+        cleanupUncertain: !compactionError,
+        ...(compactionError ? { effectFailed: true } : {}),
         log: `cleanup turn ${input.outcome}; pending ${kind} → lastActionFailed`,
       };
     }

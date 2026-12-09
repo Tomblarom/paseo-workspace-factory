@@ -73,7 +73,7 @@ async function openRpc(connectRpc) {
     rpc = await connectRpc();
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
-    throw new Error(`Workspace Factory plugin is not reachable (${msg}); start Paseo and ensure workspace-factory is running (\`paseo plugin ls workspace-factory\`).`);
+    throw new Error(`Workspace Factory plugin is not reachable (${msg}); check the daemon connection and that workspace-factory is running (\`paseo plugin ls workspace-factory\`).`);
   }
   return {
     async call(method, input) {

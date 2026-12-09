@@ -24,7 +24,8 @@ import {
   type CleanupProfile,
 } from "./cache-profiles.js";
 import type { NeedsResumeReason } from "./idle-cleanup.js";
-import { QUOTA_DEFAULTS, QUOTA_SAMPLE_MINUTES, isQuotaSampleStale } from "./defaults.mjs";
+import { QUOTA_DEFAULTS, QUOTA_SAMPLE_MINUTES } from "./defaults.mjs";
+import { evaluateQuota, quotaEntry, quotaStamp } from "./quota-engine.mjs";
 
 /** Face states in priority order (highest first); Unknown is the fallback. */
 export const STEER_STATES = [
@@ -144,9 +145,6 @@ export type ZerosubWaiting = "idle" | "turn" | "background" | "restart";
 
 const ZEROSUB_WAITING: ReadonlySet<string> = new Set(["idle", "turn", "background", "restart"]);
 
-/** Statuses that mark an account unavailable with that reason (never Limited). */
-const UNAVAILABLE_ACCOUNT_STATUSES: ReadonlySet<string> = new Set(["signedout", "disabled"]);
-
 /** Explicit ZeroSub state versions the projection understands (missing = v1). */
 const SUPPORTED_ZEROSUB_VERSIONS: ReadonlySet<string> = new Set(["1", "v1"]);
 
@@ -154,6 +152,8 @@ export interface SteerZerosubWindow {
   id: string;
   usedPct: number | null;
   resetsAt: string | null;
+  minutes?: number;
+  label?: string;
   /** Model restriction when present; absent means a whole-account window. */
   models?: string[];
 }
@@ -161,6 +161,8 @@ export interface SteerZerosubWindow {
 export interface SteerZerosubAccount {
   id: string;
   status?: string;
+  sampledAt?: string | null;
+  cooldownUntil?: string | null;
   limitedUntil?: string | null;
   windows?: SteerZerosubWindow[];
   maxUsedPct?: number | null;
@@ -199,32 +201,6 @@ function waitingOf(zerosub: SteerZerosubState, agentId: string): ZerosubWaiting 
   return ZEROSUB_WAITING.has(value) ? (value as ZerosubWaiting) : null;
 }
 
-/** Best-effort model-window match until the upstream shape is pinned. */
-function windowGovernsModel(window: SteerZerosubWindow, model: string | null): boolean {
-  const models = Array.isArray(window.models)
-    ? window.models.filter((name): name is string => typeof name === "string" && name.trim() !== "")
-    : [];
-  if (!models.length) return true;
-  const live = typeof model === "string" ? model.trim().toLowerCase() : "";
-  if (!live) return false;
-  return models.some((name) => {
-    const want = name.trim().toLowerCase();
-    return want !== "" && (live === want || live.includes(want));
-  });
-}
-
-function unavailableAccountReason(status: unknown): string | null {
-  if (typeof status !== "string") return null;
-  const flat = status.trim().toLowerCase().replace(/[\s_-]+/g, "");
-  if (!UNAVAILABLE_ACCOUNT_STATUSES.has(flat)) return null;
-  return flat === "disabled" ? "Account disabled" : "Account signed out";
-}
-
-function entryPct(entry: SteerPoolEntry | null | undefined): number | null {
-  const pct = finiteNumber(entry?.sessionPct ?? entry?.usedPct);
-  return pct;
-}
-
 export interface QuotaBlocker {
   label: string;
   resetsAt: string | null;
@@ -233,6 +209,8 @@ export interface QuotaBlocker {
 export interface QuotaRow {
   id: string;
   scope: "account" | "model" | "pool";
+  minutes?: number;
+  label?: string;
   usedPct: number | null;
   resetsAt: string | null;
   stale: boolean;
@@ -293,262 +271,48 @@ export interface QuotaResult {
  * resetsAt on a usable account never creates a hold by itself.
  */
 export function resolveQuota(input: QuotaInput): QuotaResult {
-  const nowMs = input.nowMs;
-  const minutes =
-    Number.isFinite(input.quotaSampleMinutes) && (input.quotaSampleMinutes as number) > 0
-      ? (input.quotaSampleMinutes as number)
-      : STEER_QUOTA_SAMPLE_MINUTES;
-  const exhaustedPct =
-    Number.isFinite(input.exhaustedPct) ? (input.exhaustedPct as number) : STEER_QUOTA_EXHAUSTED_PCT;
-  const empty: QuotaResult = {
-    source: "none",
-    accountId: null,
-    destinationAccountId: null,
-    waiting: null,
-    pendingMove: false,
-    limited: false,
-    limitedReasons: [],
-    blockers: [],
-    resetAt: null,
-    resetUnknown: false,
-    awaitingUpdate: false,
-    unavailableReason: null,
-    limitCleared: false,
-    rows: [],
+  const now = input.nowMs;
+  const state = zerosubSupported(input.zerosub) ? input.zerosub : null;
+  const pendingId = state?.pending?.[input.agentId] || null;
+  const routeId = state?.agentAccount?.[input.agentId] || null;
+  const accountId = pendingId ?? routeId;
+  const account = accountId ? state?.accounts?.find((item) => item?.id === accountId) : null;
+  const pool = !accountId && input.pool ? quotaEntry(input.quotaSnapshot, input.pool) : null;
+  const exhaustedPct = Number.isFinite(input.exhaustedPct) ? input.exhaustedPct : STEER_QUOTA_EXHAUSTED_PCT;
+  const evaluation = evaluateQuota(account ?? pool, {
+    kind: account ? "account" : "pool", now, model: input.model ?? "", exhaustedPct,
+    sampledAt: account ? input.zerosubSampledAtMs : input.poolSampledAtMs ?? null,
+    statusSampledAt: input.zerosubSampledAtMs, sampleMinutes: input.quotaSampleMinutes,
+  });
+  const needsLimitRecovery = input.needsResumeReason === "limit";
+  const failedAt = quotaStamp(input.needsResumeAt);
+  const limitCleared = needsLimitRecovery && !evaluation.unavailableReason && (
+    (evaluation.usedPct !== null && !evaluation.limited) ||
+    (failedAt !== null && evaluation.rows.some(({ resetsAt }) => {
+      const ms = quotaStamp(resetsAt);
+      return ms !== null && ms > failedAt && ms <= now;
+    }))
+  );
+  const flagged = needsLimitRecovery && !input.limitRecovered && !limitCleared && !evaluation.unavailableReason;
+  const blockers = [...evaluation.blockers, ...(flagged ? [{ label: "Provider limit flagged", resetsAt: null }] : [])];
+  const stamps = blockers.map(({ resetsAt }) => quotaStamp(resetsAt));
+  const latest = Math.max(-Infinity, ...stamps.flatMap((stamp) => stamp === null ? [] : [stamp]));
+  return {
+    source: account ? "account" : pool ? "pool" : "none",
+    accountId,
+    destinationAccountId: pendingId && routeId !== pendingId ? routeId : null,
+    waiting: state ? waitingOf(state, input.agentId) : null,
+    pendingMove: pendingId !== null,
+    limited: !evaluation.unavailableReason && blockers.length > 0,
+    limitedReasons: [...evaluation.reasons, ...(flagged ? ["Provider limit flagged"] : [])],
+    blockers,
+    resetAt: Number.isFinite(latest) ? new Date(latest).toISOString() : null,
+    resetUnknown: stamps.includes(null),
+    awaitingUpdate: evaluation.awaitingUpdate,
+    unavailableReason: evaluation.unavailableReason,
+    limitCleared,
+    rows: evaluation.rows as QuotaRow[],
   };
-  const isStale = (sampledAtMs: number | null | undefined): boolean =>
-    isQuotaSampleStale(
-      sampledAtMs === undefined ? null : (sampledAtMs as number | null),
-      nowMs,
-      minutes,
-    );
-  /** A reported window whose reset passed without a fresh reading is expired. */
-  const windowExpired = (resetsAt: unknown, sampledAtMs: number | null | undefined): boolean => {
-    const reset = stampMs(resetsAt);
-    if (reset === null || reset > nowMs) return false;
-    return sampledAtMs === null || sampledAtMs === undefined || !Number.isFinite(sampledAtMs)
-      ? true
-      : (sampledAtMs as number) < reset;
-  };
-  const finish = (result: QuotaResult): QuotaResult => {
-    if (result.limited) {
-      let latest: number | null = null;
-      let missing = false;
-      for (const blocker of result.blockers) {
-        const ms = stampMs(blocker.resetsAt);
-        if (ms === null) {
-          missing = true;
-        } else if (latest === null || ms > latest) {
-          latest = ms;
-        }
-      }
-      result.resetUnknown = missing;
-      result.resetAt = latest === null ? null : new Date(latest).toISOString();
-    }
-    return result;
-  };
-  /** A past reset (after the failure) or newer usable evidence clears it. */
-  const clearedByEvidence = (resets: readonly unknown[], worstFreshPct: number | null): boolean => {
-    if (input.needsResumeReason !== "limit") return false;
-    if (worstFreshPct !== null && worstFreshPct < exhaustedPct) return true;
-    const failedAt = stampMs(input.needsResumeAt);
-    if (failedAt === null) return false;
-    return resets.some((reset) => {
-      const ms = stampMs(reset);
-      return ms !== null && ms > failedAt && ms <= nowMs;
-    });
-  };
-
-  const zerosub = input.zerosub ?? null;
-  if (zerosubSupported(zerosub)) {
-    const state = zerosub as SteerZerosubState;
-    const pendingId =
-      typeof input.agentId === "string" && input.agentId
-        ? (state.pending?.[input.agentId] ?? null)
-        : null;
-    const routeId =
-      typeof input.agentId === "string" && input.agentId
-        ? (state.agentAccount?.[input.agentId] ?? null)
-        : null;
-    const liveId = typeof pendingId === "string" && pendingId ? pendingId : routeId;
-    const waiting = waitingOf(state, input.agentId);
-    if (typeof liveId === "string" && liveId) {
-      const account = (state.accounts ?? []).find((entry) => entry?.id === liveId) ?? null;
-      if (account) {
-        const sampledAt = input.zerosubSampledAtMs === undefined ? nowMs : input.zerosubSampledAtMs;
-        const stale = isStale(sampledAt);
-        const unavailable = unavailableAccountReason(account.status);
-        const base: QuotaResult = {
-          ...empty,
-          source: "account",
-          accountId: liveId,
-          destinationAccountId: pendingId && routeId && pendingId !== routeId ? routeId : null,
-          waiting,
-          pendingMove: typeof pendingId === "string" && !!pendingId,
-        };
-        if (unavailable) return finish({ ...base, unavailableReason: unavailable });
-        const model = typeof input.model === "string" ? input.model : null;
-        const windows = Array.isArray(account.windows) ? account.windows : [];
-        const applicable = windows.filter(
-          (window): window is SteerZerosubWindow =>
-            !!window && typeof window === "object" && typeof window.id === "string" && !!window.id,
-        );
-        const rows: QuotaRow[] = [];
-        let worst: number | null = null;
-        let hasPct = Number.isFinite(account.maxUsedPct);
-        const resets: unknown[] = [];
-        for (const window of applicable) {
-          if (!windowGovernsModel(window, model)) continue;
-          const expired = windowExpired(window.resetsAt, sampledAt);
-          const usable = !stale && !expired && Number.isFinite(window.usedPct);
-          if (Number.isFinite(window.usedPct)) hasPct = true;
-          if (window.resetsAt) resets.push(window.resetsAt);
-          const restricted =
-            Array.isArray(window.models) && window.models.some((name) => typeof name === "string" && name.trim() !== "");
-          rows.push({
-            id: window.id,
-            scope: restricted ? "model" : "account",
-            usedPct: usable ? (window.usedPct as number) : null,
-            resetsAt: typeof window.resetsAt === "string" ? window.resetsAt : null,
-            stale: !usable,
-          });
-          if (usable && (worst === null || (window.usedPct as number) > worst)) {
-            worst = window.usedPct as number;
-          }
-        }
-        // Legacy aggregate only when no window carries its own percent.
-        if (worst === null && !rows.length && Number.isFinite(account.maxUsedPct) && !stale) {
-          worst = account.maxUsedPct as number;
-        }
-        const limitedUntilMs = stampMs(account.limitedUntil);
-        const holdFuture = limitedUntilMs !== null && limitedUntilMs > nowMs;
-        const statusLimited = account.exhausted === true && !holdFuture;
-        const limitCleared = clearedByEvidence(resets, worst);
-        const flagUnrecovered =
-          input.needsResumeReason === "limit" && input.limitRecovered !== true && !limitCleared;
-        const thresholdHit = worst !== null && worst >= exhaustedPct;
-        const limited = (!stale && statusLimited) || holdFuture || flagUnrecovered || thresholdHit;
-        const limitedReasons: string[] = [];
-        const blockers: QuotaBlocker[] = [];
-        if (!stale && statusLimited) {
-          limitedReasons.push(`Explicit limit status (${account.status})`);
-          blockers.push({ label: "Limit status", resetsAt: null });
-        }
-        if (holdFuture) {
-          limitedReasons.push(`Limited until ${account.limitedUntil}`);
-          blockers.push({ label: "Limited until", resetsAt: account.limitedUntil as string });
-        }
-        if (flagUnrecovered) {
-          limitedReasons.push("Provider limit flagged");
-          blockers.push({ label: "Provider limit flagged", resetsAt: null });
-        }
-        if (thresholdHit) {
-          limitedReasons.push("Factory quota threshold");
-          for (const row of rows) {
-            if (!row.stale && row.usedPct !== null && row.usedPct >= exhaustedPct) {
-              blockers.push({ label: row.id, resetsAt: row.resetsAt });
-            }
-          }
-          if (!blockers.some((blocker) => blocker.label !== "Limit status" && blocker.label !== "Provider limit flagged" && blocker.label !== "Limited until")) {
-            blockers.push({ label: "Quota threshold", resetsAt: null });
-          }
-        }
-        return finish({
-          ...base,
-          limited,
-          limitedReasons,
-          blockers,
-          awaitingUpdate: hasPct && worst === null && !holdFuture,
-          limitCleared,
-          rows,
-        });
-      }
-    }
-    // Supported ZeroSub state without a matching account route still carries
-    // the pending/waiting signals for the Waiting face.
-    if ((state.pending?.[input.agentId] ?? state.agentAccount?.[input.agentId]) !== undefined) {
-      empty.accountId = typeof liveId === "string" ? liveId : null;
-      empty.destinationAccountId =
-        pendingId && routeId && pendingId !== routeId ? (routeId as string) : null;
-      empty.waiting = waiting;
-      empty.pendingMove = typeof pendingId === "string" && !!pendingId;
-    }
-  }
-
-  // Pool fallback: the effective live provider/model pool in the cached
-  // usage sample. An explicit future limitUntil holds; threshold percents
-  // need a fresh sample; an ordinary resetsAt never holds by itself.
-  const pool = typeof input.pool === "string" && input.pool ? input.pool : null;
-  const entry = pool && !empty.accountId ? (input.quotaSnapshot?.[pool] ?? null) : null;
-  if (pool && entry && typeof entry === "object") {
-    const stale = isStale(input.poolSampledAtMs);
-    const session = entryPct(entry);
-    const weekly = finiteNumber(entry.weeklyPct);
-    const resetsAt = typeof entry.resetsAt === "string" ? entry.resetsAt : null;
-    const limitUntil = typeof entry.limitUntil === "string" ? entry.limitUntil : null;
-    const sessionUsable = !stale && !windowExpired(resetsAt, input.poolSampledAtMs) && session !== null;
-    const weeklyUsable = !stale && weekly !== null;
-    const worst = Math.max(sessionUsable ? (session as number) : -1, weeklyUsable ? (weekly as number) : -1);
-    const worstFresh = worst >= 0 ? worst : null;
-    const holdMs = stampMs(limitUntil);
-    const holdFuture = holdMs !== null && holdMs > nowMs;
-    const limitCleared = clearedByEvidence(resetsAt ? [resetsAt] : [], worstFresh);
-    const flagUnrecovered =
-      input.needsResumeReason === "limit" && input.limitRecovered !== true && !limitCleared;
-    const thresholdHit = worstFresh !== null && worstFresh >= exhaustedPct;
-    const limited = holdFuture || flagUnrecovered || thresholdHit;
-    const limitedReasons: string[] = [];
-    const blockers: QuotaBlocker[] = [];
-    if (holdFuture) {
-      limitedReasons.push(`Limited until ${limitUntil}`);
-      blockers.push({ label: "Limited until", resetsAt: limitUntil });
-    }
-    if (flagUnrecovered) {
-      limitedReasons.push("Provider limit flagged");
-      blockers.push({ label: "Provider limit flagged", resetsAt: null });
-    }
-    if (thresholdHit) {
-      limitedReasons.push("Factory quota threshold");
-      if (sessionUsable && (session as number) >= exhaustedPct) {
-        blockers.push({ label: "session", resetsAt: resetsAt });
-      }
-      if (weeklyUsable && (weekly as number) >= exhaustedPct) {
-        blockers.push({ label: "weekly", resetsAt: null });
-      }
-    }
-    return finish({
-      ...empty,
-      source: "pool",
-      limited,
-      limitedReasons,
-      blockers,
-      awaitingUpdate: (session !== null || weekly !== null) && worstFresh === null && !holdFuture,
-      limitCleared,
-      rows: [
-        {
-          id: "session",
-          scope: "pool",
-          usedPct: sessionUsable ? (session as number) : null,
-          resetsAt,
-          stale: !sessionUsable,
-        },
-        ...(weekly !== null
-          ? [{ id: "weekly", scope: "pool" as const, usedPct: weeklyUsable ? (weekly as number) : null, resetsAt: null, stale: !weeklyUsable }]
-          : []),
-      ],
-    });
-  }
-
-  // No quota data: only an unrecovered limit flag can still limit.
-  if (input.needsResumeReason === "limit" && input.limitRecovered !== true) {
-    return finish({
-      ...empty,
-      limited: true,
-      limitedReasons: ["Provider limit flagged"],
-      blockers: [{ label: "Provider limit flagged", resetsAt: null }],
-    });
-  }
-  return finish(empty);
 }
 
 // ---------------------------------------------------------------------------

@@ -15,7 +15,8 @@ import { CHECKPOINT_KEY, LABEL, METADATA_KEY, parentOf, readPaseoAgents } from '
 import { sameScopeId, validScope } from './scope.mjs';
 import { activeMarker, isWorktreeWorkspace, markSteerTitle, steerTitleSlot } from './discovery.mjs';
 import { scopeHolder } from './scope-guard.mjs';
-import { accountExhausted, familyAccounts, familyExhausted, profileFamily } from './quota.mjs';
+import { accountCatalogAllows, routeTuple } from '../../shared/quota-engine.mjs';
+import { accountExhausted, familyAccounts, profileFamily } from './quota.mjs';
 import { ACCOUNT_METADATA_KEY, resolveFactoryLabels } from './zerosub.mjs';
 import { isAdvisorSlot, isAdvisorSteer, providerIsSensitive } from './config.mjs';
 
@@ -412,14 +413,23 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
     const provider = slash < 0 ? spec : spec.slice(0, slash);
     const model = slash < 0 ? null : spec.slice(slash + 1);
     const family = profileFamily({ provider });
+    const accounts = familyAccounts(state, family);
     if (targetAccountId) {
-      const account = familyAccounts(state, family).find(({ id }) => id === targetAccountId);
+      const account = accounts.find(({ id }) => id === targetAccountId);
+      const tuple = routeTuple(provider, model, targetAccountId);
       if (!account || accountExhausted(account, { model, exhaustedPct: config?.quota?.exhaustedPct })) {
-        throw new Error(`ZeroSub account ${targetAccountId} is unavailable or exhausted for ${spec}`);
+        throw new Error(`ZeroSub account ${targetAccountId} is unavailable or exhausted ${tuple}`);
       }
+      if (!accountCatalogAllows(account, model)) throw new Error(`ZeroSub model unavailable ${tuple}`);
       otherMetadata[ACCOUNT_METADATA_KEY] = targetAccountId;
-    } else if (familyExhausted(state, family, { model, exhaustedPct: config?.quota?.exhaustedPct })) {
-      throw new Error(`All ${family} accounts are exhausted for ${model ?? 'this model'}; retry after quota becomes available`);
+    } else if (accounts.length) {
+      const eligible = accounts.filter((account) => accountCatalogAllows(account, model));
+      if (!eligible.length) {
+        throw new Error(`ZeroSub model unavailable ${routeTuple(provider, model, accounts.map(({ id }) => id).join(', '))}`);
+      }
+      if (eligible.every((account) => accountExhausted(account, { model, exhaustedPct: config?.quota?.exhaustedPct }))) {
+        throw new Error(`All ${family} accounts are exhausted for ${model ?? 'this model'}; retry after quota becomes available`);
+      }
     }
     if (registrationGuard) {
       const { scopeId, aliases, repoPublic, tabs: approvedTabs } = registrationGuard;

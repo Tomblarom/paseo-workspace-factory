@@ -639,7 +639,7 @@ const quotaPool = z.looseObject({
   sessionPct: z.number().nullable(),
   weeklyPct: z.number().nullable().optional(),
   resetAt: z.string().nullable().optional(),
-  state: z.enum(["ok", "warn", "exhausted"]),
+  state: z.enum(["ok", "warn", "exhausted", "unknown"]),
   sampledAt: z.string().nullable(),
 });
 
@@ -660,6 +660,10 @@ export const factoryQuota = defineRpc({
       usedPct: z.number().nullable(),
       resetsAt: z.string().nullable(),
       state: z.enum(["ok", "warn", "exhausted", "unknown"]),
+      windows: z.array(z.object({
+        id: z.string(), label: z.string().optional(), minutes: z.number().optional(),
+        usedPct: z.number().nullable(), resetsAt: z.string().nullable(), stale: z.boolean(),
+      })).optional(),
     })).optional(),
     steers: z.array(
       z.looseObject({
@@ -681,6 +685,8 @@ export const factoryQuota = defineRpc({
 
 const resourceWindow = z.object({
   alias: z.string(),
+  label: z.string().optional(),
+  minutes: z.number().optional(),
   state: z.enum(["available", "unavailable", "stale"]),
   usedPct: z.number().nullable(),
   sampledAt: z.string().nullable(),
@@ -743,6 +749,7 @@ export const factoryWorkspaceResources = defineRpc({
       accountEvidence: resourceWindow.pick({ state: true, usedPct: true }).extend({
         quotaKind: resourceQuota.shape.quotaKind,
       }).nullable(),
+      poolEvidence: resourceWindow.pick({ state: true, usedPct: true, sampledAt: true, resetsAt: true }).nullable(),
       candidates: z.array(z.object({
         profile: z.string(),
         provider: z.string().nullable(),
@@ -825,6 +832,8 @@ const steerQuotaRow = z.looseObject({
   usedPct: z.number().nullable(),
   resetsAt: z.string().nullable(),
   stale: z.boolean(),
+  minutes: z.number().optional(),
+  label: z.string().optional(),
 });
 
 // One steer tab's projected face state (shared/steer-state.ts), pushed

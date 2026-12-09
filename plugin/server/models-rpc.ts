@@ -14,8 +14,10 @@ import {
   planWorkerRemove,
   planWorkerSet,
   resolveProfile,
+  resolveWorkerPick,
   steerFallbackList,
 } from "./core/models.mjs";
+import { getQuotaSampledAt, getQuotaSnapshot } from "./quota.js";
 import { readZerosubStateSafe } from "./zerosub-runtime.js";
 
 export const CATALOG_TTL_MS = 60_000;
@@ -69,13 +71,12 @@ export async function listModels(
   } catch (error) {
     catalogError = error instanceof Error ? error.message : String(error);
   }
-  // Sensitivity does not block "selected" here: the list assumes a public repo.
-  // Quota uses the same ZeroSub snapshot as worker pick, so an exhausted
-  // profile is never marked selected.
   const zerosub = catalogError ? null : await readZerosub().catch(() => null);
   const picked: any = catalogError
     ? { profile: null, skipped: [] }
-    : resolveProfile(config, entries, workerPriority(config), { role: "worker", repoPublic: true, zerosub } as any);
+    : resolveWorkerPick(config, entries, {
+      repoPublic: null, zerosub, now: now(), quotaSnapshot: getQuotaSnapshot(), quotaSampledAt: getQuotaSampledAt(),
+    });
   const selectedName: string | null = picked.profile?.name ?? null;
   const skipReasons = new Map<string, string>((picked.skipped ?? []).map((s: any) => [s?.name, s?.reason]));
   const workers = workerPriority(config).map((name: string, index: number) => ({

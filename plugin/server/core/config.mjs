@@ -5,6 +5,7 @@
 import { isAbsolute } from 'node:path';
 import { KNOWN_UNSUPPORTED, knownUnsupportedReason } from '../../shared/defaults.mjs';
 import { profilePool } from './quota.mjs';
+import { modelMatches, providerFamily } from '../../shared/quota-engine.mjs';
 import { LABEL } from './paseo.mjs';
 
 export { KNOWN_UNSUPPORTED };
@@ -97,8 +98,8 @@ export function isSensitiveSlot(config, slot) {
  * hard-coded behavior, now config-driven.
  */
 export function providerIsSensitive(config, provider) {
-  const key = String(provider ?? '').trim().toLowerCase();
-  const matches = Object.entries(config?.profiles ?? {}).filter(([, p]) => String(p?.provider ?? '').trim().toLowerCase() === key);
+  const key = providerFamily(provider);
+  const matches = Object.entries(config?.profiles ?? {}).filter(([, p]) => providerFamily(p?.provider) === key);
   if (!matches.length) return key === 'muse';
   return matches.some(([name]) => isSensitiveProfile(config, name));
 }
@@ -349,7 +350,7 @@ export function validateProfilesAgainstCatalog(config, providerEntries, profileN
     if (!entry) issues.push(`provider "${profile.provider}" is not configured in Paseo`);
     else if (!entry.enabled || entry.status !== 'ready') issues.push(`provider "${profile.provider}" is ${entry.enabled ? entry.status : 'disabled'}`);
     else {
-      const model = (entry.models ?? []).find((m) => m.id === profile.model);
+      const model = (entry.models ?? []).find((m) => modelMatches(m.id, profile.model));
       if (!model) issues.push(`model "${profile.model}" is not offered by ${profile.provider}`);
       else if (profile.thinking) {
         const options = (model.thinkingOptions ?? []).map((t) => t.id);
@@ -361,7 +362,7 @@ export function validateProfilesAgainstCatalog(config, providerEntries, profileN
       if (unsupported) issues.push(unsupported);
       for (const rule of configKnownLimits(config)) {
         if (rule.provider !== profile.provider || !profile[rule.field]) continue;
-        if (rule.model !== undefined && profile.model !== rule.model) continue;
+        if (rule.model !== undefined && !modelMatches(profile.model, rule.model)) continue;
         if (rule.pattern && !rule.pattern.test(profile.model)) continue;
         issues.push(rule.reason);
       }

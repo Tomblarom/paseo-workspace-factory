@@ -1,3 +1,7 @@
+import { existsSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { hostHome } from './runtime.mjs';
+
 // Single source for the factory's static role rules (TODO 22, priority C).
 // The plugin delivers STEER/ADVISOR via the native `agent.open.before` hook
 // (`appendSystemPrompt`, interactive opens only) and WORKER via `worker start`
@@ -115,4 +119,22 @@ export function rolePromptForOpen({ labels = null, purpose = null, isAdvisor = f
   if (purpose !== 'interactive') return null;
   if (!labels || typeof labels !== 'object' || labels['wsf.role'] !== 'steer') return null;
   return isAdvisor ? ADVISOR_ROLE_PROMPT : STEER_ROLE_PROMPT;
+}
+
+/** Host tool defaults for an isolated, non-sensitive steer open. */
+export function isolatedSteerEnv(env, { sensitive, host = hostHome() }) {
+  const home = env?.HOME;
+  if (sensitive || !home || resolve(home) === resolve(host)) return {};
+  const defaults = {};
+  if (env.GIT_TERMINAL_PROMPT === undefined) defaults.GIT_TERMINAL_PROMPT = '0';
+  if (env.GIT_CONFIG_GLOBAL === undefined && !existsSync(join(home, '.gitconfig')) &&
+      !existsSync(join(env.XDG_CONFIG_HOME || join(home, '.config'), 'git', 'config')) &&
+      existsSync(join(host, '.gitconfig'))) {
+    defaults.GIT_CONFIG_GLOBAL = join(host, '.gitconfig');
+  }
+  if (env.GH_CONFIG_DIR === undefined && !existsSync(join(env.XDG_CONFIG_HOME || join(home, '.config'), 'gh')) &&
+      existsSync(join(host, '.config', 'gh'))) {
+    defaults.GH_CONFIG_DIR = join(host, '.config', 'gh');
+  }
+  return defaults;
 }

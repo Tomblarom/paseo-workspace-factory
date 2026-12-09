@@ -61,8 +61,8 @@ import { getQuota } from "./server/quota-rpc.js";
 import { getWorkspaceActivity } from "./server/workspace-activity.js";
 import { factoryWorkspaceActivity } from "./shared/workspace-activity.js";
 import { readZerosubStateSafe } from "./server/zerosub-runtime.js";
-import { isAdvisorSteer } from "./server/core/config.mjs";
-import { ROLE_RULES_ID, rolePromptForOpen, withFactoryCli, workerEnvAdditions } from "./server/core/role-prompts.mjs";
+import { isAdvisorSteer, providerIsSensitive } from "./server/core/config.mjs";
+import { ROLE_RULES_ID, isolatedSteerEnv, rolePromptForOpen, withFactoryCli, workerEnvAdditions } from "./server/core/role-prompts.mjs";
 import { createPaseoCli, readPaseoAgents } from "./server/core/paseo.mjs";
 import { continuedFromId, resolveFactoryLabels } from "./server/core/zerosub.mjs";
 import { factoryIdentity } from "./shared/auto-checkpoint.js";
@@ -131,7 +131,7 @@ export default function contribute(server: PluginServerContext) {
   const readResume = () => readResumeSettings(resumeSettings);
   const getZerosub = () => readZerosubStateSafe();
   const quotaDisplay = { getZerosub, getQuotaSampleMinutes: async () => (await readQuotaSettings())?.quotaSampleMinutes };
-  const buildResumeBrief = createResumeBriefBuilder(loader, { getZerosub });
+  const buildResumeBrief = createResumeBriefBuilder(loader, quotaDisplay);
   const delivery: SteerDeliveryDeps = {
     workerHandoverCli: (args) => createPaseoCli()(args),
     isFactoryPaused,
@@ -141,6 +141,7 @@ export default function contribute(server: PluginServerContext) {
       requestQuotaFailover(paseo, workspaceId, agentId, reason, pool, {
         getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub,
       }),
+    getQuotaSampleMinutes: quotaDisplay.getQuotaSampleMinutes,
     getCleanupSettings: readSettings,
     getResumeSettings: readResume,
     getZerosub,
@@ -188,7 +189,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(factoryPlan, (input, ctx) => getPlan(input, ctx, loader));
   server.handle(factoryWorkspaceActivity, getWorkspaceActivity);
-  server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader));
+  server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader, quotaDisplay));
   server.handle(factorySwitch, (input, ctx) => {
     bootOnce(ctx.paseo);
     return applySwitch(input, ctx, loader, delivery);
@@ -226,11 +227,11 @@ export default function contribute(server: PluginServerContext) {
   server.handle(factoryHistoryOpen, openHistory);
   server.handle(factoryWorkers, (input, ctx) => getWorkers(input, ctx, loader));
   server.handle(factoryModelsCatalog, getModelsCatalog);
-  server.handle(factoryWorkerPick, (input, ctx) => pickWorker(input, ctx, loader));
-  server.handle(factoryWorkerList, (input, ctx) => listWorkersModels(input, ctx, loader));
-  server.handle(factoryWorkerStart, (input, ctx) => startWorkerRpc(input, ctx, loader));
+  server.handle(factoryWorkerPick, (input, ctx) => pickWorker(input, ctx, loader, quotaDisplay));
+  server.handle(factoryWorkerList, (input, ctx) => listWorkersModels(input, ctx, loader, quotaDisplay));
+  server.handle(factoryWorkerStart, (input, ctx) => startWorkerRpc(input, ctx, loader, quotaDisplay));
   server.handle(factoryDrain, runDrain);
-  server.handle(factoryQuota, (input, ctx) => getQuota(input, ctx, loader, { getZerosub }));
+  server.handle(factoryQuota, (input, ctx) => getQuota(input, ctx, loader, quotaDisplay));
   server.handle(factoryWorkspaceResources, (input, ctx) => getWorkspaceResources(input, ctx, loader, {
     getZerosub, getQuotaSettings: readQuotaSettings,
   }));
@@ -331,16 +332,13 @@ export default function contribute(server: PluginServerContext) {
       return { ...request, env: { ...request.env, ...additions } };
     }
     if (labels?.["wsf.role"] !== "steer") return;
+    const config = await loader.loadEffectiveConfig().catch(() => null);
     const role = labels["wsf.steer-role"] ?? request.metadata?.["wsf.steer-role"];
     let isAdvisor = role !== "coordinator";
-    if (role === undefined && labels["wsf.slot"]) {
-      try {
-        const config = await loader.loadEffectiveConfig();
-        isAdvisor = isAdvisorSteer(config, labels);
-      } catch {
-        isAdvisor = true;
-      }
-    }
+    if (role === undefined && labels["wsf.slot"] && config) isAdvisor = isAdvisorSteer(config, labels);
+    const envDefaults = isolatedSteerEnv(request.env, {
+      sensitive: !config || isAdvisor || !request.provider || providerIsSensitive(config, request.provider),
+    });
     const text = (rolePromptForOpen as unknown as (args: { labels: unknown; purpose: unknown; isAdvisor: boolean }) => string | null)({
       labels, purpose: request.purpose, isAdvisor,
     });
@@ -356,9 +354,9 @@ export default function contribute(server: PluginServerContext) {
     // Evidence trail that the role rules were delivered (no prompt text).
     const shortId = (shortHolderId as unknown as (id: unknown) => string)(request.agentId);
     console.log(`[factory] role prompt ${ROLE_RULES_ID as unknown as string} appended: agent ${shortId}, reason ${request.reason}, role ${isAdvisor ? "advisor" : "steer"}`);
-    return { ...request, appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
+    return { ...request, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}), appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
   });
-  const stopCleanupTimer = startCleanupTimer({ isFactoryPaused, readSettings, getZerosub, getQuotaSettings: readQuotaSettings, keepChatHistory: delivery.keepChatHistory });
+  const stopCleanupTimer = startCleanupTimer({ isFactoryPaused, readSettings, getZerosub, getQuotaSettings: async () => ({ ...await readQuotaSettings(), quota: (await loader.loadEffectiveConfig()).quota }), keepChatHistory: delivery.keepChatHistory });
   const stopSupervisionTimer = startSupervisionTimer({ ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
     finishQueuedSwitch: (paseo, workspaceId) => finishQueuedSwitch(paseo, workspaceId, loader, delivery),
   });

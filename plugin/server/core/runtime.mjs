@@ -1,10 +1,38 @@
 // Host-specific settings. Precedence: environment variable > `runtime` section of
 // the effective config (Factory settings) > defaults (XDG locations, local Paseo daemon, `paseo` on PATH).
-import { homedir } from 'node:os';
+import { homedir, userInfo } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 
 const env = (name) => (process.env[name] && process.env[name].trim()) || undefined;
 const expand = (path) => (path?.startsWith('~/') ? join(homedir(), path.slice(2)) : path);
+
+export function hostHome() {
+  try {
+    return userInfo().homedir || homedir();
+  } catch {
+    return homedir();
+  }
+}
+
+/** Respect an explicit daemon home and any daemon configuration in the current HOME. */
+export function daemonHome({ home = homedir(), fallback = hostHome(), override = env('PASEO_HOME') } = {}) {
+  if (override) return resolve(expand(override));
+  const local = join(home, '.paseo');
+  const host = join(fallback, '.paseo');
+  const configured = (directory) => ['paseo.pid', 'config.json', 'local-credential']
+    .some((name) => existsSync(join(directory, name)));
+  return !configured(local) && configured(host) ? host : local;
+}
+
+export function daemonPasswordPath(path, { home = homedir(), fallback = hostHome() } = {}) {
+  if (!path) return null;
+  const relative = path.startsWith('~/') ? path.slice(2) : null;
+  if (relative === null) return path;
+  const local = join(home, relative);
+  const host = join(fallback, relative);
+  return !existsSync(local) && existsSync(host) ? host : local;
+}
 
 function defaults() {
   const state = env('XDG_STATE_HOME') ?? join(homedir(), '.local', 'state');
@@ -31,7 +59,7 @@ export function configureRuntime(config = {}) {
     paseo: {
       url: env('PASEO_WS_URL') ?? file.paseo?.url ?? base.paseo.url,
       bin: env('PASEO_FACTORY_PASEO_BIN') ?? expand(file.paseo?.bin) ?? base.paseo.bin,
-      passwordFile: expand(env('PASEO_PASSWORD_FILE') ?? file.paseo?.passwordFile ?? null),
+      passwordFile: daemonPasswordPath(env('PASEO_PASSWORD_FILE') ?? file.paseo?.passwordFile ?? null),
     },
     handoffLanguage: file.handoffLanguage ?? config.handoffLanguage ?? 'en',
   };

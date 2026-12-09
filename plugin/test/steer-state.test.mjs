@@ -484,7 +484,8 @@ test("expired windows stop counting once their reset passes", () => {
   assert.equal(expired.awaitingUpdate, true);
   assert.equal(expired.rows[0].usedPct, null);
   assert.equal(expired.rows[0].stale, true);
-  // Sampled after the reset: a fresh reading counts again.
+  // A new sample must report the new window reset, not retain the old window.
+  zerosub.accounts[0].windows[0].resetsAt = iso(NOW + MIN);
   const fresh = resolveQuota({ nowMs: NOW, agentId: "steer-a", zerosub, zerosubSampledAtMs: NOW });
   assert.equal(fresh.limited, true);
 });

@@ -1,6 +1,7 @@
 import { AGENTS_KEY, currentFreshHint, updateAgentEntry } from "./core/agent-state.mjs";
 import { METADATA_KEY, readPaseoState } from "./core/paseo.mjs";
-import { QUOTA_DEFAULTS, accountExhausted, freshMaxUsedPct, quotaEntry, quotaExhausted, quotaPct } from "./core/quota.mjs";
+import { QUOTA_DEFAULTS, quotaEntry } from "./core/quota.mjs";
+import { evaluateQuota } from "../shared/quota-engine.mjs";
 import { listScopes } from "./core/scope.mjs";
 import { isCleanupProtected, WORKERS_KEY } from "./core/supervision.mjs";
 import { buildRewindRecord } from "./core/steer.mjs";
@@ -167,6 +168,7 @@ export interface SweepDeps {
   log?: (message: string) => void;
   /** Quota snapshot override; tests only (defaults to the sampled one). */
   quotaSnapshot?: Record<string, any> | null;
+  quotaSampleMinutes?: number;
   /** Explicit ZeroSub state (tests); undefined resolves through getZerosub. */
   zerosub?: ZerosubState;
   /** Fail-soft ZeroSub supplier for the per-account compact check. */
@@ -189,6 +191,9 @@ export interface CleanupQuotaCheck {
   /** Exhaustion threshold; the quota default applies without it. */
   exhaustedPct?: number;
   nowMs?: number;
+  model?: string | null;
+  sampledAt?: number | null;
+  sampleMinutes?: number;
 }
 
 /**
@@ -203,28 +208,15 @@ export function quotaAvailableForCleanup(
   snapshot: Record<string, any> | null | undefined,
   opts: CleanupQuotaCheck = {},
 ): boolean | null {
-  const nowMs = Number.isFinite(opts.nowMs) ? (opts.nowMs as number) : Date.now();
-  const exhaustedPct = Number.isFinite(opts.exhaustedPct)
-    ? (opts.exhaustedPct as number)
-    : QUOTA_DEFAULTS.exhaustedPct;
-  const agentId = typeof opts.agentId === "string" && opts.agentId ? opts.agentId : null;
-  const zerosub = opts.zerosub ?? null;
-  if (agentId && zerosub) {
-    const liveId = zerosub.pending?.[agentId] ?? zerosub.agentAccount?.[agentId] ?? null;
-    const account =
-      typeof liveId === "string" && liveId
-        ? ((zerosub.accounts ?? []).find((entry: any) => entry?.id === liveId) ?? null)
-        : null;
-    if (liveId) {
-      if (!account) return null;
-      if (accountExhausted(account, { exhaustedPct, now: nowMs })) return false;
-      return freshMaxUsedPct(account, nowMs) !== null ? true : null;
-    }
-  }
-  const entry = quotaEntry(snapshot, provider);
-  if (!entry) return null;
-  if (quotaExhausted(snapshot, provider, exhaustedPct, nowMs)) return false;
-  return quotaPct(entry) !== null || entry.unlimited === true ? true : null;
+  const now = opts.nowMs ?? Date.now();
+  const liveId = opts.agentId ? opts.zerosub?.pending?.[opts.agentId] ?? opts.zerosub?.agentAccount?.[opts.agentId] : null;
+  const source = liveId ? opts.zerosub?.accounts.find((entry) => entry?.id === liveId) : quotaEntry(snapshot, provider);
+  const quota = evaluateQuota(source, {
+    kind: liveId ? "account" : "pool", model: opts.model,
+    now, exhaustedPct: opts.exhaustedPct, sampledAt: liveId ? (opts.sampledAt === undefined ? undefined : null) : opts.sampledAt,
+    sampleMinutes: opts.sampleMinutes,
+  });
+  return quota.limited || quota.unavailableReason ? false : quota.known ? true : null;
 }
 
 /**
@@ -242,6 +234,7 @@ export async function sweepOnce({
   nowMs = Date.now(),
   log = console.log,
   quotaSnapshot,
+  quotaSampleMinutes,
   zerosub: zerosubOverride,
   getZerosub,
   exhaustedPct,
@@ -270,11 +263,10 @@ export async function sweepOnce({
   };
   for (const scope of lookup.scopes) lookup.byId.set(scope.id, scope);
   const liveIds = (state.agents ?? []).map((agent: any) => agent.id);
-  const sampledAt = getQuotaSampledAt();
-  const sampleIsFresh = sampledAt !== null && nowMs - sampledAt >= 0 && nowMs - sampledAt <= 30 * 60_000;
-  const quota = quotaSnapshot !== undefined ? quotaSnapshot : sampleIsFresh ? getQuotaSnapshot() : null;
-  const zerosub = zerosubOverride !== undefined ? zerosubOverride : await resolveZerosub({ getZerosub });
-  const quotaCtx = { zerosub, exhaustedPct };
+  const sampledAt = quotaSnapshot === undefined ? getQuotaSampledAt() : undefined;
+  const quota = quotaSnapshot === undefined ? getQuotaSnapshot() : quotaSnapshot;
+  const zerosub = await resolveZerosub({ zerosub: zerosubOverride, getZerosub });
+  const quotaCtx = { zerosub, exhaustedPct, sampledAt, sampleMinutes: quotaSampleMinutes };
   for (const agent of state.agents ?? []) {
     try {
       const result = await sweepAgent(paseo, agent, state, lookup, liveIds, settings, nowMs, log, quota, quotaCtx, lock, rewindFn, keepChatHistory, isFactoryPaused);
@@ -319,7 +311,7 @@ async function sweepAgent(
   nowMs: number,
   log: (message: string) => void,
   quota: Record<string, any> | null,
-  quotaCtx: { zerosub?: ZerosubState; exhaustedPct?: number } = {},
+  quotaCtx: CleanupQuotaCheck = {},
   lock?: (name: string, fn: (held: { verify: () => void }) => Promise<any>) => Promise<any>,
   rewindFn?: SweepRewind,
   keepChatHistory?: SweepDeps["keepChatHistory"],
@@ -342,8 +334,8 @@ async function sweepAgent(
       nowMs,
       quotaAvailable: quotaAvailableForCleanup(agent?.provider, quota, {
         agentId: typeof agent?.id === "string" ? agent.id : null,
-        zerosub: quotaCtx.zerosub ?? null,
-        exhaustedPct: quotaCtx.exhaustedPct,
+        ...quotaCtx,
+        model: agent?.model,
         nowMs,
       }),
       openWorkers: openWorkerCount(reads.workers),
@@ -403,8 +395,8 @@ async function sweepAgent(
       nowMs: recheckAt,
       quotaAvailable: quotaAvailableForCleanup(freshAgent?.provider, quota, {
         agentId: typeof agent?.id === "string" ? agent.id : null,
-        zerosub: quotaCtx.zerosub ?? null,
-        exhaustedPct: quotaCtx.exhaustedPct,
+        ...quotaCtx,
+        model: freshAgent?.model,
         nowMs: recheckAt,
       }),
       openWorkers: openWorkerCount(freshWorkers),
@@ -687,17 +679,6 @@ export interface TimerDeps {
   isFactoryPaused?: SweepDeps["isFactoryPaused"];
 }
 
-/** Fail-soft exhaustion threshold from the quota settings, else the default. */
-async function sweepThreshold(getQuotaSettings?: () => Promise<any>): Promise<number | undefined> {
-  if (!getQuotaSettings) return undefined;
-  try {
-    const pct = Number((await getQuotaSettings())?.quota?.exhaustedPct);
-    return Number.isFinite(pct) ? pct : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
 /**
  * Runs sweepOnce on an interval; the remover stops it (server cleanup).
  * Ticks idle until a hook, RPC, or subscription context lends a daemon handle.
@@ -721,7 +702,7 @@ export function startCleanupTimer({
       try {
         const settings = await readSettings();
         if (!settings) return;
-        const exhaustedPct = await sweepThreshold(getQuotaSettings);
+        const quota = await Promise.resolve().then(() => getQuotaSettings?.()).catch(() => null);
         await sweepOnce({
           paseo,
           settings,
@@ -729,7 +710,8 @@ export function startCleanupTimer({
           keepChatHistory,
           isFactoryPaused,
           ...(getZerosub ? { getZerosub } : {}),
-          ...(exhaustedPct !== undefined ? { exhaustedPct } : {}),
+          exhaustedPct: quota?.quota?.exhaustedPct,
+          quotaSampleMinutes: quota?.quotaSampleMinutes,
         });
       } catch (error) {
         log(

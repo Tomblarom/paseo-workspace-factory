@@ -162,7 +162,7 @@ test("factory.models.list: an exhausted ZeroSub family is not selected and shows
   const f = fixture(doc);
   const reset = new Date(Date.now() + 3 * 3600_000).toISOString();
   const zerosub = {
-    accounts: [{ id: "c1", family: "codex", label: "c1", status: "active", limitedUntil: null, windows: [{ id: "five_hour", usedPct: 99, resetsAt: reset }], maxUsedPct: 99, exhausted: false }],
+    accounts: [{ id: "c1", family: "codex", label: "c1", status: "active", sampledAt: new Date().toISOString(), limitedUntil: null, windows: [{ id: "five_hour", usedPct: 99, resetsAt: reset }], maxUsedPct: 99, exhausted: false }],
     agentAccount: {}, pending: {}, waiting: {}, version: null,
   };
   const list = await listModels({}, f.ctx, f.loader, f.hostSettings, Date.now, async () => zerosub);

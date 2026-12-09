@@ -3,7 +3,9 @@
 // check the planner runs (live catalog shape plus known limits). Plans return
 // a new config object; the caller persists it in the plugin settings.
 import { isAdvisorProfile, isAdvisorSlot, isSensitiveProfile, providerIsSensitive, slotOrder, validateConfig, validateProfilesAgainstCatalog, workerPriority } from './config.mjs';
-import { QUOTA_DEFAULTS, profileIsUnhealthy, quotaExhausted, profilePool, profileFamily, familyAccounts, accountExhausted, familyExhausted, bestFamilyAccount, earliestFamilyReset, readProfileHealth } from './quota.mjs';
+import { QUOTA_DEFAULTS, profileIsUnhealthy, quotaExhausted, profilePool, profileFamily, familyAccounts, bestFamilyAccount, earliestFamilyReset, readProfileHealth } from './quota.mjs';
+import { accountCatalogAllows, modelMatches, routeTuple } from '../../shared/quota-engine.mjs';
+import { discoveredRepoPublic } from './discovery.mjs';
 
 /** Split "<provider>/<model>" (model may itself contain "/"). */
 export function parseProviderModel(spec) {
@@ -94,7 +96,7 @@ export function usedProfilesByLiveSteers(config, steers) {
  * the actual account when opening the agent.
  * Accounts and pools use the same `quotaExhaustedPct`.
  */
-export function resolveProfile(config, providerEntries, list, { role = 'worker', advisorSlot = false, usedProfiles = [], repoPublic = /** @type {boolean | null} */ (null), quotaSnapshot = null, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, profileHealth = null, now = Date.now(), zerosub = null, liveProviderPrivacy = false, targetAccountId = undefined, onSkip = /** @type {((index: number, code: string) => void) | null} */ (null) } = {}) {
+export function resolveProfile(config, providerEntries, list, { role = 'worker', advisorSlot = false, usedProfiles = [], repoPublic = /** @type {boolean | null} */ (null), quotaSnapshot = null, quotaSampledAt = undefined, quotaSampleMinutes = undefined, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, profileHealth = null, now = Date.now(), zerosub = null, liveProviderPrivacy = false, targetAccountId = undefined, onSkip = /** @type {((index: number, code: string) => void) | null} */ (null) } = {}) {
   const skipped = [];
   const used = new Set(usedProfiles ?? []);
   const names = Array.isArray(list) ? list : [];
@@ -116,38 +118,38 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
     }
     const candidate = config.profiles[name];
     const family = profileFamily(candidate);
-    // Only steer creation opts into pins. Other routes still use account availability as evidence.
     const pin = targetAccountId === undefined ? null : (targetAccountId ?? candidate.accountId);
-    if (pin) {
-      const account = familyAccounts(zerosub, family).find(({ id }) => id === pin);
-      if (!account) {
-        skip('account-unavailable', `ZeroSub account ${pin} is unavailable for ${family}`);
-        continue;
-      }
-      if (accountExhausted(account, { exhaustedPct: quotaExhaustedPct, now, model: candidate.model })) {
-        skip('accounts-exhausted', `ZeroSub account ${pin} is exhausted`);
-        continue;
-      }
-    } else if (zerosub && familyAccounts(zerosub, family).length) {
-      const model = config.profiles[name].model ?? null;
-      if (familyExhausted(zerosub, family, { exhaustedPct: quotaExhaustedPct, now, model })) {
-        const reset = earliestFamilyReset(zerosub, family, { now, model });
-        skip('accounts-exhausted', reset ? `accounts exhausted, earliest reset ${reset}` : 'accounts exhausted');
-        continue;
-      }
-    } else {
-      const pool = profilePool(config.profiles[name]);
-      if (quotaExhausted(quotaSnapshot, pool, quotaExhaustedPct, now)) {
-        skip('pool-exhausted', 'pool exhausted');
-        continue;
-      }
+    const accounts = familyAccounts(zerosub, family);
+    const pinned = pin ? accounts.find(({ id }) => id === pin) : null;
+    const quotaOptions = { exhaustedPct: quotaExhaustedPct, now, model: candidate.model, sampleMinutes: quotaSampleMinutes,
+      sampledAt: quotaSampledAt === undefined ? undefined : null };
+    if (pin && !pinned) {
+      skip('catalog-rejected', `ZeroSub account unavailable ${routeTuple(candidate.provider, candidate.model, pin)}`);
+      continue;
+    }
+    const considered = pin ? [pinned] : accounts;
+    const eligible = considered.filter((account) => accountCatalogAllows(account, candidate.model));
+    if (considered.length && !eligible.length) {
+      skip('catalog-rejected', `model unavailable ${routeTuple(candidate.provider, candidate.model, considered.map(({ id }) => id).join(', '))}`);
+      continue;
+    }
+    const account = bestFamilyAccount({ accounts: eligible }, family, quotaOptions);
+    if (eligible.length && !account) {
+      const reset = earliestFamilyReset({ accounts: eligible }, family, { now, model: candidate.model });
+      skip('accounts-exhausted', reset ? `accounts exhausted, earliest reset ${reset}` : 'accounts exhausted');
+      continue;
+    }
+    if (!accounts.length && quotaExhausted(quotaSnapshot, profilePool(candidate), quotaExhaustedPct, now,
+      { sampledAt: quotaSampledAt, sampleMinutes: quotaSampleMinutes })) {
+      skip('pool-exhausted', 'pool exhausted');
+      continue;
     }
     if (role === 'worker' && advisor) {
       skip('role-mismatch', `profile "${name}" is tagged as advisor`);
       continue;
     }
     if ((role === 'worker' || role === 'steer') && repoPublic !== true &&
-        (isSensitiveProfile(config, name) || (liveProviderPrivacy && providerIsSensitive(config, config.profiles[name].provider)))) {
+        (isSensitiveProfile(config, name) || ((role === 'worker' || liveProviderPrivacy) && providerIsSensitive(config, candidate.provider)))) {
       const reason = role === 'worker' ? 'private repo' : (repoPublic === false ? 'scope is private; public scope required' : 'scope publicity is unknown; public scope required');
       skip('scope-requires-public', `sensitive profile "${name}": ${reason}`);
       continue;
@@ -168,11 +170,9 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
     }
     const problems = validateProfilesAgainstCatalog(config, providerEntries, [name]);
     if (problems[name]) {
-      skip('catalog-rejected', problems[name].join('; '));
+      skip('catalog-rejected', `${problems[name].join('; ')} ${routeTuple(candidate.provider, candidate.model, account?.id ?? pin)}`);
       continue;
     }
-    const pickModel = config.profiles[name].model ?? null;
-    const account = !pin && zerosub ? bestFamilyAccount(zerosub, family, { exhaustedPct: quotaExhaustedPct, now, model: pickModel }) : null;
     return { profile: { name, ...candidate, ...(pin ? { accountId: pin } : {}) }, skipped, zerosubAccount: pin ?? account?.id ?? null };
   }
   return { profile: null, skipped, zerosubAccount: null };
@@ -197,7 +197,7 @@ export function resolveWorkerPick(config, providerEntries, opts = {}) {
  * (e.g. `accounts exhausted, earliest reset …`) as their first issue,
  * profiles past the pick keep their catalog availability as fallback info.
  */
-export function workerListRows(config, providerEntries, selection) {
+export function workerListRows(config, providerEntries, selection, options = null) {
   const priority = workerPriority(config);
   const skipByName = new Map((selection?.skipped ?? []).map((s) => [s?.name, s?.reason]));
   const chosen = selection?.profile?.name ?? null;
@@ -205,12 +205,14 @@ export function workerListRows(config, providerEntries, selection) {
   const problems = validateProfilesAgainstCatalog(config, providerEntries, known);
   return priority.map((name, index) => {
     const entry = config?.profiles?.[name];
-    const skipReason = skipByName.get(name) ?? null;
+    const fallback = options && chosen !== name && !skipByName.has(name)
+      ? resolveProfile(config, providerEntries, [name], options).skipped[0]?.reason : null;
+    const skipReason = skipByName.get(name) ?? fallback ?? null;
     const catalogIssues = entry ? (problems[name] ?? []) : [];
     return {
       position: index + 1, profile: name,
       provider: entry?.provider ?? '?', model: entry?.model ?? '?',
-      advisor: isAdvisorProfile(config, name), sensitive: isSensitiveProfile(config, name),
+      advisor: isAdvisorProfile(config, name), sensitive: providerIsSensitive(config, entry?.provider),
       startable: !skipReason && catalogIssues.length === 0,
       issues: skipReason ? [skipReason] : [...catalogIssues],
       chosen: chosen === name,
@@ -277,7 +279,7 @@ export function paseoRunFlags(profile) {
  */
 export function formatWorkerModel(config, profile, { factoryCmd = 'paseo-factory' } = {}) {
   let line = `Worker model: ${profile.provider}/${profile.model} (mode ${profile.mode ?? 'default'}) - start workers with \`${factoryCmd} worker pick\``;
-  if (isSensitiveProfile(config, profile.name)) line += ' [sensitive: give only sanitized technical tasks]';
+  if (providerIsSensitive(config, profile.provider)) line += ' [sensitive: give only sanitized technical tasks]';
   return line;
 }
 
@@ -287,10 +289,10 @@ export function formatWorkerModel(config, profile, { factoryCmd = 'paseo-factory
  * sensitive profiles only run on provably public repos) or a none-startable
  * note with the reasons. Pure over the discovery, no extra catalog call.
  */
-export function workerModelLine(config, discovery) {
-  const repoPublic = discovery?.github?.fork?.repo?.private === false;
+export function workerModelLine(config, discovery, options = {}) {
+  const repoPublic = discovery?.scope && discovery.scope.kind !== 'github' ? null : discoveredRepoPublic(discovery);
   const profileHealth = readProfileHealth(discovery?.mainWorkspace?.metadata);
-  const { profile, skipped } = resolveProfile(config, discovery?.providers ?? [], workerPriority(config), { role: 'worker', repoPublic, profileHealth });
+  const { profile, skipped } = resolveWorkerPick(config, discovery?.providers ?? [], { repoPublic, profileHealth, ...options });
   if (!profile) {
     const tried = skipped.length ? skipped.map((s) => `"${s.name}" (${s.reason})`).join('; ') : 'no worker profiles configured';
     return `Worker model: none startable (${tried})`;
@@ -323,7 +325,7 @@ export function buildCandidate(existing, provider, model, thinking, mode, { prov
   const label = profileName ? `profile "${profileName}"` : 'the existing profile';
   if (thinking !== undefined) candidate.thinking = thinking;
   else if (existing && 'thinking' in existing) {
-    const catalogModel = entry?.models?.find((m) => m.id === model) ?? null;
+    const catalogModel = entry?.models?.find((m) => modelMatches(m.id, model)) ?? null;
     const valid = existing.thinking === null || existing.thinking === undefined || (sameProvider && (!catalogModel
       || (catalogModel.thinkingOptions ?? []).some((t) => t.id === existing.thinking)));
     candidate.thinking = valid ? existing.thinking : null;
@@ -376,7 +378,7 @@ function findProfileByKey(profiles, key, { exclude = null, withTags = false } = 
 /** Notes other profiles with the same provider/model but different thinking/mode. */
 function samePairNotes(config, provider, model, profileName) {
   const others = Object.entries(config.profiles ?? {})
-    .filter(([name, p]) => name !== profileName && p?.provider === provider && p?.model === model)
+    .filter(([name, p]) => name !== profileName && p?.provider === provider && modelMatches(p?.model, model))
     .map(([name]) => name);
   return others.length ? [`Other profiles use the same provider/model with different thinking/mode: ${others.join(', ')}`] : [];
 }
@@ -499,7 +501,7 @@ export function planProfileTag(config, providerEntries, { flag, spec, on }) {
   let created = false;
   if (trimmed.includes('/')) {
     const { provider, model } = parseProviderModel(trimmed);
-    const matches = Object.entries(next.profiles ?? {}).filter(([, p]) => p?.provider === provider && p?.model === model).map(([name]) => name);
+    const matches = Object.entries(next.profiles ?? {}).filter(([, p]) => p?.provider === provider && modelMatches(p?.model, model)).map(([name]) => name);
     if (matches.length > 1) throw new Error(`"${trimmed}" matches several profiles (${matches.join(', ')}); name the profile explicitly`);
     if (matches.length === 1) {
       profileName = matches[0];

@@ -8,15 +8,10 @@
 import { LABEL, PARENT_LABEL, connectPluginRpc, paseoBinary, parentOf } from './paseo.mjs';
 import { runtime } from './runtime.mjs';
 
-/** Statuses that mark an account as limited without consulting any threshold. */
-const LIMITED_STATUSES = new Set(['limited', 'exhausted', 'suspended', 'blocked']);
+import { evaluateQuota, limitedByStatus, providerFamily } from '../../shared/quota-engine.mjs';
 
 /** Move waiting states carried per agent route (anything else is dropped). */
 const WAITING_STATES = new Set(['idle', 'turn', 'background', 'restart']);
-
-function limitedByStatus(status) {
-  return typeof status === 'string' && LIMITED_STATUSES.has(status.trim().toLowerCase());
-}
 
 function asId(value) {
   return typeof value === 'string' && value ? value : null;
@@ -66,27 +61,26 @@ export function normalizeZerosubState(raw, { now = Date.now() } = {}) {
         usedPct: Number.isFinite(used) ? used : null,
         resetsAt: asId(window.resetsAt),
         ...(minutes !== null ? { minutes } : {}),
+        ...(label ? { label } : {}),
+        ...(asId(window.shortLabel) ? { shortLabel: window.shortLabel } : {}),
         ...(models && models.length ? { models } : {}),
       });
     }
-    const pcts = windows
-      .filter((window) => {
-        if (!Number.isFinite(window.usedPct)) return false;
-        const reset = window.resetsAt ? Date.parse(window.resetsAt) : NaN;
-        return !Number.isFinite(reset) || reset > now;
-      })
-      .map((window) => window.usedPct);
+    const catalog = entry.models ?? entry.api?.models;
+    const models = Array.isArray(catalog) ? catalog.map((model) => asId(model?.id ?? model)).filter(Boolean) : [];
+    const maxUsedPct = evaluateQuota({ windows }, { now }).usedPct;
     const limitedMs = limitedUntil ? Date.parse(limitedUntil) : NaN;
     accounts.push({
       id,
-      family: typeof entry.family === 'string' ? entry.family.toLowerCase() : '',
+      family: providerFamily(entry.family),
+      ...(models.length ? { models } : {}),
       ...(entry.auth === 'subscription' || entry.auth === 'api' ? { auth: entry.auth } : {}),
       label: typeof entry.label === 'string' ? entry.label : '',
       status,
       limitedUntil,
       windows,
       ...(asId(entry.usage?.fetchedAt) ? { sampledAt: entry.usage.fetchedAt } : {}),
-      maxUsedPct: pcts.length ? Math.max(...pcts) : null,
+      maxUsedPct,
       exhausted: limitedByStatus(status) || (Number.isFinite(limitedMs) && limitedMs > now),
     });
   }
@@ -348,7 +342,7 @@ export function inheritContinuationLabels(live, origin) {
  * production callers never pass it. Never call this from unit tests without
  * an injected factory.
  */
-export async function readZerosubState({ url = null, cliPath = null, createClient = defaultCreateClient } = {}) {
+async function fetchZerosubState({ url = null, cliPath = null, createClient = defaultCreateClient } = {}) {
   let client = null;
   try {
     const target = url ?? runtime().paseo.url;
@@ -361,6 +355,63 @@ export async function readZerosubState({ url = null, cliPath = null, createClien
   } finally {
     await client?.close?.().catch(() => {});
   }
+}
+
+export const ZEROSUB_CACHE_TTL_MS = 7_000;
+
+/** One in-flight read per daemon. Invalidation fences off older in-flight results. */
+export function createZerosubStateCache(load, { now = Date.now, ttlMs = ZEROSUB_CACHE_TTL_MS } = {}) {
+  const reads = new Map();
+  return {
+    read(key, options) {
+      const current = reads.get(key);
+      if (current?.pending) return current.pending;
+      if (current && current.expiresAt > now()) return Promise.resolve(current.state);
+      const loadEntry = { expiresAt: 0, pending: null, state: null };
+      loadEntry.pending = Promise.resolve().then(() => load(options)).catch(() => null).then((state) => {
+        loadEntry.state = state;
+        loadEntry.expiresAt = now() + ttlMs;
+        loadEntry.pending = null;
+        return state;
+      });
+      reads.set(key, loadEntry);
+      return loadEntry.pending;
+    },
+    invalidate(key) {
+      reads.delete(key);
+    },
+  };
+}
+
+const zeroSubCache = createZerosubStateCache(fetchZerosubState);
+const cooldowns = new Map();
+
+export function invalidateZerosubState(url = runtime().paseo.url) {
+  zeroSubCache.invalidate(url);
+}
+
+export function recordZerosubCooldown(accountId, untilMs, url = runtime().paseo.url) {
+  const key = JSON.stringify([url, accountId]);
+  if (accountId && Number.isFinite(untilMs)) cooldowns.set(key, Math.max(untilMs, cooldowns.get(key) ?? 0));
+  invalidateZerosubState(url);
+}
+
+/** Overlay local failures on every returned snapshot, including in-flight reads. */
+export function withZerosubCooldowns(state, now = Date.now(), url = runtime().paseo.url) {
+  for (const [key, until] of cooldowns) if (until <= now) cooldowns.delete(key);
+  if (!state || !cooldowns.size) return state;
+  return { ...state, accounts: (state.accounts ?? []).map((account) => {
+    const until = cooldowns.get(JSON.stringify([url, account.id]));
+    return until ? { ...account, cooldownUntil: new Date(until).toISOString() } : account;
+  }) };
+}
+
+export async function readZerosubState(options = {}) {
+  const url = options.url ?? runtime().paseo.url;
+  const state = options.createClient || options.cliPath
+    ? await fetchZerosubState(options)
+    : await zeroSubCache.read(url, { url });
+  return withZerosubCooldowns(state, Date.now(), url);
 }
 
 function defaultCreateClient(options) {
@@ -420,6 +471,7 @@ export async function moveZerosubBeforeLimit({ agentId, accountId, url = null, c
     if (invoked && message === `Unknown RPC method: ${MOVE_BEFORE_LIMIT_RPC}`) return result('unsupported', 'unknown_method');
     return result(invoked ? 'uncertain' : 'unavailable', invoked ? 'reply_lost' : 'connection_failed');
   } finally {
+    if (invoked) invalidateZerosubState(url ?? runtime().paseo.url);
     try { await client?.close?.(); } catch { /* cleanup cannot change the move outcome */ }
   }
 }

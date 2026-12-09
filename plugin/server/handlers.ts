@@ -63,7 +63,7 @@ import {
 import { assignmentCheckpointHash, assignScope, saveAssignmentPreview, withAssignmentConfirmation } from "./core/assign.mjs";
 import { activeMarker, activeScopeHolder, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords } from "./core/discovery.mjs";
 import { collectCleanupCandidates } from "./core/cleanup.mjs";
-import { isAdvisorSteer, isSensitiveProfile, workerPriority } from "./core/config.mjs";
+import { isAdvisorSteer, providerIsSensitive, workerPriority } from "./core/config.mjs";
 import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs";
 import { createRunner } from "./core/factory.mjs";
 import { createGh } from "./core/github.mjs";
@@ -310,7 +310,7 @@ export async function getResume(
     git: gitBrief,
     scope: discovery.scope ?? scope ?? null,
     config,
-    workerModel: (workerModelLine as any)(config, discovery),
+    workerModel: await liveWorkerModelLine(config, discovery, quotaSource),
     showSteerQuota: status.steers.length ? await steerQuotaFormatter(config, quotaSource) : null,
   };
   const brief: string = buildResumeBrief(status, briefOptions);
@@ -336,7 +336,7 @@ export async function getResume(
  * resolution mirrors getResume: the agent's scope label wins, else the
  * workspace address.
  */
-export function createResumeBriefBuilder(loader: ConfigLoader, quotaSource: ZerosubSource = {}) {
+export function createResumeBriefBuilder(loader: ConfigLoader, quotaSource: QuotaDisplaySource = {}) {
   return async (paseo: any, workspaceId: string, agentId: string, options?: { briefed?: boolean }): Promise<string> => {
     const { config, discovery, scope, status, snapshot } = await discoverOne(paseo, loader, undefined, workspaceId, agentId);
     const metadata = discovery.mainWorkspace?.metadata;
@@ -358,6 +358,7 @@ export function createResumeBriefBuilder(loader: ConfigLoader, quotaSource: Zero
       config,
       quotaSnapshot: getQuotaSnapshot(),
       zerosub: await resolveZerosub(quotaSource),
+      workerModel: await liveWorkerModelLine(config, discovery, quotaSource),
     };
     return buildResumeBrief(status, briefOptions);
   };
@@ -1010,6 +1011,7 @@ export async function previewSwitch(
   input: RpcInput<typeof factorySwitchPreview>,
   { paseo }: PluginHandlerContext,
   loader: ConfigLoader,
+  quotaSource: QuotaDisplaySource = {},
 ): Promise<any> {
   const { config, discovery, scope, deprecatedAlias } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
   const to = input.to === undefined ? null : checkedSlot(input.to, "--to");
@@ -1023,7 +1025,7 @@ export async function previewSwitch(
     apply: false,
     git: createGit(),
     config,
-    workerModel: (workerModelLine as any)(config, discovery),
+    workerModel: await liveWorkerModelLine(config, discovery, quotaSource),
     callerId: input.callerId ?? null,
     cwd: input.cwd,
     language: input.language ?? runtime().handoffLanguage,
@@ -1061,7 +1063,7 @@ export async function applySwitch(
   const git = createGit();
   const promptOptions = await loader.loadPromptOptions(paseo);
   const language = input.language ?? runtime().handoffLanguage;
-  const workerModel = (workerModelLine as any)(config, discovery);
+  const workerModel = await liveWorkerModelLine(config, discovery, delivery);
   const callerId = input.callerId ?? null;
   const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, toAgentId, apply: false, git, config, workerModel, callerId, language, queuedSwitch, cwd: input.cwd };
   const dry: any = await switchSteer(dryOptions);
@@ -1454,18 +1456,25 @@ export async function getWorkers(
   };
 }
 
-export interface ZerosubHandlerExtra {
+export interface ZerosubHandlerExtra extends QuotaDisplaySource {
   getZerosub?: () => Promise<any>;
   lookupReceipt?: (kind: string, key: string) => Promise<any>;
 }
 
-async function readHandlerZerosub(extra?: ZerosubHandlerExtra): Promise<any> {
-  const reader = extra?.getZerosub ?? readZerosubStateSafe;
-  try {
-    return await reader();
-  } catch {
-    return null;
-  }
+function readHandlerZerosub(extra?: ZerosubHandlerExtra) {
+  return resolveZerosub({ getZerosub: extra?.getZerosub ?? readZerosubStateSafe });
+}
+
+function workerQuotaOptions(zerosub: any, quotaSampleMinutes?: number) {
+  return { zerosub, quotaSampleMinutes, quotaSnapshot: getQuotaSnapshot(), quotaSampledAt: getQuotaSampledAt() };
+}
+
+async function liveWorkerModelLine(config: any, discovery: any, source: QuotaDisplaySource = {}) {
+  const [zerosub, quotaSampleMinutes] = await Promise.all([
+    resolveZerosub(source),
+    source.getQuotaSampleMinutes?.(),
+  ]);
+  return workerModelLine(config, discovery, workerQuotaOptions(zerosub, quotaSampleMinutes));
 }
 
 async function resolveWorkerSelection(
@@ -1524,25 +1533,7 @@ async function resolveWorkerSelection(
     }
     const scopeDiscovery = !exactScope || discovery?.mainWorkspace?.id === exactWorkspaceId ? discovery : null;
     entries = exactScope ? snapshot.providers ?? [] : discovery.providers ?? [];
-    let priv = scopeDiscovery?.github?.fork?.repo?.private;
-    const parent = scope?.parent ?? scopeDiscovery?.scope?.parent;
-    const parentAddress = parent?.kind === "github"
-      ? parent.id
-      : typeof parent === "string"
-        ? parent
-        : scopeAddress.includes("@")
-          ? scopeAddress.split("@")[0]
-          : null;
-    if (scopeDiscovery && priv === undefined && parentAddress && parentAddress !== scopeAddress) {
-      try {
-        const parentResolved: any = resolveTargetEntry(parentAddress, snapshot);
-        const [parentDiscovery] = await runner.discoverAll([parentResolved.entry], { state: snapshot });
-        priv = parentDiscovery?.github?.fork?.repo?.private;
-      } catch {
-        // unknown stays unknown (fail-closed)
-      }
-    }
-    repoPublic = priv === false ? true : priv === true ? false : null;
+    repoPublic = scope && scope.kind !== "github" ? null : discoveredRepoPublic(scopeDiscovery);
   } else {
     entries = snapshot.providers ?? [];
   }
@@ -1562,17 +1553,15 @@ async function resolveWorkerSelection(
     });
     profileHealth = { ...(profileHealth ?? {}), [record.profile]: record };
   }
-  const zerosub = await readHandlerZerosub(extra);
+  const [zerosub, quotaSampleMinutes] = await Promise.all([readHandlerZerosub(extra), extra?.getQuotaSampleMinutes?.()]);
   const nowMs = Date.now();
   const exclusions = new Map<number, string>();
+  const options = { ...workerQuotaOptions(zerosub, quotaSampleMinutes), repoPublic, profileHealth, now: nowMs };
   const selection: any = (resolveWorkerPick as any)(config, entries, {
-    repoPublic,
-    profileHealth,
-    zerosub,
-    now: nowMs,
+    ...options,
     ...(exactScope ? { onSkip: (index: number, code: string) => exclusions.set(index, code) } : {}),
   });
-  return { config, snapshot, discovery, scope, entries, repoPublic, selection, zerosub, nowMs, exclusions };
+  return { config, snapshot, discovery, scope, entries, repoPublic, selection, zerosub, nowMs, exclusions, options };
 }
 
 export async function getWorkspaceResources(
@@ -1581,14 +1570,15 @@ export async function getWorkspaceResources(
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra & { getQuotaSettings?: () => Promise<{ quotaSampleMinutes?: number } | null> },
 ): Promise<WorkspaceResources> {
-  const [{ config, snapshot, entries, repoPublic, selection, zerosub, nowMs, exclusions }, quotaSettings] = await Promise.all([
-    resolveWorkerSelection(paseo, loader, { exactWorkspaceId: workspaceId }, extra),
-    extra?.getQuotaSettings?.().catch(() => null),
-  ]);
+  const { config, snapshot, entries, repoPublic, selection, zerosub, nowMs, exclusions, options } =
+    await resolveWorkerSelection(paseo, loader, { exactWorkspaceId: workspaceId }, {
+      ...extra, getQuotaSampleMinutes: extra?.getQuotaSampleMinutes ??
+        (async () => (await extra?.getQuotaSettings?.())?.quotaSampleMinutes),
+    });
   const workspaceMetadata = listScopes(snapshot).find((scope) => scope.workspaceId === workspaceId)?.workspace.metadata ?? null;
   return shapeWorkspaceResources({
     workspaceId, workspaceMetadata, config, repoPublic, zerosub, nowMs, exclusions, agents: snapshot.agents, providers: entries,
-    snapshot: getQuotaSnapshot(), quotaSampledAt: getQuotaSampledAt(), quotaSampleMinutes: quotaSettings?.quotaSampleMinutes,
+    snapshot: options.quotaSnapshot, quotaSampledAt: options.quotaSampledAt, quotaSampleMinutes: options.quotaSampleMinutes,
     selectedIndex: selection.profile ? selection.skipped.length : null,
     selectedAccount: selection.zerosubAccount,
   });
@@ -1608,7 +1598,7 @@ export async function pickWorker(
       : "no worker profiles configured";
     throw new Error(`No startable worker profile (tried ${tried})`);
   }
-  const sensitive = (isSensitiveProfile as any)(config, profile.name);
+  const sensitive = providerIsSensitive(config, profile.provider);
   const text = [
     `Worker pick: "${profile.name}" (${profile.provider}/${profile.model})${sensitive ? " [sensitive: give only sanitized technical tasks]" : ""}${zerosubAccount ? ` [quota candidate ${zerosubAccount}]` : ""}`,
     `paseo run ${(paseoRunFlags as any)(profile)}`,
@@ -1635,8 +1625,8 @@ export async function listWorkersModels(
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
-  const { config, entries, repoPublic, selection } = await resolveWorkerSelection(paseo, loader, input, extra);
-  const rows: any[] = (workerListRows as any)(config, entries, selection);
+  const { config, entries, repoPublic, selection, options } = await resolveWorkerSelection(paseo, loader, input, extra);
+  const rows: any[] = (workerListRows as any)(config, entries, selection, options);
   const priority: string[] = (workerPriority as any)(config);
   const lines = [`Worker priority (default "${config.workers?.defaultProfile ?? "-"}", → currently picked):`];
   for (const row of rows) {
@@ -1683,7 +1673,7 @@ export async function startWorkerRpc(
     title: input.title,
     apply: Boolean(input.apply),
     promptOptions: await loader.loadPromptOptions(paseo),
-    execute: (createExecutors as any)({ client: paseo, getZerosub: extra?.getZerosub ?? readZerosubState, lookupReceipt: extra?.lookupReceipt ?? lookupCreationReceipt }),
+    execute: (createExecutors as any)({ client: paseo, getZerosub: () => readHandlerZerosub(extra), lookupReceipt: extra?.lookupReceipt ?? lookupCreationReceipt }),
   });
   const text = result.agentId
     ? `Started worker ${result.agentId} (${result.provider}) in ${result.scope}`
@@ -1758,7 +1748,7 @@ export async function previewAssign(
     apply: false,
     assignedBy: input.callerId ?? null,
     reportTo: input.reportTo ?? input.callerId ?? null,
-    workerModel: (workerModelLine as any)(config, discovery),
+    workerModel: await liveWorkerModelLine(config, discovery, { ...extra, zerosub }),
     quotaSnapshot: getQuotaSnapshot(),
     quotaWarnPct: config.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct,
     zerosub,
@@ -1842,7 +1832,7 @@ export async function applyAssign(
   const { config, discovery, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
   const promptOptions = await loader.loadPromptOptions(paseo);
   const zerosub = await readHandlerZerosub(extra);
-  const workerModel = (workerModelLine as any)(config, discovery);
+  const workerModel = await liveWorkerModelLine(config, discovery, { ...extra, zerosub });
   const quotaSnapshot = getQuotaSnapshot();
   const quotaWarnPct = config.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct;
   const dry: any = await (assignScope as any)({
