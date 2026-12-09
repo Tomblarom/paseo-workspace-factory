@@ -24,6 +24,7 @@ Factory configuration lives in Paseo under Settings → Plugins → Factory. The
 | `quota.warnPct` / `quota.exhaustedPct` | Session quota warning/exhaustion thresholds (defaults `93` and `95`). |
 | `profiles.<name>.pool` | Pools default to the profile's provider; profiles in one pool share availability and failover preference. |
 | `wsf.profileHealth` (workspace metadata) | Runtime-only profile failure marks, written under the workspace lock from a fresh read as their own top-level key (never inside the `wsf` scope state, so a concurrent switch/epoch is kept). `worker pick --failed <profile> --reason <text>` records the failure; the profile is skipped for 10 minutes with its classified reason, without changing config or the provider catalog. A legacy nested `profileHealth` field inside the `wsf` scope state is still read. |
+| `wsf.knowledgeFile` (scope state) | Optional path to durable scope knowledge, shown as a pointer in briefs; the file is not read into the brief. |
 | `runtime.stateDir` | Plans, progress, journals and locks (default `$XDG_STATE_HOME/paseo-workspace-factory`, override with `PASEO_FACTORY_STATE_DIR`). Not in the plugin settings. |
 | `runtime.paseo.url` | Daemon WebSocket URL (default `ws://127.0.0.1:6767/ws`, override with `PASEO_WS_URL`). Not in the plugin settings. |
 | `runtime.paseo.bin` | `paseo` CLI (default `paseo` on PATH, override with `PASEO_FACTORY_PASEO_BIN`); its npm installation also provides the SDK. With a bundled Desktop launcher first on PATH, SDK resolution can use a later official npm CLI installation. Keep that CLI at the daemon version. Not in the plugin settings. |
@@ -238,7 +239,7 @@ ZeroSub account for the new steer. It overrides the profile's optional
 `accountId`. With neither set, ZeroSub routes automatically.
 Fresh keeps the live route unless a different model is explicitly selected.
 
-`worker pick` prints the chosen profile plus the matching `paseo run` flags (`--provider … --model … [--thinking …] [--mode …]`). Steers start workers with that model (see [steer instructions](steer-instructions.md#worker-instructions)); the resume brief carries it as `Worker model: …`.
+`worker pick` prints the chosen profile plus the matching `paseo run` flags and, when scope and active steer are known, the worker role, scope and owner labels. Steers start workers with that model (see [steer instructions](steer-instructions.md#worker-instructions)); the resume brief carries it as `Worker model: …`.
 
 Migration: the plugin settings document migrates v1 → v2 (`workerPriority: [workerDefault]`, plus `profiles[*].advisor` and `profiles[*].sensitive`). The effective config keeps both `workers.priority` and `workers.defaultProfile` (`priority[0]`) for older readers.
 
@@ -299,6 +300,8 @@ Not part of `npm test`; each needs an explicit approval variable and keeps every
 
 ```text
 paseo-factory status [scope] [--json]
+paseo-factory status --domain [<domain>] [--json]
+paseo-factory scopes [--json]
 paseo-factory resume [scope] [--agent <id>] [--json]
 paseo-factory resume [scope] --agent <worker> --apply [--json]
 paseo-factory checkpoint [scope] --task <text> [--test <text>]... [--blocker <text>]... [--next <text>]
@@ -308,13 +311,14 @@ paseo-factory assign <scope> --task <text> [--test <text>]... [--blocker <text>]
 paseo-factory assign --confirm <hash> [--json]
 paseo-factory workers [scope] [--prune] [--apply] [--json]
 paseo-factory worker pick [scope] [--failed <profile> --reason <text>] [--json]
-paseo-factory worker start [scope] --task <text> [--title <title>] [--apply] [--json]
+paseo-factory worker start [scope] --task <text> [--profile <name>] [--title <title>] [--apply] [--json]
 paseo-factory worker list [scope] [--json]
+paseo-factory steer add [scope] --slot <slot> [--spec <spec>|--profile <name>] [--apply] [--json]
 ```
 
 When the active steer requests an authorized handoff with `switch --to <slot> --apply` during its own turn, Factory queues the switch and returns immediately, including with `--wait`. The steer finishes with its final fenced `CHECKPOINT`. Factory applies the switch after recording that turn's checkpoint and observing the steer idle. A stale request or a turn without a verified final checkpoint clears the queue. Use `status` to see the queued handoff or the new active steer.
 
-Setup, model configuration, and maintenance (`plan`, `apply`, `fresh`, `steer`, `model`, `models`, `scopes`, `cleanup`, `drain`) live in `/factory` in the Paseo composer and Settings → Plugins → Factory.
+Other setup, model configuration, and maintenance commands live in `/factory` in the Paseo composer and Settings → Plugins → Factory. Active domain and hub steers may switch scopes under their authority; the factory rechecks both scopes before applying.
 
 
 ### Desktop SDK resolution
