@@ -1,5 +1,5 @@
 import type { RpcOutput } from "@getpaseo/plugin";
-import type { factoryPlan, factoryStatus } from "../shared/factory.js";
+import type { factoryPlan, factoryStatus, WorkerAttentionRow } from "../shared/factory.js";
 import { steerRouteNames, type SteerModel } from "../shared/model-label.js";
 import { steerQuotaConfirmation, resetSteerBlock } from "./steer-menu.js";
 import { steerMembershipProblem, type SteerPillRow } from "./steer-pill.js";
@@ -9,6 +9,7 @@ export type WorkspaceStatus = RpcOutput<typeof factoryStatus>;
 export function createFactorySteerFeed() {
   let snapshot = {
     rows: null as readonly SteerPillRow[] | null,
+    attention: [] as readonly WorkerAttentionRow[],
     receivedAt: Date.now(),
     disconnected: false,
   };
@@ -23,8 +24,8 @@ export function createFactorySteerFeed() {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    update(rows: readonly SteerPillRow[]) {
-      publish({ rows, receivedAt: Date.now(), disconnected: false });
+    update(rows: readonly SteerPillRow[], attention: readonly WorkerAttentionRow[] = []) {
+      publish({ rows, attention, receivedAt: Date.now(), disconnected: false });
     },
     disconnect() {
       publish({ ...snapshot, disconnected: true });

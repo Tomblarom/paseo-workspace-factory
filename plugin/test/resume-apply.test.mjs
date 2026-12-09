@@ -26,7 +26,7 @@ import { resumeFingerprint } from "../shared/preview.ts";
 // Shared modules import each other through `.js` specifiers, so
 // they must load dynamically after the resolve hook is registered.
 const { factoryResumeSettings } = await import("../shared/settings.ts");
-import { factoryCold, factoryResumeApply } from "../shared/factory.ts";
+import { factoryResumeApply } from "../shared/factory.ts";
 import { LABEL, METADATA_KEY, readPaseoState } from "../server/core/paseo.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
 import { effectReceiptKey } from "../server/core/steer-action.mjs";
@@ -180,34 +180,6 @@ test("factory.resume.apply contract and resume settings defaults", () => {
   assert.deepEqual(
     factoryResumeApply.output.parse({ agentId: "a", cleared: true, detail: "d" }),
     { agentId: "a", cleared: true, detail: "d" },
-  );
-  assert.equal(factoryCold.name, "factory.cold");
-  const payload = {
-    attention: [],
-    cold: [],
-    autoDisabled: false,
-  };
-  assert.deepEqual(factoryCold.event.parse(payload).attention, []);
-  assert.deepEqual(factoryCold.event.parse(payload).cold, []);
-  const row = {
-    workspaceId: "w",
-    agentId: "a",
-    contextTokens: 1,
-    idleMinutes: 2,
-    hasHistory: false,
-    canFresh: false,
-    reason: "limit",
-  };
-  assert.equal(factoryCold.event.parse({ ...payload, cold: [row] }).cold[0].reason, "limit");
-  const freshRow = { ...row, reason: "cold", freshHint: "package boundary" };
-  assert.equal(
-    factoryCold.event.parse({ ...payload, cold: [freshRow] }).cold[0].freshHint,
-    "package boundary",
-  );
-  assert.equal(
-    factoryCold.event.parse({ ...payload, cold: [row] }).cold[0].freshHint,
-    undefined,
-    "pre-change rows without the hint still parse",
   );
   assert.equal(factoryResumeSettings.id, "factory-resume");
   assert.equal(factoryResumeSettings.scope, "host");
@@ -654,13 +626,21 @@ test("the steer pill, attention feed and delivery agree on the account cache bou
   ]) {
     const world = makeWorld();
     const { ws, steer } = provisioned(world);
-    steer.lastUsage = { contextWindowUsedTokens: 2000 };
+    const usage = { contextWindowUsedTokens: 2000 };
+    steer.lastUsage = usage;
+    const worker = addAgent(world, {
+      workspaceId: ws.id, labels: { [LABEL.role]: "worker", [LABEL.scope]: REPO }, lastUsage: usage,
+    });
     const stamp = at(NOW - minutes * MIN);
-    ws.metadata[AGENTS_KEY] = { [steer.id]: { lastTurnEndedAt: stamp, needsResume: { reason: "failed", at: stamp } } };
+    const entry = { lastTurnEndedAt: stamp, needsResume: { reason: "failed", at: stamp } };
+    ws.metadata[AGENTS_KEY] = { [steer.id]: entry, [worker.id]: entry };
     const paseo = fakeClient(world);
-    const routes = auth ? { accounts: [{ id: "route", family: "claude", auth }], agentAccount: { [steer.id]: "route" }, pending: {} } : null;
-    const [pill] = collectSteerStates(await readPaseoState(paseo), { settings: CLEANUP_DEFAULTS, nowMs: NOW, zerosub: routes });
-    const [attention] = await sweep.collectColdAgents(paseo, CLEANUP_DEFAULTS, NOW, null, routes);
+    const state = await readPaseoState(paseo);
+    const routes = auth ? { accounts: [{ id: "route", family: "claude", auth }],
+      agentAccount: { [steer.id]: "route", [worker.id]: "route" }, pending: {} } : null;
+    const [pill] = collectSteerStates(state, { settings: CLEANUP_DEFAULTS, nowMs: NOW, zerosub: routes });
+    const [attention] = sweep.collectWorkerAttention(state, CLEANUP_DEFAULTS, NOW, routes);
+    assert.equal(attention.agentId, worker.id);
     assert.equal(pill.warmth, expected);
     assert.equal(attention.warmth, expected);
     assert.equal(pill.headerFacts.includes("Billing path unconfirmed"), auth === null);
@@ -675,18 +655,22 @@ test("the steer pill, attention feed and delivery agree on the account cache bou
   }
 });
 
-test("a steer running past the 1h cache window is not marked cold in the pill or attention feed", async () => {
+test("running steer and worker chats stay out of cold attention past the cache window", async () => {
   const world = makeWorld();
   const { ws, steer } = provisioned(world);
   steer.status = "running";
   steer.lastUsage = { contextWindowUsedTokens: 80_000 };
-  ws.metadata[AGENTS_KEY] = { [steer.id]: { lastTurnEndedAt: at(NOW - 90 * MIN) } };
-  const paseo = fakeClient(world);
-  const [pill] = collectSteerStates(await readPaseoState(paseo), { settings: CLEANUP_DEFAULTS, nowMs: NOW });
-  const attention = await sweep.collectColdAgents(paseo, CLEANUP_DEFAULTS, NOW);
+  const worker = addAgent(world, {
+    workspaceId: ws.id, labels: { [LABEL.role]: "worker", [LABEL.scope]: REPO },
+    status: steer.status, lastUsage: steer.lastUsage,
+  });
+  const entry = { lastTurnEndedAt: at(NOW - 90 * MIN) };
+  ws.metadata[AGENTS_KEY] = { [steer.id]: entry, [worker.id]: entry };
+  const state = await readPaseoState(fakeClient(world));
+  const [pill] = collectSteerStates(state, { settings: CLEANUP_DEFAULTS, nowMs: NOW });
   assert.equal(pill.state, "running");
   assert.equal(pill.warmth, "warm");
-  assert.deepEqual(attention, []);
+  assert.deepEqual(sweep.collectWorkerAttention(state, CLEANUP_DEFAULTS, NOW, null), []);
 });
 
 test("applyResume is idempotent while a cleanup is pending", async () => {

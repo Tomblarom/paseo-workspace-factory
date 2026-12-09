@@ -402,3 +402,14 @@ test("replacement reset evidence survives composer transfer and expires after a 
   assert.equal(state(entry), "resetted");
   assert.equal(state({ ...entry, lastTurnEndedAt: iso(NOW) }), "warm");
 });
+
+test("the steer event defaults worker attention and accepts only slotless rows", () => {
+  const snapshot = { steers: [], updatedAt: iso(NOW) };
+  assert.deepEqual(factorySteers.event.parse(snapshot).attention, []);
+  const row = {
+    workspaceId: MAIN, agentId: "worker", slot: null, idleMinutes: 2, warmth: "cooling",
+    hasHistory: true, reason: "limit", freshHint: "package boundary",
+  };
+  assert.deepEqual(factorySteers.event.parse({ ...snapshot, attention: [row] }).attention, [row]);
+  assert.equal(factorySteers.event.safeParse({ ...snapshot, attention: [{ ...row, slot: "A" }] }).success, false);
+});

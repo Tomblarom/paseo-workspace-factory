@@ -272,48 +272,6 @@ export const factoryResume = defineRpc({
   }),
 });
 
-const coldAgent = z.looseObject({
-  workspaceId: z.string(),
-  agentId: z.string(),
-  title: z.unknown().optional(),
-  contextTokens: z.number(),
-  idleMinutes: z.number(),
-  warmth: z.enum(["warm", "cooling", "cold", "unknown"]).optional(),
-  large: z.boolean().optional(),
-  hasHistory: z.boolean(),
-  canFresh: z.boolean(),
-  slot: z.string().nullable().optional(),
-  activeSteer: z.string().nullable().optional(),
-  advisor: z.boolean().optional(),
-  /** Valid stored fresh recommendation, also below the cold threshold; null when none. */
-  freshHint: z.string().nullable().optional(),
-});
-
-/**
- * One attention row: a cold agent (reason "cold" or absent), a steer that
- * needs `/factory resume` (daemon-restart, limit, failed), or an idle agent
- * with a valid stored fresh recommendation (`freshHint`, also below the cold
- * threshold). The server pushes the same rows under both `attention` and the
- * legacy `cold` key.
- */
-const attentionAgent = coldAgent.extend({
-  reason: z.enum(["daemon-restart", "limit", "auth", "failed", "cold"]).optional(),
-});
-
-const attentionEvent = z.looseObject({
-  attention: z.array(attentionAgent).optional(),
-  cold: z.array(attentionAgent),
-  autoDisabled: z.boolean(),
-  autoDisabledReason: z.unknown().optional(),
-});
-
-/** Attention feed (cold agents, resume needs, fresh hints); the payload carries both keys. */
-export const factoryCold = defineSubscription({
-  name: "factory.cold",
-  input: z.object({}),
-  event: attentionEvent,
-});
-
 export const factoryResumeApply = defineRpc({
   name: "factory.resume.apply",
   input: z.object({
@@ -926,11 +884,25 @@ const steerStateRow = z.looseObject({
   nextBoundaryAt: z.string().nullable(),
 });
 
+const workerAttentionRow = z.object({
+  workspaceId: z.string(),
+  agentId: z.string(),
+  slot: z.null(),
+  idleMinutes: z.number(),
+  warmth: z.enum(["warm", "cooling", "cold", "unknown"]),
+  hasHistory: z.boolean(),
+  reason: z.enum(["daemon-restart", "limit", "auth", "failed", "cold"]),
+  freshHint: z.string().nullable(),
+});
+
+export type WorkerAttentionRow = z.infer<typeof workerAttentionRow>;
+
 export const factorySteers = defineSubscription({
   name: "factory.steers",
   input: z.object({}),
   event: z.looseObject({
     steers: z.array(steerStateRow),
+    attention: z.array(workerAttentionRow).default([]),
     updatedAt: z.string(),
   }),
 });

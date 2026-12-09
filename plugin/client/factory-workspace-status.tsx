@@ -606,7 +606,7 @@ export function FactoryWorkspaceStatus({
                 })}
               </View>
             ) : (
-              <FactorySteerOperation workspaceId={workspaceId}
+              <FactorySteerOperation workspaceId={workspaceId} feed={feed}
                 agentId={currentOperation.kind === "create" ? controller?.agentId ?? "" : currentOperation.steer.agentId}
                 theme={theme} compact={layout.compact} close={closeOperation} composers={composers}
                 initialAction={currentOperation.kind === "create" ? "create" : currentOperation.kind === "handover" ? "handover" : "staged"}

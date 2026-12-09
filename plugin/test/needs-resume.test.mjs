@@ -25,7 +25,7 @@ const {
 // they must load dynamically after the resolve hook is registered.
 const { factoryResumeSettings } = await import("../shared/settings.ts");
 const { steerQuotaAdmission } = await import("../server/steer-admission.ts");
-import { LABEL, METADATA_KEY } from "../server/core/paseo.mjs";
+import { LABEL, METADATA_KEY, readPaseoState } from "../server/core/paseo.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
 import { LockBusy } from "../server/core/lock.mjs";
 import { WORKERS_KEY } from "../server/core/supervision.mjs";
@@ -426,92 +426,94 @@ test("runBootCheck keeps an existing needsResume reason", async () => {
 // Attention feed rows.
 // ---------------------------------------------------------------------------
 
-test("collectColdAgents carries reason: cold rows and needsResume rows", async () => {
+const workerLabels = { [LABEL.role]: "worker", [LABEL.scope]: REPO };
+
+test("worker attention includes cold and flagged workers without a steer slot", async () => {
   const world = makeWorld();
   const ws = addWorkspace(world, { metadata: scopeMeta({}) });
   const cold = addAgent(world, {
-    title: "Steer A",
+    title: "hinted",
     workspaceId: ws.id,
     lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: { [LABEL.repo]: REPO, [LABEL.role]: "steer", [LABEL.slot]: "A", [LABEL.scope]: REPO },
+    labels: workerLabels,
   });
   const flagged = addAgent(world, {
-    title: "Steer B",
+    title: "stale",
     workspaceId: ws.id,
-    labels: { [LABEL.repo]: REPO, [LABEL.role]: "steer", [LABEL.slot]: "B", [LABEL.scope]: REPO },
+    labels: workerLabels,
   });
   const warm = addAgent(world, {
-    title: "Steer C",
+    title: "running",
     workspaceId: ws.id,
     lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: { [LABEL.repo]: REPO, [LABEL.role]: "steer", [LABEL.slot]: "C", [LABEL.scope]: REPO },
+    labels: workerLabels,
   });
+  const excluded = [
+    addAgent(world, { workspaceId: ws.id, title: "Steer A", labels: steerLabels("A") }),
+    addAgent(world, { workspaceId: ws.id, labels: { ...workerLabels, [LABEL.slot]: "B" } }),
+    addAgent(world, { workspaceId: ws.id, labels: { ...workerLabels, [LABEL.scope]: "other/repo" } }),
+    addAgent(world, { workspaceId: ws.id, labels: workerLabels, archivedAt: at(NOW - MIN) }),
+  ];
   world.workspaces[0].metadata[AGENTS_KEY] = {
-    [cold.id]: { lastTurnEndedAt: at(NOW - 2 * HOUR) },
+    [cold.id]: { lastTurnEndedAt: at(NOW - 2 * HOUR), previousSessions: ["saved"] },
     [flagged.id]: {
       lastTurnEndedAt: at(NOW - 2 * MIN),
       needsResume: { reason: "limit", at: at(NOW - MIN) },
     },
     [warm.id]: { lastTurnEndedAt: at(NOW - 2 * MIN) },
+    ...Object.fromEntries(excluded.map(({ id }) => [id, {
+      needsResume: { reason: "limit", at: at(NOW - MIN) },
+    }])),
   };
-  const rows = await sweep.collectColdAgents(
-    fakeClient(world),
+  const rows = sweep.collectWorkerAttention(
+    await readPaseoState(fakeClient(world)),
     { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
     NOW,
+    null,
   );
   const byId = new Map(rows.map((r) => [r.agentId, r]));
   assert.equal(byId.get(cold.id)?.reason, "cold");
+  assert.equal(byId.get(cold.id)?.hasHistory, true);
   assert.equal(byId.get(flagged.id)?.reason, "limit");
   assert.equal(byId.has(warm.id), false);
   assert.equal(byId.get(flagged.id)?.workspaceId, ws.id);
-  assert.equal(byId.get(flagged.id)?.slot, "B");
-  assert.equal(byId.get(flagged.id)?.activeSteer, "A");
-  assert.equal(byId.get(flagged.id)?.canFresh, false);
-  assert.equal(byId.get(flagged.id)?.advisor, false);
-  const advised = await sweep.collectColdAgents(
-    fakeClient(world),
-    { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
-    NOW,
-    { steers: { slots: { A: "p", B: "adv" } }, profiles: { p: {}, adv: { advisor: true } } },
-  );
-  const advisedById = new Map(advised.map((r) => [r.agentId, r]));
-  assert.equal(advisedById.get(flagged.id)?.advisor, true);
-  assert.equal(advisedById.get(cold.id)?.advisor, false);
+  assert.equal(byId.get(flagged.id)?.slot, null);
+  assert.deepEqual(rows.map(({ agentId }) => agentId), [cold.id, flagged.id]);
 });
 
-test("collectColdAgents surfaces a valid freshHint below the cold threshold", async () => {
+test("collectWorkerAttention surfaces a valid freshHint below the cold threshold", async () => {
   const world = makeWorld();
   const ws = addWorkspace(world, { metadata: scopeMeta({}) });
   const hint = "package boundary: valid checkpoint, no open workers";
   const hinted = addAgent(world, {
-    title: "Steer A",
+    title: "hinted",
     workspaceId: ws.id,
     lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: steerLabels("A"),
+    labels: workerLabels,
   });
   const stale = addAgent(world, {
-    title: "Steer B",
+    title: "stale",
     workspaceId: ws.id,
     lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: steerLabels("B"),
+    labels: workerLabels,
   });
   const running = addAgent(world, {
-    title: "Steer C",
+    title: "running",
     workspaceId: ws.id,
     status: "running",
     lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: steerLabels("C"),
+    labels: workerLabels,
   });
   const pending = addAgent(world, {
-    title: "Steer D",
+    title: "pending",
     workspaceId: ws.id,
     lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: steerLabels("D"),
+    labels: workerLabels,
   });
   const flagged = addAgent(world, {
-    title: "Steer E",
+    title: "flagged",
     workspaceId: ws.id,
-    labels: steerLabels("E"),
+    labels: workerLabels,
   });
   world.workspaces[0].metadata[AGENTS_KEY] = {
     // Still cooling on the short Claude route, with a stored recommendation.
@@ -545,16 +547,16 @@ test("collectColdAgents surfaces a valid freshHint below the cold threshold", as
       action: { kind: "memory", wakeId: "context-facts", phase: "done", facts: { freshHint: { at: at(NOW - MIN), reason: hint } } },
     },
   };
-  const rows = await sweep.collectColdAgents(
-    fakeClient(world),
+  const rows = sweep.collectWorkerAttention(
+    await readPaseoState(fakeClient(world)),
     { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
     NOW,
+    null,
   );
   const byId = new Map(rows.map((r) => [r.agentId, r]));
   assert.equal(byId.get(hinted.id)?.freshHint, hint);
   assert.equal(byId.get(hinted.id)?.reason, "cold");
   assert.equal(byId.get(hinted.id)?.workspaceId, ws.id);
-  assert.equal(byId.get(hinted.id)?.canFresh, true);
   assert.equal(byId.has(stale.id), false);
   assert.equal(byId.has(running.id), false);
   assert.equal(byId.has(pending.id), false);
@@ -709,7 +711,8 @@ test("turn hook sends the resume brief after a verified resume clear", () => {
 test("server entry registers resume RPC, attention feed, and F4 wiring", () => {
   const serverEntry = readFileSync(new URL("../index.server.ts", import.meta.url), "utf8");
   assert.ok(serverEntry.includes("factoryResumeApply"), "resume RPC registered");
-  assert.ok(serverEntry.includes("factoryCold"), "attention feed registered");
+  assert.match(serverEntry, /server\.handle\(factorySteers,/);
+  assert.doesNotMatch(serverEntry, /factoryCold/);
   assert.ok(serverEntry.includes("factoryResumeSettings"), "resume settings registered");
   assert.ok(serverEntry.includes("delivery, getZerosub"), "supervision uses the shared delivery policy");
   assert.ok(serverEntry.includes("getResumeBrief"), "turn hook gets the brief builder");
@@ -727,7 +730,9 @@ test("client stub is replaced by the shared contracts", () => {
   }
   const actions = readFileSync(new URL("../client/cold-actions.tsx", import.meta.url), "utf8");
   assert.ok(!actions.includes("factoryResumeApply"), "attention does not send a brief to an uncleared session");
-  assert.ok(actions.includes("factoryFreshPreview"), "attention prepares the same-tab refresh");
+  assert.doesNotMatch(actions, /factoryFresh/, "the worker popover has no refresh path");
+  assert.match(actions, /Continue writing/);
+  assert.match(actions, /hasHistory \? [\s\S]*Open saved chat/);
 });
 
 // ---------------------------------------------------------------------------

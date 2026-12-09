@@ -1,13 +1,12 @@
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginHostProps } from "@getpaseo/plugin/client";
-import { useComposers, useRpc, useSubscription } from "@getpaseo/plugin/client";
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useComposers, useRpc } from "@getpaseo/plugin/client";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
   factorySteerAdd,
   factorySteerAddPreview,
   factorySteerBrief,
-  factorySteers,
   factorySwitch,
   factorySwitchPreview,
 } from "../shared/factory.js";
@@ -18,7 +17,7 @@ import {
   type BriefTarget,
   type ComposerTransferAttempt,
 } from "./steer-menu.js";
-import { steerRowsOf, type SteerPillRow } from "./steer-pill.js";
+import type { FactorySteerFeed } from "./factory-workspace-state.js";
 
 type CreateFlow = { kind: "create"; preview: RpcOutput<typeof factorySteerAddPreview> };
 type SwitchFlow = {
@@ -41,6 +40,7 @@ interface FactorySteerOperationProps {
   initialAgentId?: string;
   expectedControllerId?: string;
   composers: PluginClientContext["composers"];
+  feed: FactorySteerFeed;
 }
 
 function text(value: unknown): string {
@@ -50,7 +50,6 @@ function text(value: unknown): string {
   return JSON.stringify(value);
 }
 
-const NO_INPUT = {};
 // Keep an unacknowledged transfer when its popover is closed and reopened.
 const composerAttempts = new Map<string, ComposerTransferAttempt & { running: boolean }>();
 
@@ -65,6 +64,7 @@ export function FactorySteerOperation({
   initialAgentId,
   expectedControllerId,
   composers,
+  feed,
 }: FactorySteerOperationProps) {
   const callSteerAddPreview = useRpc(factorySteerAddPreview);
   const callSteerAdd = useRpc(factorySteerAdd);
@@ -72,11 +72,8 @@ export function FactorySteerOperation({
   const callSwitch = useRpc(factorySwitch);
   const callBrief = useRpc(factorySteerBrief);
 
-  const [rows, setRows] = useState<SteerPillRow[] | null>(null);
-  const onEvent = useCallback((event: unknown) => {
-    setRows(steerRowsOf(event));
-  }, []);
-  useSubscription(factorySteers, NO_INPUT, onEvent);
+  const snapshot = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
+  const rows = snapshot.disconnected ? null : snapshot.rows;
   const self = rows?.find((row) => row.agentId === agentId) ?? null;
 
   const [flow, setFlow] = useState<OperationFlow | null>(null);

@@ -11,11 +11,7 @@ import type {
   PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { copyText, Icon, Modal, useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
-import {
-  FactoryColdPanel,
-  FactoryColdPillContent,
-  attentionRowsOf,
-} from "./client/cold-panel.js";
+import { FactoryColdPillContent } from "./client/cold-panel.js";
 import { CheckpointShort, checkpointShortSchema } from "./client/checkpoint-short.js";
 import {
   initCheckpointDisplay,
@@ -54,7 +50,7 @@ import {
 import { assertSteerContext } from "./shared/agent-guard.js";
 import { attentionStatus } from "./shared/context-continuation.js";
 import {
-  factoryCold, factoryResume, factorySteerActivate, factorySteerBrief, factorySteers, factorySwitch, factorySwitchPreview,
+  factoryResume, factorySteerActivate, factorySteerBrief, factorySteers, factorySwitch, factorySwitchPreview,
 } from "./shared/factory.js";
 
 const SETTINGS_SCREEN_ID = "factory-settings";
@@ -249,12 +245,6 @@ export default function contribute(client: PluginClientContext) {
     locations: ["workspace"],
     Component: FactoryWorkspacePanel,
   });
-  client.addAgentPanel({
-    id: "factory-cold",
-    title: "Factory: context",
-    icon: "Snowflake",
-    Component: FactoryColdPanel,
-  });
   client.addSlashCommand({
     name: "factory",
     description: "Hand work between steers, check status, set up projects (try: /factory help)",
@@ -285,23 +275,25 @@ export default function contribute(client: PluginClientContext) {
       }
     },
   });
-  // One pill per agent, with the same reason shown inside the popover.
-  // Steer tabs carry the persistent steer pill instead; the attention feed
-  // stays for workers (rows without a slot and outside the steer feed).
   const attentionPills = new Map<string, PluginButtonRegistration>();
   const steerPills: SteerPillMap = new Map();
-  let steerIds = new Set<string>();
-  const attentionFeed = client.subscribe(
-    factoryCold,
+  // Paseo re-subscribes after a reconnect. Steer pills stay Unknown until
+  // the single feed delivers a fresh snapshot.
+  const steerFeed = client.subscribe(
+    factorySteers,
     {},
     (event) => {
-      const rows = attentionRowsOf(event);
+      const steers = steerRowsOf(event);
+      const steerIds = steerAgentIds(steers);
+      const attention = (event.attention ?? []).filter((row) => !steerIds.has(row.agentId));
+      panelSteers.update(steers, attention);
+      syncSteerPills(client, steerPills, steers, (row, allRows) =>
+        buildSteerMenuBehavior(row, allRows, steerActions));
       const seen = new Set<string>();
-      for (const row of rows) {
-        if (row.slot !== null || steerIds.has(row.agentId)) continue;
+      for (const row of attention) {
         seen.add(row.agentId);
         const title = attentionStatus(row);
-        const icon = row.reason && row.reason !== "cold" ? "RotateCcw" : "Snowflake";
+        const icon = row.reason !== "cold" ? "RotateCcw" : "Snowflake";
         const known = attentionPills.get(row.agentId);
         if (known) {
           try {
@@ -322,7 +314,10 @@ export default function contribute(client: PluginClientContext) {
               button: {
                 title,
                 icon,
-                behavior: { kind: "popover", Content: FactoryColdPillContent },
+                behavior: {
+                  kind: "popover",
+                  Content: (props) => <FactoryColdPillContent {...props} feed={panelSteers} />,
+                },
               },
             }),
           );
@@ -332,31 +327,6 @@ export default function contribute(client: PluginClientContext) {
       }
       for (const [id, pill] of attentionPills) {
         if (seen.has(id)) continue;
-        try {
-          pill.remove();
-        } catch {
-          // Already gone.
-        }
-        attentionPills.delete(id);
-      }
-    },
-  );
-  // One persistent pill per steer tab, kept in sync with the host-wide feed.
-  // Handover, Reset and Copy are direct actions in the native menu.
-  // Paseo re-subscribes after a reconnect; the close handler keeps the last
-  // verified pills as Unknown until the next event refreshes them.
-  const steerFeed = client.subscribe(
-    factorySteers,
-    {},
-    (event) => {
-      const rows = steerRowsOf(event);
-      panelSteers.update(rows);
-      steerIds = steerAgentIds(rows);
-      syncSteerPills(client, steerPills, rows, (row, allRows) =>
-        buildSteerMenuBehavior(row, allRows, steerActions));
-      // A steer row that arrived here replaces its attention pill, if any.
-      for (const [id, pill] of attentionPills) {
-        if (!steerIds.has(id)) continue;
         try {
           pill.remove();
         } catch {
@@ -403,7 +373,6 @@ export default function contribute(client: PluginClientContext) {
   void syncCheckpointDisplayFromSettings();
   return () => {
     stopCheckpointDisplay();
-    void attentionFeed.release().catch(() => {});
     for (const pill of attentionPills.values()) {
       try {
         pill.remove();

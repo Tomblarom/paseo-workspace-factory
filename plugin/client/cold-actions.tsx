@@ -1,20 +1,11 @@
-import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { useComposers, useRpc } from "@getpaseo/plugin/client";
-import { useEffect, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { Pressable, Text, View } from "react-native";
-import type { ContextAction } from "../shared/context-continuation.js";
-import {
-  factoryFresh,
-  factoryFreshPreview,
-  factoryHistoryOpen,
-} from "../shared/factory.js";
+import { factoryHistoryOpen } from "../shared/factory.js";
 
 interface ColdActionsProps {
   agentId: string;
-  workspaceId: string;
-  action: ContextAction;
-  slot?: string | null;
   hasHistory?: boolean;
   running?: boolean;
   theme: PluginHostProps["theme"];
@@ -23,23 +14,16 @@ interface ColdActionsProps {
 
 export function ColdActions({
   agentId,
-  workspaceId,
-  action,
-  slot,
   hasHistory,
   running,
   theme,
   close,
 }: ColdActionsProps) {
   const [composer] = useComposers({ agentId });
-  const callFreshPreview = useRpc(factoryFreshPreview);
-  const callFresh = useRpc(factoryFresh);
   const callHistory = useRpc(factoryHistoryOpen);
-  const [preview, setPreview] = useState<RpcOutput<typeof factoryFreshPreview> | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  useEffect(() => setPreview(null), [action, slot]);
 
   const styles = useMemo(
     () => ({
@@ -72,44 +56,10 @@ export function ColdActions({
     }
   };
 
-  const confirmation = action === "refresh" ? preview : null;
-  const primaryLabel =
-    action === "continue" ? "Continue writing" : confirmation ? "Confirm refresh" : "Refresh chat";
-
-  const onPrimary = () => run(async () => {
-    if (action === "continue") {
-      if (!composer) return;
-      await composer.focus();
-      close?.();
-      return;
-    }
-    if (action !== "refresh" || !slot) return;
-
-    if (confirmation) {
-      const applied = await callFresh({
-        workspaceId,
-        slot: confirmation.slot,
-        fingerprint: confirmation.fingerprint,
-      });
-      setPreview(null);
-      if (applied.delivered) {
-        setNotice("Chat refreshed and work brief sent.");
-      } else if (applied.idempotent === true) {
-        setNotice("This chat was already refreshed.");
-      } else {
-        setError("Could not send the work brief.");
-      }
-      return;
-    }
-
-    const next = await callFreshPreview({ workspaceId, slot });
-    if (next.from !== agentId) {
-      setError("Refresh is no longer available for this chat.");
-    } else if (next.refreshMode !== "rewind") {
-      setError("This chat cannot be refreshed here.");
-    } else {
-      setPreview(next);
-    }
+  const onContinue = () => run(async () => {
+    if (!composer) return;
+    await composer.focus();
+    close?.();
   });
 
   const onOpenHistory = () => run(async () => {
@@ -119,34 +69,22 @@ export function ColdActions({
 
   return (
     <View style={styles.actions}>
-      {confirmation ? (
-        <Text style={styles.muted}>
-          This resets the chat and removes later messages from this tab. The agent continues here
-          with a short work brief.
-        </Text>
-      ) : null}
-      {action === "unavailable" ? (
-        <Text style={styles.muted}>This chat cannot be refreshed here.</Text>
-      ) : (
-        <Pressable
-          accessibilityRole="button"
-          style={styles.button}
-          disabled={busy || running || (action === "continue" && !composer)}
-          onPress={() => void onPrimary()}
-        >
-          <Text style={styles.buttonText}>{busy ? "Please wait…" : primaryLabel}</Text>
-        </Pressable>
-      )}
-      {confirmation || hasHistory ? (
+      <Pressable
+        accessibilityRole="button"
+        style={styles.button}
+        disabled={busy || running || !composer}
+        onPress={() => void onContinue()}
+      >
+        <Text style={styles.buttonText}>{busy ? "Please wait…" : "Continue writing"}</Text>
+      </Pressable>
+      {hasHistory ? (
         <Pressable
           accessibilityRole="button"
           style={styles.secondary}
           disabled={busy}
-          onPress={confirmation ? () => setPreview(null) : () => void onOpenHistory()}
+          onPress={() => void onOpenHistory()}
         >
-          <Text style={styles.muted}>
-            {confirmation ? "Cancel" : "Open saved chat in new tab"}
-          </Text>
+          <Text style={styles.muted}>Open saved chat in new tab</Text>
         </Pressable>
       ) : null}
       {error ? <Text style={styles.error}>{error}</Text> : null}

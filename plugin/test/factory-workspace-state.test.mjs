@@ -5,6 +5,7 @@ import test from 'node:test';
 
 register('./ts-resolve-hooks.mjs', import.meta.url);
 
+const { describeFactoryResult } = await import('../client/factory-result-card.ts');
 const { createFactoryResultStores } = await import('../client/factory-store.ts');
 const {
   createFactorySteerFeed,
@@ -114,13 +115,18 @@ test('reset and recovery can both be available while preserving the menu guards'
   });
 });
 
-test('the existing steer feed retains the last rows through a disconnect', () => {
+test('the shared feed updates steer rows and worker attention together', () => {
   const feed = createFactorySteerFeed();
   let updates = 0;
   const unsubscribe = feed.subscribe(() => { updates += 1; });
   assert.equal(feed.getSnapshot().rows, null);
   const rows = [steer('a')];
-  feed.update(rows);
+  const attention = [{
+    agentId: 'worker', workspaceId: 'wks_main', slot: null, reason: 'cold',
+    idleMinutes: 120, warmth: 'cold', hasHistory: true, freshHint: null,
+  }];
+  feed.update(rows, attention);
+  assert.equal(feed.getSnapshot().attention, attention);
   feed.disconnect();
   assert.equal(feed.getSnapshot().rows, rows);
   assert.equal(feed.getSnapshot().disconnected, true);
@@ -128,6 +134,7 @@ test('the existing steer feed retains the last rows through a disconnect', () =>
   feed.update([]);
   assert.equal(feed.getSnapshot().disconnected, false);
   assert.deepEqual(feed.getSnapshot().rows, []);
+  assert.deepEqual(feed.getSnapshot().attention, []);
   assert.equal(updates, 2);
 });
 
@@ -190,4 +197,68 @@ test('the overview shows checkpoint tests and blockers without expanding a contr
   const source = readFileSync(new URL('../client/factory-workspace-status.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(source, /Checkpoint details|showCheckpoint/);
   assert.match(source, /\{checkpoint \? \([\s\S]*?checkpointConfidence[\s\S]*?tests\.map[\s\S]*?blockers\.map/);
+});
+
+test('the command card presents formatted output, structured details and errors', () => {
+  assert.deepEqual(describeFactoryResult({ kind: 'info', text: 'first\nsecond' }, {}), {
+    title: 'Command output', output: 'first\nsecond',
+  });
+  assert.deepEqual(describeFactoryResult({ kind: 'error', message: 'Cannot continue' }, {}), {
+    title: 'Command failed', output: 'Cannot continue', tone: 'error',
+  });
+  const reply = { kind: 'resume', resume: { scope: 'o/r', brief: 'Resume packet' } };
+  assert.equal(describeFactoryResult(reply, {}).output, 'Resume packet');
+
+  const rows = [{ id: 'o/r', kind: 'github', workspaceId: 'wks_main' }];
+  assert.equal(describeFactoryResult({ kind: 'scopes', scopes: { rows } }, {}).details, rows);
+});
+
+test('plan and command previews keep their confirmation behavior in the command card', () => {
+  const called = [];
+  const hash = 'fedcba9876543210';
+  const actions = { apply: (hash) => called.push(hash) };
+  const entry = { repo: 'o/r', status: 'pending', ops: [{ summary: 'Create a steer' }], conflicts: [], notes: [] };
+  const plan = { kind: 'plan', plan: { hash, plans: [entry] } };
+  const card = describeFactoryResult(plan, actions);
+  assert.match(card.summary, /1 write operation\(s\) · dry run/);
+  assert.deepEqual(card.details[0].operations, ['Create a steer']);
+  card.confirmation.press();
+  assert.deepEqual(called, [hash]);
+  entry.ops = [];
+  assert.equal(describeFactoryResult(plan, actions).confirmation, undefined);
+  entry.ops = [{ summary: 'Create a steer' }];
+  entry.status = 'conflict';
+  entry.conflicts = [{ message: 'Review the slot' }];
+  assert.equal(describeFactoryResult(plan, actions).confirmation, undefined);
+  assert.deepEqual(describeFactoryResult(plan, actions).warnings, ['Review the slot']);
+
+  const fields = { task: 'Review progress', tests: [], blockers: [], next: null };
+  for (const [kind, preview, action] of [
+    ['checkpointPreview', { fields }, 'confirmCheckpoint'],
+    ['switchPreview', { packet: 'Switch packet', checkpoint: true }, 'confirmSwitch'],
+    ['assignPreview', { packet: 'Assign packet' }, 'confirmAssign'],
+    ['freshPreview', { refreshMode: 'new-agent', packet: 'Refresh packet' }, 'confirmFresh'],
+    ['steerAddPreview', { fingerprint: 'fp', text: 'Add packet' }, 'confirmSteerAdd'],
+    ['resumePreview', undefined, 'confirmResume'],
+  ]) {
+    const press = () => {};
+    const card = describeFactoryResult({ kind, preview }, { [action]: press });
+    assert.equal(card.confirmation.press, press);
+    if (preview?.packet) assert.equal(card.output, preview.packet);
+    if (preview?.fields) assert.deepEqual(card.details, fields);
+    if (kind === 'freshPreview') assert.match(card.confirmation.label, /archive previous agent/);
+  }
+  assert.equal(describeFactoryResult({ kind: 'steerAddPreview', preview: { fingerprint: null } }, {}).confirmation, undefined);
+});
+
+test('the client uses one subscription for steer controls and attention popovers', () => {
+  const entry = readFileSync(new URL('../index.client.tsx', import.meta.url), 'utf8');
+  assert.equal(entry.match(/client\.subscribe\(/g)?.length, 1);
+  assert.match(entry, /client\.subscribe\(\s*factorySteers,/);
+  assert.doesNotMatch(entry, /factoryCold|addAgentPanel/);
+  for (const file of ['cold-panel.tsx', 'factory-steer-operation.tsx']) {
+    const source = readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8');
+    assert.match(source, /useSyncExternalStore\(feed\.subscribe, feed\.getSnapshot/);
+    assert.doesNotMatch(source, /useSubscription/);
+  }
 });

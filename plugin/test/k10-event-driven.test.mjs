@@ -1,4 +1,4 @@
-// K10 minimal: one shared timer per feed type (broadcast to all
+// K10: one shared feed timer (broadcast to all
 // subscribers, immediate push on hooked lifecycle events) and archive-driven
 // worker register cleanup on archive. Server modules load through the
 // ts-resolve-hooks remap.
@@ -10,7 +10,6 @@ import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const feed = await import("../server/steer-feed.ts");
-const sweep = await import("../server/cold-sweep.ts");
 const quota = await import("../server/quota.ts");
 const supervise = await import("../server/supervise.ts");
 const { CLEANUP_DEFAULTS } = await import("../shared/idle-cleanup.ts");
@@ -241,29 +240,35 @@ test("steer subscribers share one timer and observe live state and title changes
   assert.equal(counts.cleared, 1, "last unsubscribe stops the timer");
 });
 
-test("cold subscribers share one timer and update together on notify", async () => {
-  const { world, steer, paseo } = scopeWorld();
-  world.workspaces[0].metadata[AGENTS_KEY] = {
-    [steer.id]: { needsResume: { reason: "daemon-restart", at: new Date(NOW - MIN).toISOString() } },
-  };
+test("steer and worker attention share one daemon snapshot on a lifecycle push", async () => {
+  const { world, ws, steer, paseo } = scopeWorld();
+  const worker = addAgent(world, { workspaceId: ws.id, labels: { [LABEL.scope]: SCOPE, [LABEL.role]: "worker" } });
+  const needsResume = { reason: "daemon-restart", at: new Date(NOW - MIN).toISOString() };
+  ws.metadata[AGENTS_KEY] = { [steer.id]: { needsResume }, [worker.id]: { needsResume } };
+  let reads = 0;
+  paseo.projects.list = async () => { reads += 1; return { projects: [] }; };
   const deps = { readSettings: async () => CLEANUP_DEFAULTS };
-  const counts = await countTimers(async () => {
-    const first = subscribeFeed(sweep.serveColdSubscription, paseo, deps);
+  const first = subscribeFeed(feed.serveSteerSubscription, paseo, deps);
+  const second = subscribeFeed(feed.serveSteerSubscription, paseo, deps);
+  try {
     await flush();
-    const second = subscribeFeed(sweep.serveColdSubscription, paseo, deps);
+    for (const { pushes } of [first, second]) {
+      const { steers, attention } = pushes.at(-1);
+      assert.equal(steers[0].state, "needs-resume");
+      assert.deepEqual(attention.map(({ agentId, reason, slot }) => ({ agentId, reason, slot })),
+        [{ agentId: worker.id, reason: "daemon-restart", slot: null }]);
+    }
+    const before = reads;
+    delete ws.metadata[AGENTS_KEY][worker.id].needsResume;
+    feed.notifySteerFeed();
     await flush();
-    assert.equal(first.pushes[0].attention.length, 1);
-    assert.equal(second.pushes[0].attention.length, 1);
-    delete world.workspaces[0].metadata[AGENTS_KEY][steer.id].needsResume;
-    sweep.notifyColdFeed();
-    await flush();
+    assert.equal(reads - before, 1, "both projections and subscribers share one read");
     assert.deepEqual(first.pushes.at(-1).attention, []);
-    assert.deepEqual(second.pushes.at(-1).attention, []);
+    assert.deepEqual(second.pushes.at(-1), first.pushes.at(-1));
+  } finally {
     first.abort();
     second.abort();
-  });
-  assert.equal(counts.created, 1, "two subscribers share one timer");
-  assert.equal(counts.cleared, 1, "last unsubscribe stops the timer");
+  }
 });
 
 // ---------------------------------------------------------------------------
@@ -364,18 +369,18 @@ test("server entry pushes feeds on hooked events and removes workers on archive"
   assert.ok(entry.includes("handleArchiveAfter"), "archive handler wired");
   assert.ok(entry.includes("removeArchiveHook"), "archive hook removed on cleanup");
   assert.ok(!entry.includes("agent.close.after"), "no close hook, so a closed runtime keeps its worker entry");
-  const notifies = entry.match(/notifyFeeds\(\);/g) ?? [];
+  const notifies = entry.match(/notifySteerFeed\(\);/g) ?? [];
   assert.ok(notifies.length >= 5, `all hooks push feeds, got ${notifies.length}`);
   for (const name of ["startCleanupTimer", "startSupervisionTimer", "startQuotaTimer"]) {
     assert.ok(entry.includes(name), `${name} kept as the bounded fallback`);
   }
 });
 
-test("each feed type keeps exactly one shared timer call site", () => {
+test("the combined feed and the idle cleanup sweep each keep one timer", () => {
   const steerSource = readFileSync(new URL("../server/steer-feed.ts", import.meta.url), "utf8");
   const coldSource = readFileSync(new URL("../server/cold-sweep.ts", import.meta.url), "utf8");
   assert.equal(steerSource.match(/setInterval\(/g)?.length ?? 0, 1);
-  assert.equal(coldSource.match(/setInterval\(/g)?.length ?? 0, 2, "sweep timer plus one shared cold timer");
+  assert.equal(coldSource.match(/setInterval\(/g)?.length ?? 0, 1, "only the cleanup sweep timer remains");
   assert.ok(steerSource.includes("notifySteerFeed"), "steer feed exposes its event push");
-  assert.ok(coldSource.includes("notifyColdFeed"), "cold feed exposes its event push");
+  assert.doesNotMatch(coldSource, /serveColdSubscription|notifyColdFeed/);
 });

@@ -1,5 +1,4 @@
 import { AGENTS_KEY, currentFreshHint, updateAgentEntry } from "./core/agent-state.mjs";
-import { isAdvisorSteer } from "./core/config.mjs";
 import { METADATA_KEY, readPaseoState } from "./core/paseo.mjs";
 import { QUOTA_DEFAULTS, accountExhausted, freshMaxUsedPct, quotaEntry, quotaExhausted, quotaPct } from "./core/quota.mjs";
 import { listScopes } from "./core/scope.mjs";
@@ -23,14 +22,14 @@ import {
   sendCleanupCommand,
   shouldRewindFresh,
   type CleanupSettings,
-  type NeedsResumeReason,
 } from "../shared/idle-cleanup.js";
 import { MAX_FRESH_REASON } from "../shared/auto-checkpoint.js";
 import { resolveZerosub, type ZerosubState } from "./zerosub-runtime.js";
 import { randomUUID } from "node:crypto";
 import { AgentBusyError, agentContextInputs, hasActiveAgentWork } from "./agent-context.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
-import { projectAgentContext, type CacheWarmth } from "../shared/steer-state.js";
+import { projectAgentContext } from "../shared/steer-state.js";
+import type { WorkerAttentionRow } from "../shared/factory.js";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 
@@ -60,7 +59,7 @@ let daily: { day: string; count: number } = { day: "", count: 0 };
 /**
  * The daemon handle for the timer. The server entry receives no PaseoApi of
  * its own, so hook, RPC, and subscription contexts lend theirs; the timer
- * ticks idle until the first one arrives (first turn, RPC, or C6 subscribe).
+ * ticks idle until the first one arrives.
  * Limitation: a headless daemon with zero interaction never captures a
  * handle, so its first sweep waits for the first contact.
  */
@@ -93,10 +92,6 @@ export function noteEffectFailure(reason: string): void {
 
 export function isEffectBlocked(): boolean {
   return effectBlock !== null;
-}
-
-export function effectBlockReason(): string | null {
-  return effectBlock?.reason ?? null;
 }
 
 function actionsToday(nowMs: number): number {
@@ -754,157 +749,43 @@ export function startCleanupTimer({
   };
 }
 
-export interface ColdAgent {
-  workspaceId: string;
-  agentId: string;
-  title: string | null;
-  contextTokens: number;
-  idleMinutes: number;
-  warmth: CacheWarmth;
-  large: boolean;
-  hasHistory: boolean;
-  canFresh: boolean;
-  /** Why the row needs attention; plain cold rows carry "cold". */
-  reason: NeedsResumeReason;
-  /** Valid stored fresh recommendation; null when none (needsResume still wins the reason). */
-  freshHint: string | null;
-  /** Own slot letter (steers), so the client can name a takeover. */
-  slot: string | null;
-  /** The scope's active steer slot, so a non-active reminder can name it. */
-  activeSteer: string | null;
-  /** Advisor steers never take over, so they keep the active reminder text. */
-  advisor: boolean;
-}
-
-export interface ColdFeedDeps {
-  readSettings: () => Promise<CleanupSettings | null>;
-  intervalMs?: number;
-  /** Effective config for the advisor flag; absent means no advisor known. */
-  getConfig?: () => Promise<unknown>;
-  getZerosub?: () => Promise<ZerosubState>;
-}
-
-// K10: one shared timer broadcasts to all subscribers; every push re-reads settings.
-const coldPushes = new Set<(event: any) => Promise<void>>();
-let coldTimer: ReturnType<typeof setInterval> | null = null;
-let coldPaseo: any = null;
-let coldDeps: ColdFeedDeps | null = null;
-
-async function pushColdFeed(): Promise<void> {
-  const paseo = coldPaseo, deps = coldDeps;
-  if (!paseo || !deps || coldPushes.size === 0) return;
-  try {
-    const settings = await deps.readSettings();
-    if (!settings) return;
-    const config = deps.getConfig ? await deps.getConfig().catch(() => null) : null;
-    const zerosub = await resolveZerosub(deps);
-    const cold = await collectColdAgents(paseo, settings, Date.now(), config, zerosub);
-    const event = {
-      attention: cold,
-      cold,
-      autoDisabled: isEffectBlocked(),
-      autoDisabledReason: effectBlockReason() ?? undefined,
-    };
-    await Promise.allSettled([...coldPushes].map((push) => push(event)));
-  } catch {
-    // A failed push surfaces through the subscription lifecycle; retry next tick.
-  }
-}
-
-/** Immediate shared push for lifecycle events; no-op without subscribers. */
-export function notifyColdFeed(): void { if (coldPushes.size > 0) void pushColdFeed(); }
-
-/**
- * Serves the factory.cold subscription: pushes the attention list on
- * subscribe, on lifecycle events, and every minute after (one shared timer).
- * Returns void — settling a promise would close the subscription. Also lends
- * the daemon handle to the sweep timer.
- */
-export function serveColdSubscription(
-  _input: unknown,
-  context: { paseo: any; push: (event: any) => Promise<void>; signal: AbortSignal },
-  deps: ColdFeedDeps,
-): void {
-  captureSweepPaseo(context.paseo);
-  coldPaseo = context.paseo;
-  coldDeps = deps;
-  const push = context.push;
-  coldPushes.add(push);
-  void pushColdFeed();
-  if (!coldTimer) {
-    coldTimer = setInterval(() => void pushColdFeed(), deps.intervalMs ?? CACHE_CHECK_INTERVAL_MS);
-    if (typeof (coldTimer as unknown as { unref?: unknown }).unref === "function") {
-      (coldTimer as unknown as { unref: () => void }).unref();
-    }
-  }
-  context.signal.addEventListener(
-    "abort",
-    () => {
-      coldPushes.delete(push);
-      if (coldPushes.size === 0 && coldTimer) { clearInterval(coldTimer); coldTimer = null; }
-    },
-    { once: true },
-  );
-}
-
-/**
- * Factory agents that are cold right now (C6): idle past the threshold with
- * a context worth cleaning, and no C5 action already pending for them. An
- * idle agent with a valid stored fresh recommendation is listed as well,
- * even below the cold threshold; needsResume keeps its reason precedence.
- */
-export async function collectColdAgents(
-  paseo: any,
+/** Project worker attention from the same daemon snapshot as the steer rows. */
+export function collectWorkerAttention(
+  state: Awaited<ReturnType<typeof readPaseoState>>,
   settings: CleanupSettings,
-  nowMs: number = Date.now(),
-  config: unknown = null,
-  zerosub: ZerosubState = null,
-): Promise<ColdAgent[]> {
-  const state: any = await readPaseoState(paseo);
+  nowMs: number,
+  zerosub: ZerosubState,
+): WorkerAttentionRow[] {
   const lookup: ScopeLookup = { scopes: listScopes(state), byId: new Map() };
   for (const scope of lookup.scopes) lookup.byId.set(scope.id, scope);
-  const cold: ColdAgent[] = [];
+  const attention: WorkerAttentionRow[] = [];
   for (const agent of state.agents ?? []) {
     const identity = cleanupIdentity(agent?.labels ?? null);
-    if (!identity) continue;
+    if (identity?.role !== "worker" || identity.slot !== null || agent.archivedAt) continue;
     const scope = lookup.byId.get(identity.scopeId) ?? null;
     const reads = scope ? scopeReads(scope) : null;
     if (!scope || !reads) continue;
     const entry = asRecord(reads.entries[agent.id]);
-    if (agent.archivedAt) continue;
-    const needsResume = asRecord(entry?.needsResume);
-    const needsReason = isNeedsResumeReason(needsResume?.reason)
-      ? (needsResume.reason as NeedsResumeReason)
-      : null;
-    // A resume in flight still shows its pill (the RPC is idempotent); plain
-    // cold rows with a pending C5 action stay hidden as before.
+    const reason = asRecord(entry?.needsResume)?.reason;
+    const needsReason = isNeedsResumeReason(reason) ? reason : null;
+    // Keep recovery hints visible while a cleanup is in flight.
     if (!needsReason && readCleanupAction(entry)) continue;
     const projected = projectAgentContext(agentContextInputs(agent, entry, settings, zerosub, nowMs, state.providers));
     const coldNow = !hasActiveAgentWork(agent, entry) && isCold(projected.warmth.warmth, projected.large);
-    // A valid stored recommendation surfaces its idle agent even when the
-    // generic cold threshold is not met. Non-idle agents keep the old shape:
-    // cold/needsResume rows without the hint.
+    // A valid recommendation can surface an idle worker below the cold threshold.
     const fresh = agent?.status === "idle" ? currentFreshHint(entry) : null;
     if (!coldNow && !needsReason && !fresh) continue;
     const previous = entry?.previousSessions;
-    const slot = identity.role === "steer" && typeof identity.slot === "string" ? identity.slot : null;
-    const activeSteer = typeof reads.activeSteer === "string" ? reads.activeSteer : null;
-    cold.push({
+    attention.push({
       workspaceId: reads.mainId,
       agentId: agent.id,
-      title: typeof agent.title === "string" ? agent.title : null,
-      contextTokens: projected.tokens ?? 0,
       idleMinutes: Math.floor((projected.ageMs ?? 0) / 60_000),
       warmth: projected.warmth.warmth,
-      large: projected.large,
       hasHistory: Array.isArray(previous) && previous.length > 0,
-      canFresh: slot !== null && slot === activeSteer,
       reason: needsReason ?? "cold",
       freshHint: fresh,
-      slot,
-      activeSteer,
-      advisor: slot !== null && isAdvisorSteer(config, agent.labels, agent.metadata),
+      slot: null,
     });
   }
-  return cold;
+  return attention;
 }

@@ -24,6 +24,7 @@ import {
   isNeedsResumeReason,
   type CleanupSettings,
 } from "../shared/idle-cleanup.js";
+import { captureSweepPaseo, collectWorkerAttention } from "./cold-sweep.js";
 import { agentContextInputs } from "./agent-context.js";
 import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
@@ -373,7 +374,9 @@ async function pushSteerFeed(): Promise<void> {
     const zerosub = deps.getZerosub ? await resolveZerosub({ getZerosub: deps.getZerosub }) : null;
     const paseoState = await readPaseoState(paseo);
     if (config) await applySteerTitleLabels(paseoState, { config });
+    const nowMs = Date.now();
     const rows = collectSteerStates(paseoState, {
+      nowMs,
       settings,
       config,
       zerosub,
@@ -381,7 +384,8 @@ async function pushSteerFeed(): Promise<void> {
       poolSampledAtMs: getQuotaSampledAt(),
       quotaSampleMinutes,
     });
-    const event = { steers: rows, updatedAt: new Date().toISOString() };
+    const attention = settings ? collectWorkerAttention(paseoState, settings, nowMs, zerosub) : [];
+    const event = { steers: rows, attention, updatedAt: new Date(nowMs).toISOString() };
     await Promise.allSettled([...steerPushes].map((push) => push(event)));
   } catch {
     // A failed push surfaces through the subscription lifecycle; retry next tick.
@@ -416,6 +420,7 @@ export function serveSteerSubscription(
   context: PluginSubscriptionContext<any>,
   deps: SteerServeDeps,
 ): void {
+  captureSweepPaseo(context.paseo);
   steerPaseo = context.paseo;
   steerDeps = deps;
   const push = context.push;

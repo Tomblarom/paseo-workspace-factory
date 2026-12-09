@@ -36,9 +36,7 @@ import {
 } from "./server/handlers.js";
 import { listModels, setModels } from "./server/models-rpc.js";
 import {
-  notifyColdFeed,
   readCleanupSettings,
-  serveColdSubscription,
   startCleanupTimer,
 } from "./server/cold-sweep.js";
 import { notifySteerFeed, serveSteerSubscription } from "./server/steer-feed.js";
@@ -78,7 +76,6 @@ import {
   factoryCheckpoint,
   factoryCheckpointPreview,
   factoryCleanup,
-  factoryCold,
   factoryDrain,
   factoryFresh,
   factoryFreshPreview,
@@ -249,10 +246,6 @@ export default function contribute(server: PluginServerContext) {
     bootOnce(ctx.paseo);
     return applyResumeRpc(input, ctx, loader, delivery);
   });
-  server.handle(factoryCold, (input: unknown, ctx: { paseo: any; push: (event: any) => Promise<void>; signal: AbortSignal }) => {
-    bootOnce(ctx.paseo);
-    serveColdSubscription(input, ctx, { readSettings, getZerosub, getConfig: () => loader.loadEffectiveConfig() });
-  });
   server.handle(factorySteers, (input, ctx) => {
     bootOnce(ctx.paseo);
     serveSteerSubscription(input, ctx, {
@@ -262,20 +255,18 @@ export default function contribute(server: PluginServerContext) {
       getZerosub,
     });
   });
-  // K10: lifecycle events push the shared feed projections immediately.
-  const notifyFeeds = (): void => { notifySteerFeed(); notifyColdFeed(); };
   server.handle(factorySteerActivate, async (input, ctx) => {
     bootOnce(ctx.paseo);
     try {
       return await activateSteer(input, ctx, loader, delivery);
     } finally {
-      notifyFeeds();
+      notifySteerFeed();
     }
   });
   const removeTurnBefore = server.addHook("agent.turn.before", async (payload, context) => {
     bootOnce(context.paseo);
     await handleTurnBefore(payload, context, { getConfig: () => loader.loadEffectiveConfig() });
-    notifyFeeds();
+    notifySteerFeed();
   });
   const removeTurnHook = server.addHook("agent.turn.after", async (payload, context) => {
     bootOnce(context.paseo);
@@ -290,25 +281,25 @@ export default function contribute(server: PluginServerContext) {
       },
       getZerosub,
     });
-    notifyFeeds();
+    notifySteerFeed();
   });
   const removeCreateHook = server.addHook("agent.create.after", async (payload, context) => {
     captureSupervisionPaseo(context.paseo);
     await handleCreateAfter(payload, context, { getSettings: readSupervision });
-    notifyFeeds();
+    notifySteerFeed();
   });
   // Second turn.after hook for worker supervision (own metadata key, own lock
   // pass; hook order is irrelevant).
   const removeSuperviseHook = server.addHook("agent.turn.after", async (payload, context) => {
     captureSupervisionPaseo(context.paseo);
     await handleWorkerTurnAfter(payload, context, { getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief });
-    notifyFeeds();
+    notifySteerFeed();
   });
   // Remove worker register entries on archive.
   const removeArchiveHook = server.addHook("agent.archive.after", async (payload, context) => {
     captureSupervisionPaseo(context.paseo);
     await handleArchiveAfter(payload, context, { getSettings: readSupervision });
-    notifyFeeds();
+    notifySteerFeed();
   });
   // Static role rules for interactive factory steers (workers get theirs via
   // `worker start`; history opens and non-factory agents stay unchanged).
