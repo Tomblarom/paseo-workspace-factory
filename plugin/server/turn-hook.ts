@@ -387,6 +387,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   let exactTurn: any[] = [];
   let tailTurnIds: string[] = [];
   let earlierUserText: string | null = null;
+  let timelineUnavailable = false;
   try {
     const timeline = paseo.agents.ref(agentId).timeline;
     const page: any = await timeline.refetch({
@@ -403,6 +404,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     }
   } catch {
     entries = [];
+    timelineUnavailable = true;
   }
   const lastAnswer = lastAssistantText({ entries });
   const block = kind === "completed" && lastAnswer ? parseCheckpointBlock(lastAnswer) : null;
@@ -411,7 +413,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     ? { ...deps.supervision, getConfig: async () => config }
     : deps.supervision;
   const workerTurn = workerDeps && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
-    ? await prepareWorkerTurn({ agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block, error: turnError }, workerDeps)
+    ? await prepareWorkerTurn({ agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block, error: turnError, timelineUnavailable }, workerDeps)
     : null;
   let workerUpdate: ReturnType<typeof recordWorkerTurn> | undefined;
 

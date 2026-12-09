@@ -763,6 +763,7 @@ interface WorkerTurn {
   answer: string | null;
   error: string | null;
   checkpoint: ReturnType<typeof import("../shared/checkpoint-block.mjs").parseCheckpointBlock>;
+  timelineUnavailable?: boolean;
 }
 
 export async function prepareWorkerTurn(turn: WorkerTurn, deps: SuperviseDeps) {
@@ -786,6 +787,7 @@ export function recordWorkerTurn(
   const current = register[agent.id];
   if (current?.retired) return { result: skip("retired") };
   if (turnId && current?.lastReportedTurnId === turnId) return { result: skip("duplicate-turn") };
+  if (turn.outcome === "completed" && turn.timelineUnavailable) return { result: skip("timeline-unavailable") };
   const { nowIso, nowMs } = stampsOf(deps);
   const agentEntry = asRecord(asRecord(metadata[AGENTS_KEY])?.[agent.id]);
   const event = turnEndEvent({
@@ -809,7 +811,9 @@ export function recordWorkerTurn(
   const newTurnAfterFinish = Boolean(current?.followUpAt && (!current?.lastFinishedAt || Date.parse(current.followUpAt) >= Date.parse(current.lastFinishedAt)));
   const repeated = Boolean(current?.reportedDigests?.includes(digest) && !(isFailureEvent && !turnId && newTurnAfterFinish));
   const missingCheckpoint = event === "turn-no-checkpoint";
-  entry.pendingWake = identicalPending ? current.pendingWake : null;
+  // Preserve any undelivered wake across follow-up acks/duplicates; only a new
+  // deliverable report (or explicit zerosub continuation) supersedes it.
+  entry.pendingWake = current?.pendingWake ?? null;
   const lastMessageAt = Date.parse(agent.lastUserMessageAt ?? "");
   if (lastMessageAt >= Date.parse(current?.lastFinishedAt ?? "") &&
       !(Date.parse(current?.followUpAt ?? "") >= lastMessageAt)) entry.followUpAt = agent.lastUserMessageAt;

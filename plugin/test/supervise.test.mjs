@@ -487,13 +487,14 @@ test("the unified hooks reuse the turn tail and workspace lock for both register
   assert.equal(locks, 1);
   assert.equal(ws.metadata[AGENTS_KEY][worker.id].openTurnId, "follow-up");
   assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "running");
-  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake, null);
+  assert.deepEqual(ws.metadata[WORKERS_KEY][worker.id].pendingWake, { state: "partial", queuedAt: at(NOW - MIN) });
   assert.equal(ws.metadata[WORKERS_KEY][worker.id].missingCheckpointReminded, true);
 
   setTimeline(world, worker.id, turnEntries("follow-up", "continue", checkpointOf("t", "done")));
   const outcome = await workerTurnAfter(paseo, { agent: worker, turnId: "follow-up", outcome: { kind: "completed" } },
     depsOf({ lock, draining: true }));
   assert.equal(outcome.action, "queued");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake?.state, "done");
   assert.equal(locks, 2);
   assert.equal(tails, 1);
   assert.equal(ws.metadata[AGENTS_KEY][worker.id].openTurnId, null);
@@ -688,6 +689,137 @@ test("takeover escalation with running workers and activation briefs with stale 
   });
   assert.equal(reconciled?.status, "sent");
   assert.equal(ws.metadata[AGENTS_KEY][steers.A.id].action.phase, "done");
+});
+
+test("follow-up turn.before and ack preserve an undelivered worker pendingWake until flush", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("running", "t") };
+  const depsAt = (ms) => depsOf({ nowMs: ms, nowIso: at(ms) });
+
+  // T1 delivered cleanly.
+  const first = await turnedOut(world, worker, { turnId: "t1", assistant: checkpointOf("step 1", "done") }, depsAt(NOW));
+  assert.equal(first.action, "sent");
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+
+  // T2 completes while Steer A is busy → queued in pendingWake.
+  steers.A.status = "running";
+  const second = await turnedOut(world, worker, { turnId: "t2", assistant: checkpointOf("step 2", "done") }, depsAt(NOW + 10 * MIN));
+  assert.equal(second.action, "queued");
+  const t2Wake = ws.metadata[WORKERS_KEY][worker.id].pendingWake;
+  assert.equal(t2Wake?.turnId, "t2");
+
+  // T3 starts (turn.before) and finishes with a pure acknowledgment ("Got it.").
+  const paseo = fakeClient(world);
+  await handleTurnBefore({ agent: { id: worker.id }, turnId: "t3" }, { paseo }, {
+    lock: noLock,
+    now: () => at(NOW + 10 * MIN + 1000),
+    getConfig: async () => null,
+  });
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake?.turnId, "t2", "turn.before must retain undelivered pendingWake");
+  const ack = await turnedOut(world, worker, { turnId: "t3", assistant: "Got it." }, depsAt(NOW + 10 * MIN + 2000));
+  assert.equal(ack.action, "skipped");
+  assert.equal(ack.reason, "acknowledgment");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake?.turnId, "t2", "ack must preserve undelivered T2 pendingWake");
+
+  // Once Steer A is idle and follow-up debounce passes, flush delivers T2.
+  steers.A.status = "idle";
+  const [flushed] = await supervise.flushAllScopes(fakeClient(world), depsAt(NOW + 11 * MIN));
+  assert.equal(flushed.flushed, true);
+  assert.equal(sendsTo(world, steers.A.id).length, 2);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake, null);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].lastReportedTurnId, "t2");
+});
+
+test("transient timeline.refetch failure does not consume turnId or block later checkpoint delivery", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("running", "t") };
+  setTimeline(world, worker.id, turnEntries("t1", "do it", checkpointOf("real result", "done")));
+  const depsAt = (ms) => depsOf({ nowMs: ms, nowIso: at(ms) });
+
+  const failing = fakeClient(world);
+  const origRef = failing.agents.ref;
+  failing.agents.ref = (id) => {
+    const r = origRef(id);
+    return id === worker.id
+      ? { ...r, timeline: { ...r.timeline, refetch: async () => { throw new Error("transient timeline read error"); } } }
+      : r;
+  };
+  const failedRead = await workerTurnAfter(
+    failing,
+    { agent: { id: worker.id }, turnId: "t1", outcome: { kind: "completed" } },
+    depsAt(NOW),
+  );
+  assert.equal(failedRead.action, "skipped");
+  assert.equal(failedRead.reason, "timeline-unavailable");
+  assert.equal(sendsTo(world, steers.A.id).length, 0);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].lastReportedTurnId, undefined);
+  assert.notEqual(ws.metadata[WORKERS_KEY][worker.id].missingCheckpointReminded, true);
+
+  // Once timeline.refetch succeeds for the same turnId, the real report is delivered.
+  const recovered = await workerTurnAfter(
+    fakeClient(world),
+    { agent: { id: worker.id }, turnId: "t1", outcome: { kind: "completed" } },
+    depsAt(NOW + 1000),
+  );
+  assert.equal(recovered.action, "sent");
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].lastReportedTurnId, "t1");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "done");
+});
+
+test("reserved local failover activation strips a stale optional worker batch and preserves handoff note", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws);
+  worker.status = "running"; // makes the optional worker batch stale
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("running", "t") };
+  ws.metadata[METADATA_KEY] = { ...ws.metadata[METADATA_KEY], activeSteer: "B", activeAgentId: steers.B.id, epoch: 2 };
+  const paseo = fakeClient(world);
+  const { finishSteerDelivery } = await import("../server/steer-delivery.ts");
+  const healthyZerosub = zsState({
+    fetchedAt: NOW,
+    accounts: [{ ...zsAccount("acc-codex", 10), family: "codex" }],
+    routes: [
+      { ...zsRoute(steers.A.id, "acc-codex"), family: "codex" },
+      { ...zsRoute(steers.B.id, "acc-codex"), family: "codex" },
+    ],
+  });
+  const wakeId = "reserved-failover-stale-batch";
+  const handoffNote = "Handoff from Steer A to Steer B in round 2.";
+  ws.metadata[AGENTS_KEY] = {
+    [steers.B.id]: {
+      action: {
+        kind: "activate",
+        wakeId,
+        phase: "reserved",
+        renewal: "send",
+        epoch: 2,
+        queuedAt: at(NOW),
+        handoffNote,
+        note: `${handoffNote}\n[factory] Worker: result reported. Review the result.`,
+        routing: { intent: { mode: "automatic" } },
+        authority: { scopeId: "o/r", agentId: steers.B.id },
+        batch: { workspaceId: ws.id, epoch: 2, events: [{ workerId: worker.id, state: "done", queuedAt: at(NOW) }] },
+      },
+    },
+  };
+  const finished = await finishSteerDelivery(paseo, { workspaceId: ws.id, agentId: steers.B.id, actionId: wakeId }, {
+    lock: noLock,
+    zerosub: healthyZerosub,
+    now: () => at(NOW + MIN),
+    buildBrief: async () => "Activation resume brief for Steer B",
+  });
+  assert.equal(finished?.status, "sent", finished?.detail);
+  assert.equal(ws.metadata[AGENTS_KEY][steers.B.id].action.wakeId, wakeId);
+  assert.equal(ws.metadata[AGENTS_KEY][steers.B.id].action.phase, "done");
+  assert.equal(sendsTo(world, steers.B.id).length, 1);
+  assert.match(sendsTo(world, steers.B.id)[0], /Activation resume brief for Steer B/);
+  assert.match(sendsTo(world, steers.B.id)[0], /Handoff from Steer A to Steer B in round 2\./);
+  assert.doesNotMatch(sendsTo(world, steers.B.id)[0], /result reported/);
 });
 
 test("a failed worker wake stays queued and flush delivers it after recovery", async () => {

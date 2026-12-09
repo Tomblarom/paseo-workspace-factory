@@ -1181,11 +1181,13 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
             brief.batch || brief.cleanup || brief.accountMove || brief.composerClaim || brief.manualComposerOnly))) {
         throw new SwitchRefused('Target has a pending steer delivery; finish it before switching');
       }
+      const handoffNote = [`Handoff from Steer ${fromInfo.slot} to Steer ${toSlot} in round ${next.epoch}.`, failover?.note].filter(Boolean).join('\n');
       switchAction = newSteerAction({ kind: activation ? 'activate' : stage ? 'stage' : 'switch', epoch: next.epoch, at: next.switchedAt,
         text: activation ? undefined : packet,
-        note: [`Handoff from Steer ${fromInfo.slot} to Steer ${toSlot} in round ${next.epoch}.`, failover?.note, wake?.note].filter(Boolean).join('\n'),
+        note: [handoffNote, wake?.note].filter(Boolean).join('\n'),
         ...(wake ? { batch: { workspaceId: status.workspace.id, epoch: next.epoch, events: wake.events } } : {}),
         phase: stage ? 'staged' : 'reserved' });
+      if (activation && handoffNote) switchAction.handoffNote = handoffNote;
       if (activation) switchAction.routing = { intent: failover ? { mode: 'automatic' } : { mode: 'explicit', agentId: to.id,
         provider: liveTarget.provider, model: liveTarget.model ?? undefined } };
       switchAction.needsResumeAt = targetEntry?.needsResume?.at ?? null;

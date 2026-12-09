@@ -93,6 +93,7 @@ export interface PendingSteerDelivery {
   queuedAt: string;
   epoch: number | null;
   note: string;
+  handoffNote?: string;
   packet?: string;
   batch?: EventBatch;
   lastError?: string;
@@ -650,6 +651,40 @@ function clearConfirmed(entry: any, snapshot: any, pending: PendingSteerDelivery
   return typeof previous === "string" && previous.length > 0 && previous !== current;
 }
 
+function activationNote(pending: PendingSteerDelivery, wakeNote: string): string {
+  if (pending.kind !== "activate") return wakeNote;
+  const base = typeof pending.handoffNote === "string"
+    ? pending.handoffNote.trim()
+    : (pending.note ?? "").split("\n").filter((line) => !line.startsWith("[factory] ")).join("\n").trim();
+  return [base, wakeNote].filter(Boolean).join("\n");
+}
+
+async function reconcilePendingBatch(
+  paseo: any,
+  input: { workspaceId: string; agentId: string },
+  lock: Lock,
+  pending: PendingSteerDelivery,
+): Promise<{ pending: PendingSteerDelivery | null; cancelled: boolean; changed?: boolean }> {
+  const batch = pending.batch;
+  if (pending.attemptedAt || !batch?.events.length || batch.takeover) return { pending, cancelled: false };
+  const source = (await paseo.workspaces.ref(batch.workspaceId).refresh())?.metadata ?? {};
+  const events = await filterStaleWorkerEvents(paseo, source, batch.events);
+  if (events.length === batch.events.length) return { pending, cancelled: false };
+  if (!events.length && pending.kind !== "activate") {
+    await replacePending(paseo, input, lock, pending, { action: afterDelivery(pending, false) });
+    return { pending: null, cancelled: true };
+  }
+  const { packet: _packet, batch: _batch, note: _note, ...unpinned } = pending;
+  const wakeNote = events.length ? formatWorkerWake({ events, metadata: source }) ?? "" : "";
+  const next: PendingSteerDelivery = events.length
+    ? { ...unpinned, batch: { ...batch, events }, note: activationNote(pending, wakeNote) }
+    : { ...unpinned, note: activationNote(pending, "") };
+  if (!await replacePending(paseo, input, lock, pending, { action: next })) {
+    return { pending: null, cancelled: false, changed: true };
+  }
+  return { pending: next, cancelled: false };
+}
+
 async function staleBatchStillValid(
   paseo: any, batch: EventBatch | undefined, flushAtMs?: number, lockedWorkspaceId?: string, lockedMetadata?: any,
 ): Promise<boolean> {
@@ -777,6 +812,10 @@ export async function finishSteerDelivery(
     }
     const agent = paseo.agents.ref(input.agentId);
     if (pending.phase === "reserved") {
+      const reconciled = await reconcilePendingBatch(paseo, input, lock, pending);
+      if (reconciled.cancelled) return null;
+      if (reconciled.changed || !reconciled.pending) return deferred("Steer state changed while checking deferred worker events.");
+      pending = reconciled.pending;
       finishing.delete(key);
       const source = assignmentRefs(pending)[0];
       if (source) return dispatchAssignmentReport(paseo, source.workspaceId, deps);
@@ -819,26 +858,10 @@ export async function finishSteerDelivery(
         pending = pendingSteerDelivery(entry);
         if (!pending) return deferred("Steer state changed while recovering the brief.");
       }
-      const batch = pending.batch;
-      if (!pending.attemptedAt && batch?.events.length && !batch.takeover) {
-        const source = (await paseo.workspaces.ref(batch.workspaceId).refresh())?.metadata ?? {};
-        const events = await filterStaleWorkerEvents(paseo, source, batch.events);
-        if (events.length !== batch.events.length) {
-          if (!events.length && pending.kind !== "activate") {
-            await replacePending(paseo, input, lock, pending, { action: afterDelivery(pending, false) });
-            return null;
-          }
-          const { packet: _packet, batch: _batch, note: _note, ...unpinned } = pending;
-          const next = events.length ? {
-            ...unpinned, batch: { ...batch, events },
-            note: formatWorkerWake({ events, metadata: source }) ?? "",
-          } : { ...unpinned, note: "" };
-          if (!await replacePending(paseo, input, lock, pending, { action: next })) {
-            return deferred("Steer state changed while checking deferred worker events.");
-          }
-          pending = next;
-        }
-      }
+      const reconciled = await reconcilePendingBatch(paseo, input, lock, pending);
+      if (reconciled.cancelled) return null;
+      if (reconciled.changed || !reconciled.pending) return deferred("Steer state changed while checking deferred worker events.");
+      pending = reconciled.pending;
       if (pending.phase === "blocked") return blocked(pending.lastError ?? "Context renewal needs attention.");
       if (hasActiveAgentWork(snapshot, entry)) return pending.phase === "uncertain" ? blocked("Delivery outcome is uncertain; waiting for receipt reconciliation.", cleared) : deferred();
       if (cleared && !clearConfirmed(entry, snapshot, pending)) {
@@ -1176,6 +1199,7 @@ export async function deliverSteer(
     const pending: any = newSteerAction({ id: input.actionId, epoch: scope.epoch,
       ...(activation ? { kind: "activate", note: existing.note } : { text }),
       at: existing?.phase === "reserved" ? existing.queuedAt : at, options: input.sendOptions, batch });
+    if (existing?.handoffNote) pending.handoffNote = existing.handoffNote;
     pending.routing = routingDecision;
     pending.needsResumeAt = needsResumeAt;
     if (existing?.assignment) pending.assignment = existing.assignment;
@@ -1226,6 +1250,7 @@ export async function deliverSteer(
     epoch: typeof scope.epoch === "number" ? scope.epoch : null,
     note: existing?.assignment && existing.phase === "reserved" ? existing.packet ?? "" :
       existing?.assignment || (activation && eventBatch) ? renewalNote : renewalNote.slice(0, 1500),
+    ...(existing?.handoffNote ? { handoffNote: existing.handoffNote } : {}),
     ...(eventBatch ? { batch: eventBatch } : {}),
     needsResumeAt,
     ...(input.sendOptions ? { sendOptions: input.sendOptions } : {}),

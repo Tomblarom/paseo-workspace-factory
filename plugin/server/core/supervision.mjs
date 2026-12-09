@@ -223,7 +223,7 @@ export function startWorkerTurn(register, workerId, at) {
     ...entry,
     state: 'running',
     status: null,
-    pendingWake: null,
+    pendingWake: entry.pendingWake ?? null,
     wakeNeedsAnswer: false,
     followUpAt: entry.lastFinishedAt || entry.lastWakeAt || entry.state !== 'running' ? at : null,
     lastReportedState: entry.lastReportedState ?? (entry.state === 'done' && entry.lastWakeAt ? 'done' : null),
