@@ -34,7 +34,7 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
       if (plan.from !== agentId || plan.workspaceId !== workspaceId || plan.slot !== slot) {
         throw new Error("The steer changed. Open Reset Steer again for the current holder.");
       }
-      if (plan.refreshMode !== "rewind" && plan.refreshMode !== "new-agent") {
+      if (plan.refreshMode !== "rewind" && plan.refreshMode !== "new-agent" && plan.refreshMode !== "noop") {
         throw new Error("Factory could not verify how the reset would change this tab.");
       }
       return plan;
@@ -93,9 +93,9 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
       ) : plan && settings.status === "ready" ? (
         <>
           {renewedPreview ? <Text style={foreground}>The preview changed. Review the new preview.</Text> : null}
-          {quota ? <Text style={{ color: theme.colors.statusWarning }}>{resetQuotaConfirmationText(quota, row)}</Text> : null}
+          {quota && plan.refreshMode !== "noop" ? <Text style={{ color: theme.colors.statusWarning }}>{resetQuotaConfirmationText(quota, row)}</Text> : null}
           <Text style={{ color: theme.colors.foregroundMuted }}>
-            {plan.refreshMode === "rewind"
+            {plan.refreshMode === "noop" ? "This standby steer is already empty." : plan.refreshMode === "rewind"
               ? "This rewinds the conversation and removes later messages from this tab."
               : "This starts a new steer tab and preserves this conversation in the archive."}
           </Text>

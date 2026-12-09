@@ -59,6 +59,7 @@ const profileSchema = z.object({
   model: z.string().min(1),
   thinking: z.string().nullable().default(null),
   mode: z.string().nullable().default(null),
+  accountId: z.string().trim().min(1).nullable().optional(),
   // v2: advisor profiles are second-opinion steers, never coordinators or workers.
   advisor: z.boolean().default(false),
   // v2: sensitive profiles only get sanitized technical tasks.

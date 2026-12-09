@@ -1,14 +1,16 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { register } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { LABEL, METADATA_KEY } from "../server/core/paseo.mjs";
 import { AGENTS_KEY, CHECKPOINT_AGENTS_KEY } from "../server/core/agent-state.mjs";
 import { effectReceiptKey } from "../server/core/steer-action.mjs";
 import { WORKERS_KEY } from "../server/core/supervision.mjs";
 
 register("./ts-resolve-hooks.mjs", import.meta.url);
-const { runBootCheck, readDaemonStartedAtViaCli } = await import("../server/boot-check.ts");
+const { runBootCheck, readDaemonStartedAtViaCli, daemonBootProgress } = await import("../server/boot-check.ts");
 
 const bootCheck = readFileSync(new URL("../server/boot-check.ts", import.meta.url), "utf8");
 const serverEntry = readFileSync(new URL("../index.server.ts", import.meta.url), "utf8");
@@ -114,7 +116,10 @@ function recoveryWorld(entries, receipts = {}) {
         },
       }),
     },
-    agents: { list: async () => ({ entries: agents }) },
+    agents: {
+      list: async () => ({ entries: agents }),
+      ref: (id) => ({ refresh: async () => ({ agent: agents.find((agent) => agent.id === id) }) }),
+    },
     providers: { snapshot: async () => ({ entries: [] }) },
   };
   const boot = (overrides) => runBootCheck({
@@ -122,7 +127,7 @@ function recoveryWorld(entries, receipts = {}) {
     lock: (_id, fn) => fn({ verify() {} }), readExcerpt: async () => "partial output", readGit: () => null,
     ...overrides,
   });
-  return { boot, workspace, writes };
+  return { boot, workspace, writes, agents };
 }
 
 test("boot clears stale open markers for recorded terminal turns and preserves their outcomes", async () => {
@@ -203,4 +208,35 @@ test("boot parks real standalone cleanup intents and preserves receipt-bearing a
   for (const [key, receipt] of Object.entries(receipts)) assert.deepEqual(workspace.metadata[key], receipt);
   await boot();
   assert.equal(writes.length, 1);
+});
+
+test("plugin reload keeps restart flags cleared and self-heals stale turns until the daemon changes", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "factory-boot-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { boot, workspace, writes, agents } = recoveryWorld({
+    steer: { lastTurnEndedAt: END },
+  });
+  const first = await boot({ daemonBootProgress: daemonBootProgress(dir) });
+  assert.equal(first[0]?.cause, "closed");
+  const entries = workspace.metadata[AGENTS_KEY];
+  delete entries.steer.needsResume;
+  entries.steer.openTurnId = "stale";
+  entries.steer.turnStartedAt = "2026-11-27T09:11:00.000Z";
+  entries.worker = { openTurnId: "live", turnStartedAt: "2026-11-27T09:12:00.000Z" };
+  agents[1].status = "running";
+  agents[1].activeTurn = { turnId: "live" };
+  assert.deepEqual(await boot({ daemonBootProgress: daemonBootProgress(dir) }), []);
+  assert.equal(writes.length, 2);
+  assert.deepEqual(workspace.metadata[AGENTS_KEY].steer,
+    { lastTurnEndedAt: END, openTurnId: null, turnStartedAt: null });
+  assert.equal(workspace.metadata[AGENTS_KEY].worker.openTurnId, "live");
+
+  agents[1].status = "closed";
+  agents[1].activeTurn = null;
+  const restartedAt = "2026-11-27T09:14:00.000Z";
+  const restarted = await boot({ daemonBootProgress: daemonBootProgress(dir), getDaemonStartedAt: () => restartedAt });
+  assert.ok(restarted.some((mark) => mark.agentId === "worker" && mark.cause === "interrupted"));
+  assert.equal(workspace.metadata[AGENTS_KEY].worker.interrupted.reason, "daemon-restart");
+  assert.equal(workspace.metadata[AGENTS_KEY].steer.needsResume.reason, "daemon-restart");
+  assert.deepEqual(daemonBootProgress(dir).load(), { daemonStartedAt: restartedAt });
 });

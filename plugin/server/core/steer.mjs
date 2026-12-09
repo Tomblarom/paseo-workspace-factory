@@ -34,7 +34,7 @@ import { freshCreationRoute, freshLiveRoute } from './fresh-route.mjs';
 import { routeMatchesIntent } from './routing.mjs';
 import { ACCOUNT_METADATA_KEY } from './zerosub.mjs';
 import { finishWorkerHandover, planWorkerHandover } from './workers.mjs';
-import { createGit, readCheckpointGit } from './local.mjs';
+import { createGit, gitDirectoryKind, readCheckpointGit } from './local.mjs';
 
 export const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 // Worker efficiency rule, same wording as the Worker instructions block in docs/steer-instructions.md.
@@ -234,6 +234,10 @@ export function readGitSnapshot(git, path, checkpointGit = null) {
   }
 }
 
+function gitUnavailableText(status, text) {
+  return gitDirectoryKind(status.workspace?.directory) === 'plain' ? text.nonGit : text.noGit;
+}
+
 function changedPaths(lines) {
   return lines.slice(0, 10).map((line) => line.length > 3 ? line.slice(3) : line);
 }
@@ -279,6 +283,7 @@ const TEXT = {
     active: (to, from) => `Aktiv ist jetzt Steer ${to.slot} (${to.id}). Steer ${from.slot} (${from.id}) koordiniert nicht mehr.`,
     git: (g) => `Git: ${g.branch} @ ${g.sha.slice(0, 12)} · ${g.changes ? `${g.changes} geänderte/untracked Pfade` : 'sauber'}`,
     noGit: 'Git: Zustand nicht lesbar – vor Arbeitsbeginn selbst prüfen.',
+    nonGit: 'Git: kein Repository.',
     checkpointGitChanged: '! Git hat sich seit dem Checkpoint geändert. Die Testergebnisse erneut prüfen.',
     checkpointGitUnknown: '! Git-Arbeitsbaum nicht vergleichbar. Den Checkpoint gegen die aktuellen Dateien prüfen.',
     noCheckpoint: 'Aufgaben-Checkpoint: KEINER DOKUMENTIERT. Aktuellen Auftrag nicht aus dem Verlauf ableiten, sondern beim Nutzer bestätigen.',
@@ -305,6 +310,7 @@ const TEXT = {
     active: (to, from) => `Steer ${to.slot} (${to.id}) is now active. Steer ${from.slot} (${from.id}) no longer coordinates.`,
     git: (g) => `Git: ${g.branch} @ ${g.sha.slice(0, 12)} · ${g.changes ? `${g.changes} changed/untracked paths` : 'clean'}`,
     noGit: 'Git: state unreadable – check it yourself before starting.',
+    nonGit: 'Git: no repository.',
     checkpointGitChanged: '! Git changed since the checkpoint was recorded. Recheck its test evidence.',
     checkpointGitUnknown: '! Git worktree comparison unavailable. Verify the checkpoint against the current files.',
     noCheckpoint: 'Task checkpoint: NONE RECORDED. Do not infer the current task from history; confirm it with the user.',
@@ -450,7 +456,7 @@ function appendCheckpointGitNotice(lines, checkpoint, git, text) {
  */
 export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLastChars = 800, language = 'en', workerModel = null, promptOptions, budget, briefed = false }) {
   const t = TEXT[language] ?? TEXT.en;
-  const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), ...(briefed ? [] : [STEER_CHECKPOINT_RULE]), clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : t.noGit, 220)];
+  const lines = [clip(t.head(status.repo, epoch), 350), t.active(to, from), ...(briefed ? [] : [STEER_CHECKPOINT_RULE]), clip(`Workspace ${status.workspace.id} · ${status.workspace.directory}`, 450), clip(git ? t.git(git) : gitUnavailableText(status, t), 220)];
   const truncated = packetCheckpoint(lines, status.checkpoint, epoch, t, { handoff: true, budget });
   appendCheckpointGitNotice(lines, status.checkpoint, git, t);
   appendPacketPaths(lines, git);
@@ -504,7 +510,7 @@ export function buildRefreshPacket(status, { kind, slot = null, owner = null, ti
       ? t.workerRole(title ?? from.title ?? 'Worker', owner ?? '?')
       : (slot && slot === active ? t.refreshRoleActive(slot) : t.refreshRole(slot)),
     `Workspace ${status.workspace.id} · ${status.workspace.directory}`,
-    git ? t.git(git) : t.noGit,
+    git ? t.git(git) : gitUnavailableText(status, t),
   ].map((line) => clip(line, 450));
   if (kind === 'worker') lines.push(WORKER_EFFICIENCY_LINE);
   else if (!from.advisor) lines.splice(2, 0, STEER_CHECKPOINT_RULE);
@@ -804,7 +810,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
     lines.push(`Git: ${git.branch} @ ${String(git.sha ?? '').slice(0, 12)} · ${sync} · ${git.changed ? `${git.changed} changed files:` : 'clean'}`);
     for (const p of (git.paths ?? []).slice(0, 10)) lines.push(`- ${clip(String(p ?? ''), 120)}`);
   } else {
-    lines.push('Git: state unreadable – check it yourself before starting.');
+    lines.push(gitUnavailableText(status, TEXT.en));
   }
   const workers = status.workers ?? [];
   const supervised = new Map((status.openWorkers ?? []).map((e) => [e.id, e]));
@@ -1823,7 +1829,7 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
   const shared = { client, discovery, status, expected, apply, send, stageReplacement, beforeArchive, language, git, workerModel,
     lock, now, checkPrivacy, requireRefreshMode, promptOptions, replacement, tryRewind, rewindArgs };
   if (wantWorker) return freshWorkerAgent({ ...shared, workerId: String(workerId).trim() });
-  if (target !== expected.activeSteer) return freshNonActiveSteer({ ...shared, slot: target });
+  if (target !== expected.activeSteer) return freshNonActiveSteer({ ...shared, slot: target, intent, confirmPreview });
   const slot = expected.activeSteer;
   const holders = status.steers.filter((s) => s.slot === slot);
   if (!holders.length) throw new SwitchRefused(`No live Steer ${slot} to refresh for ${status.repo}; plan and apply one first`);
@@ -1942,14 +1948,62 @@ async function tryTabRewind({ client, discovery, status, expected, from, kind, p
   };
 }
 
+async function unusedStandby(client, agent, entry) {
+  const usage = agent?.lastUsage ?? agent?.LastUsage;
+  const action = readSteerAction(entry);
+  if (!agent || agent.archivedAt || agent.background === true || busy(agent) || agent.pendingPermissions?.length ||
+      entry?.openTurnId || entry?.turnStartedAt || entry?.lastTurnId || entry?.lastTurnEndedAt || entry?.interrupted || entry?.needsResume ||
+      (usage?.contextWindowUsedTokens ?? usage?.ContextWindowUsedTokens ?? 0) !== 0 || (entry?.contextTokens ?? 0) !== 0 ||
+      entry?.freshCreation || readStagedSteerBrief(entry) || readCleanupAction(entry) || (action && action.phase !== 'done')) return false;
+  try {
+    const page = await client.agents.ref(agent.id).timeline.refetch({ direction: 'tail', projection: 'conversation', limit: 1 });
+    return Array.isArray(page?.entries) && page.entries.length === 0 && !page.staleCursor && !page.hasOlder && !page.hasNewer;
+  } catch {
+    return false;
+  }
+}
+
 /** A standby replacement keeps the slot and role without taking authority. */
 async function freshNonActiveSteer({ client, discovery, status, expected, slot, apply, send, stageReplacement, beforeArchive, language,
-  git, workerModel, lock, checkPrivacy, requireRefreshMode, promptOptions, replacement, tryRewind, rewindArgs }) {
+  git, workerModel, lock, checkPrivacy, requireRefreshMode, promptOptions, replacement, tryRewind, rewindArgs, intent, confirmPreview }) {
   const holders = status.steers.filter((s) => s.slot === slot);
   if (!holders.length) throw new SwitchRefused(`No live Steer ${slot} to refresh for ${status.repo}; plan and apply one first`);
   const live = liveSlotHolders(holders, slot);
   const single = holders.length === 1 ? holders[0] : (live.length === 1 ? live[0] : null);
   if (single && BUSY.has(single.status)) throw new SwitchRefused(`Steer ${slot} is ${single.status}; stop it or wait for its turn to end first`);
+  if (live.length === 1 && intent.mode === 'automatic' && requireRefreshMode !== 'rewind') {
+    const agentId = live[0].id;
+    const workspaceId = status.workspace.id;
+    const checkUnused = async () => {
+      const handle = client.agents.ref(agentId);
+      const workspace = apply ? await client.workspaces.ref(workspaceId).refresh() : discovery.mainWorkspace;
+      const metadata = workspace?.metadata ?? {};
+      const state = metadata[METADATA_KEY];
+      if (state?.epoch !== expected.epoch || state.activeSteer !== expected.activeSteer ||
+          !isDeepStrictEqual(state.scope, expected.scope)) return null;
+      if (freshSourceRecord(metadata, holders, 'steer', expected, slot)) return null;
+      if (apply) {
+        const { bySlot } = resolveScopeHolders({
+          agents: await readPaseoAgents(client), workspaceId, scopeId: expected.scope?.id ?? status.repo,
+          aliases: discoveryScopeAliases(discovery),
+        });
+        const current = liveSlotHolders(bySlot.get(slot) ?? [], slot);
+        if (current.length !== 1 || current[0].id !== agentId) return null;
+      }
+      const agent = (await handle.refresh())?.agent;
+      if (!await unusedStandby(client, agent, metadata[AGENTS_KEY]?.[agentId])) return null;
+      const result = {
+        repo: status.repo, workspaceId, slot, kind: 'steer', from: agentId, to: agentId, epoch: expected.epoch,
+        provider: agent.provider, model: agent.model, packet: '', packetChars: 0, checkpoint: false,
+        applied: false, delivered: false, refreshMode: 'noop', idempotent: true, idempotentReason: 'Standby steer is already empty.',
+      };
+      if (apply) await confirmPreview?.(result);
+      return result;
+    };
+    const unused = apply ? await lock(workspaceLockName(workspaceId), checkUnused) : await checkUnused();
+    if (unused) return unused;
+  }
+  if (requireRefreshMode === 'noop') throw new SwitchRefused('Something changed since the Fresh preview. Review the current standby before confirming.');
   let rewindFallback = null;
   if (tryRewind(single, holders, 'steer', slot)) {
     const rewound = await tryTabRewind({ ...rewindArgs, from: single, kind: 'steer', packetArgs: { slot },

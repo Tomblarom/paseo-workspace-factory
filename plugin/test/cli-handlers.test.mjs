@@ -129,7 +129,7 @@ function fakePaseo(world) {
         },
         send: async (text) => { world.sent.push([id, text]); },
         timeline: {
-          refetch: async () => ({
+          refetch: async () => world.timeline?.(id) ?? ({
             entries: [{
               item: {
                 type: "assistant_message",
@@ -163,7 +163,7 @@ const loader = {
   loadPromptOptions: async () => ({ findingsInPrompts: false, factoryRoot: null }),
 };
 
-test("assignment suggests a current worktree scope for an obsolete folder-based address", async () => {
+test("assignment suggests a nearby workspace scope for an obsolete folder-based address", async () => {
   const world = makeWorld();
   const [workspace] = world.workspaces;
   const scope = workspace.metadata[METADATA_KEY].scope;
@@ -174,7 +174,7 @@ test("assignment suggests a current worktree scope for an obsolete folder-based 
   world.workspaces.push(old);
   const before = structuredClone(world.workspaces);
   await assert.rejects(handlers.previewAssign({ repo: "topic", task: "Continue" }, { paseo: fakePaseo(world) }, loader),
-    new RegExp(`Unknown scope "topic".*Nearby live worktree scopes: "topic-1" \\(workspace:${MAIN}\\)`));
+    new RegExp(`Unknown scope "topic".*Nearby live workspace scopes: "topic-1" \\(workspace:${MAIN}\\)`));
   assert.deepEqual(world.workspaces, before);
 });
 
@@ -1859,4 +1859,95 @@ test("a vacant active slot accepts a manual checkpoint and a slot switch, with c
     { workerHandoverCli: () => {}, getZerosub: async () => null });
   assert.equal(switched.applied, true);
   assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, target.id);
+});
+
+test("steer add creates explicit slot E with its priority profile thinking and selected account", async () => {
+  const world = makeWorld();
+  world.providers[0].models[0].thinkingOptions = [{ id: "high" }];
+  const values = {
+    profiles: { ...structuredClone(CONFIG.profiles), sol: { ...CONFIG.profiles.sol, thinking: "high", accountId: "default" } },
+    slots: CONFIG.steers.slots, prepare: CONFIG.steers.prepare, initialActive: CONFIG.steers.initialActive,
+    workerPriority: CONFIG.workers.priority, steerPriority: ["sol"], githubOwner: "example", checkoutRoot: ROOT,
+    quota: { exhaustedPct: 90, warnPct: 70 },
+  };
+  const settings = { read: async () => ({ status: "ready", revision: "r1", values }) };
+  const cfgLoader = createConfigLoader(settings);
+  const context = { paseo: fakePaseo(world) };
+  const readZerosub = async () => ({ accounts: ["default", "chosen"].map((id) => ({ id, family: "codex" })) });
+  const input = { workspaceId: MAIN, slot: "E", accountId: "chosen" };
+  const requests = [];
+  world.createAgent = async (workspaceId, req) => {
+    requests.push(req);
+    const agent = { id: "steer-e", workspaceId, provider: "codex", model: "gpt-6.2-sol", title: req.title,
+      labels: req.labels, metadata: req.metadata };
+    world.agents.push(agent);
+    return { refresh: async () => ({ agent }) };
+  };
+  const preview = await handlers.previewSteerAdd(input, context, cfgLoader, settings, readZerosub);
+  assert.equal(preview.slot, "E");
+  assert.equal(preview.account, "chosen");
+  assert.match(preview.text, /thinking high/);
+  const confirmation = { ...input, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId };
+  const deps = { lookupReceipt: async () => null, readZerosub, getZerosub: readZerosub };
+  await assert.rejects(handlers.applySteerAddRpc({ ...confirmation, accountId: "default" }, context, cfgLoader, settings, deps),
+    /changed since the steer-add preview/);
+  const created = await handlers.applySteerAddRpc(confirmation, context, cfgLoader, settings, deps);
+  assert.equal(created.account, "chosen");
+  assert.equal(requests.length, 1);
+  assert.equal(requests[0].config.thinkingOptionId, "high");
+  assert.equal(requests[0].metadata["zerosub.account"], "chosen");
+});
+
+test("Reset on an unused empty standby is repeatable and rechecks the timeline before applying", async () => {
+  const world = makeWorld();
+  const [workspace] = world.workspaces;
+  const standby = world.agents[1];
+  standby.status = "idle";
+  standby.lastUsage = { contextWindowUsedTokens: 0 };
+  world.timeline = (id) => id === standby.id ? { entries: [] } : null;
+  world.createAgent = () => assert.fail("Empty reset must not create an agent");
+  world.archiveAgent = () => assert.fail("Empty reset must not archive an agent");
+  const ctx = { paseo: fakePaseo(world) };
+  const before = structuredClone(workspace.metadata);
+  const deps = {
+    zerosub: null, readResetHistorySetting: async () => true,
+    rewindClient: async () => assert.fail("Empty reset must not open the rewind client"),
+    lookupFreshReceipt: async () => assert.fail("Empty reset must not look up a replacement"),
+  };
+  const input = { workspaceId: MAIN, slot: "B", resetQuota: "depleted" };
+  const preview = await handlers.previewFresh(input, ctx, loader, deps);
+  assert.equal(preview.refreshMode, "noop");
+  assert.equal(preview.packet, "");
+  const confirmation = { ...input, fingerprint: preview.fingerprint, deliver: "stage" };
+  for (let i = 0; i < 2; i++) {
+    const result = await handlers.applyFresh(confirmation, ctx, loader, deps);
+    assert.equal(result.idempotent, true);
+    assert.equal(result.applied, false);
+    assert.equal(result.delivered, false);
+    assert.equal(result.from, standby.id);
+    assert.equal(result.to, standby.id);
+    assert.equal(result.epoch, 3);
+    assert.equal(result.packet, "");
+  }
+  assert.deepEqual(workspace.metadata, before);
+  assert.deepEqual(world.sent, []);
+
+  for (const entry of [
+    { contextTokens: 10 },
+    { openTurnId: "open" },
+    { stagedBrief: { packet: "Pending brief" } },
+    { action: { kind: "cleanup", phase: "renewing", cleanup: { kind: "clear" } } },
+    { action: { kind: "delivery", phase: "ready", packet: "Pending delivery" } },
+  ]) {
+    workspace.metadata[AGENTS_KEY] = { [standby.id]: entry };
+    const needed = await handlers.previewFresh({ workspaceId: MAIN, slot: "B", keepChatHistory: true }, ctx, loader, deps);
+    assert.equal(needed.refreshMode, "new-agent");
+  }
+  delete workspace.metadata[AGENTS_KEY];
+
+  // A message between the apply preview check and the locked recheck expires this confirmation.
+  let reads = 0;
+  world.timeline = () => ({ entries: ++reads === 1 ? [] : [{ item: { type: "user_message", text: "New work" } }] });
+  await assert.rejects(handlers.applyFresh(confirmation, ctx, loader, deps), /changed since the Fresh preview/);
+  assert.deepEqual(workspace.metadata, before);
 });

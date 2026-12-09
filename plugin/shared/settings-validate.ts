@@ -8,6 +8,7 @@ export interface FactoryProfileValue {
   model: string;
   thinking: string | null;
   mode: string | null;
+  accountId?: string | null;
   advisor: boolean;
   sensitive: boolean;
 }
@@ -69,7 +70,7 @@ export function prioritiesFromSlots(
       || (p.sensitive !== undefined && typeof p.sensitive !== "boolean")
       || (p.thinking != null && typeof p.thinking !== "string")
       || (p.mode != null && typeof p.mode !== "string")) continue;
-    const key = JSON.stringify([p.provider, p.model, p.thinking ?? null, p.mode ?? null,
+    const key = JSON.stringify([p.provider, p.model, p.thinking ?? null, p.mode ?? null, p.accountId ?? null,
       p.advisor === true, p.sensitive ?? p.provider === "muse"]);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -112,7 +113,9 @@ export function settingsFromConfig(config: any, current: FactorySettingsValues):
     const sensitive = p.sensitive ?? stored?.sensitive ?? (p.provider === "muse");
     const flagsChanged = stored && stored.advisor !== advisor;
     const sensChanged = stored && stored.sensitive !== sensitive;
-    const different = stored && (stored.provider !== p.provider || stored.model !== p.model || (stored.thinking ?? null) !== (p.thinking ?? null) || (stored.mode ?? null) !== (p.mode ?? null));
+    const different = stored && (stored.provider !== p.provider || stored.model !== p.model ||
+      (stored.thinking ?? null) !== (p.thinking ?? null) || (stored.mode ?? null) !== (p.mode ?? null) ||
+      (stored.accountId ?? null) !== (p.accountId ?? null));
     if (!stored && !used) continue;
     if (stored && !used && !flagsChanged && !sensChanged && !different) {
       profiles[name] = stored;
@@ -123,6 +126,7 @@ export function settingsFromConfig(config: any, current: FactorySettingsValues):
       model: p.model,
       thinking: p.thinking ?? null,
       mode: p.mode ?? null,
+      ...(p.accountId !== undefined ? { accountId: p.accountId } : {}),
       advisor,
       sensitive,
     };
@@ -359,6 +363,9 @@ export function validateFactorySettings(values: FactorySettingsValues): string[]
       if (value !== null && value !== undefined && typeof value !== "string") {
         errors.push(`profiles.${name}.${key} must be a string or null`);
       }
+    }
+    if (profile.accountId != null && (typeof profile.accountId !== "string" || !profile.accountId.trim())) {
+      errors.push(`profiles.${name}.accountId must be a non-empty string or null`);
     }
   }
   const hasRolePriorities = values.steerPriority !== undefined;

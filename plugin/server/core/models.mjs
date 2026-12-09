@@ -3,7 +3,7 @@
 // check the planner runs (live catalog shape plus known limits). Plans return
 // a new config object; the caller persists it in the plugin settings.
 import { isAdvisorProfile, isAdvisorSlot, isSensitiveProfile, providerIsSensitive, slotOrder, validateConfig, validateProfilesAgainstCatalog, workerPriority } from './config.mjs';
-import { QUOTA_DEFAULTS, profileIsUnhealthy, quotaExhausted, profilePool, profileFamily, familyAccounts, familyExhausted, bestFamilyAccount, earliestFamilyReset, readProfileHealth } from './quota.mjs';
+import { QUOTA_DEFAULTS, profileIsUnhealthy, quotaExhausted, profilePool, profileFamily, familyAccounts, accountExhausted, familyExhausted, bestFamilyAccount, earliestFamilyReset, readProfileHealth } from './quota.mjs';
 
 /** Split "<provider>/<model>" (model may itself contain "/"). */
 export function parseProviderModel(spec) {
@@ -94,7 +94,7 @@ export function usedProfilesByLiveSteers(config, steers) {
  * the actual account when opening the agent.
  * Accounts and pools use the same `quotaExhaustedPct`.
  */
-export function resolveProfile(config, providerEntries, list, { role = 'worker', advisorSlot = false, usedProfiles = [], repoPublic = /** @type {boolean | null} */ (null), quotaSnapshot = null, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, profileHealth = null, now = Date.now(), zerosub = null, liveProviderPrivacy = false, onSkip = /** @type {((index: number, code: string) => void) | null} */ (null) } = {}) {
+export function resolveProfile(config, providerEntries, list, { role = 'worker', advisorSlot = false, usedProfiles = [], repoPublic = /** @type {boolean | null} */ (null), quotaSnapshot = null, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, profileHealth = null, now = Date.now(), zerosub = null, liveProviderPrivacy = false, targetAccountId = undefined, onSkip = /** @type {((index: number, code: string) => void) | null} */ (null) } = {}) {
   const skipped = [];
   const used = new Set(usedProfiles ?? []);
   const names = Array.isArray(list) ? list : [];
@@ -114,8 +114,21 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
       skip('recent-failure', `recently failed: ${profileHealth[name].class ?? 'other'}`);
       continue;
     }
-    const family = profileFamily(config.profiles[name]);
-    if (zerosub && familyAccounts(zerosub, family).length) {
+    const candidate = config.profiles[name];
+    const family = profileFamily(candidate);
+    // Only steer creation opts into pins. Other routes still use account availability as evidence.
+    const pin = targetAccountId === undefined ? null : (targetAccountId ?? candidate.accountId);
+    if (pin) {
+      const account = familyAccounts(zerosub, family).find(({ id }) => id === pin);
+      if (!account) {
+        skip('account-unavailable', `ZeroSub account ${pin} is unavailable for ${family}`);
+        continue;
+      }
+      if (accountExhausted(account, { exhaustedPct: quotaExhaustedPct, now, model: candidate.model })) {
+        skip('accounts-exhausted', `ZeroSub account ${pin} is exhausted`);
+        continue;
+      }
+    } else if (zerosub && familyAccounts(zerosub, family).length) {
       const model = config.profiles[name].model ?? null;
       if (familyExhausted(zerosub, family, { exhaustedPct: quotaExhaustedPct, now, model })) {
         const reset = earliestFamilyReset(zerosub, family, { now, model });
@@ -159,8 +172,8 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
       continue;
     }
     const pickModel = config.profiles[name].model ?? null;
-    const account = zerosub ? bestFamilyAccount(zerosub, family, { exhaustedPct: quotaExhaustedPct, now, model: pickModel }) : null;
-    return { profile: { name, ...config.profiles[name] }, skipped, zerosubAccount: account ? account.id : null };
+    const account = !pin && zerosub ? bestFamilyAccount(zerosub, family, { exhaustedPct: quotaExhaustedPct, now, model: pickModel }) : null;
+    return { profile: { name, ...candidate, ...(pin ? { accountId: pin } : {}) }, skipped, zerosubAccount: pin ?? account?.id ?? null };
   }
   return { profile: null, skipped, zerosubAccount: null };
 }
@@ -207,7 +220,7 @@ export function workerListRows(config, providerEntries, selection) {
 
 /** Resolve a creation route from host priorities or one explicit profile. */
 export function resolveSteerAdd(config, providerEntries, {
-  profile = null, advisorSlot = false, usedProfiles = [], repoPublic = null,
+  profile = null, slot = null, accountId = null, advisorSlot = false, usedProfiles = [], repoPublic = null,
   quotaSnapshot = null, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct,
   profileHealth = null, now = Date.now(), zerosub = null, liveProviderPrivacy = false,
 } = {}) {
@@ -221,10 +234,12 @@ export function resolveSteerAdd(config, providerEntries, {
     advisor = isAdvisorProfile(config, name);
   } else {
     const priority = advisor ? config?.advisors?.priority : config?.steers?.priority;
-    names = priority ?? Object.keys(config?.profiles ?? {});
+    const slotProfile = slot ? config?.steers?.slots?.[slot] : null;
+    names = priority ?? [...new Set([slotProfile, ...Object.keys(config?.profiles ?? {})].filter(Boolean))];
+    if (priority == null && slotProfile) advisor = isAdvisorProfile(config, slotProfile);
   }
   const { profile: picked, skipped, zerosubAccount } = resolveProfile(config, providerEntries, names, {
-    role: 'steer', advisorSlot: advisor, usedProfiles, repoPublic, quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub, liveProviderPrivacy,
+    role: 'steer', advisorSlot: advisor, usedProfiles, repoPublic, quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub, liveProviderPrivacy, targetAccountId: accountId,
   });
   let earliestReset = null;
   if (!picked && zerosub) {
@@ -321,6 +336,7 @@ export function buildCandidate(existing, provider, model, thinking, mode, { prov
     if (valid) candidate.mode = existing.mode;
     else notes?.push(`Mode "${existing.mode}" of ${label} not carried over to ${provider}; using the provider default (set one with --mode)`);
   }
+  if (sameProvider && existing.accountId !== undefined) candidate.accountId = existing.accountId;
   if (existing && existing.advisor !== undefined) candidate.advisor = existing.advisor;
   if (existing && existing.sensitive !== undefined) candidate.sensitive = existing.sensitive;
   return candidate;

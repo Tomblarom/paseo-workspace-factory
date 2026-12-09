@@ -3,7 +3,7 @@
 import { basename, join, resolve } from 'node:path';
 import { realpathSync, statSync } from 'node:fs';
 import { resolveGitHub, parseRepoInput } from './github.mjs';
-import { classifyCheckouts } from './local.mjs';
+import { classifyCheckouts, gitDirectoryKind } from './local.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL, parentOf } from './paseo.mjs';
 import { sameScopeId, validScope } from './scope.mjs';
 import { continuedFromId, continuationOrigin, inheritContinuationLabels, resolveContinuations, resolveFactoryLabels } from './zerosub.mjs';
@@ -79,7 +79,11 @@ function real(path, realpath = realpathSync) {
 }
 
 export function isWorktreeWorkspace(workspace) {
-  return workspace?.workspaceKind === 'worktree' || workspace?.project?.checkout?.isPaseoOwnedWorktree === true;
+  const reported = workspace?.workspaceKind === 'worktree' || workspace?.project?.checkout?.isPaseoOwnedWorktree === true;
+  if (!reported) return false;
+  const kind = gitDirectoryKind(workspace.workspaceDirectory);
+  // Keep the reported worktree for unavailable paths, e.g. for cleanup.
+  return kind === 'gitfile' || kind === null;
 }
 
 function localNameFromRepo(repo) {

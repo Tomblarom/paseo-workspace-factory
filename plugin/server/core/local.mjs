@@ -1,11 +1,33 @@
 // Read-only discovery of local git checkouts and their remotes.
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { readdirSync, realpathSync, existsSync, lstatSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { readdirSync, realpathSync, existsSync, lstatSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { remoteToFullName } from './github.mjs';
 
 const SKIP = new Set(['node_modules', 'vendor', 'build', 'dist', 'target', '__pycache__']);
+
+/** Classify Git's filesystem markers without opening the repository. */
+export function gitDirectoryKind(path) {
+  if (!path) return null;
+  try {
+    let dir = realpathSync(path);
+    if (!statSync(dir).isDirectory()) return null;
+    for (;;) {
+      const marker = lstatSync(join(dir, '.git'), { throwIfNoEntry: false });
+      if (marker) {
+        if (marker.isFile()) return 'gitfile';
+        return marker.isDirectory() ? 'checkout' : null;
+      }
+      if (existsSync(join(dir, 'HEAD')) && existsSync(join(dir, 'objects'))) return 'bare';
+      const parent = dirname(dir);
+      if (parent === dir) return 'plain';
+      dir = parent;
+    }
+  } catch {
+    return null;
+  }
+}
 
 export function createGit(exec = execFileSync) {
   return function git(cwd, args) {

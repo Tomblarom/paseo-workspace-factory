@@ -371,7 +371,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
       setFactoryResult({
         kind: "info",
         at: new Date().toISOString(),
-        text: fresh.idempotent ? "This chat was already refreshed."
+        text: fresh.refreshMode === "noop" ? "This standby steer is already empty." : fresh.idempotent ? "This chat was already refreshed."
           : fresh.deliveryError ? String(fresh.deliveryError)
           : fresh.refreshMode === "rewind" ? "Conversation rewound and continuation brief sent."
           : `Replacement agent ${text(field(fresh, "to"))} created. The previous agent was archived.`,

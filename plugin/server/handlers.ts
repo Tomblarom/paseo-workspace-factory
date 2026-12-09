@@ -184,7 +184,7 @@ async function resolveEntryForAddress(
         .sort((a, b) => a.id.localeCompare(b.id) || a.workspaceId.localeCompare(b.workspaceId))
         .slice(0, 3)
         .map((scope) => `${JSON.stringify(scope.id)} (workspace:${scope.workspaceId})`);
-      const hint = nearby.length ? ` Nearby live worktree scopes: ${nearby.join(", ")}.` : "";
+      const hint = nearby.length ? ` Nearby live workspace scopes: ${nearby.join(", ")}.` : "";
       throw new Error(`Unknown scope ${JSON.stringify(address)}.${hint} Run /factory scopes to see the managed projects.`);
     }
   }
@@ -523,7 +523,7 @@ export async function previewFresh(
   if (input.resetQuota !== undefined && dry.refreshMode === "new-agent") {
     requireResetReplacementSafe(dry.from, found.snapshot.agents);
   }
-  await confirmResetQuota(input, dry.from, found, paseo, deps);
+  if (dry.refreshMode !== "noop") await confirmResetQuota(input, dry.from, found, paseo, deps);
   const { scope, deprecatedAlias } = found;
   return {
     repo: dry.repo,
@@ -608,7 +608,7 @@ export async function applyFresh(
       "Something changed since the Reset Steer preview. Review the current rewind or archive action and confirm again.");
   }
   confirmPreview(dry);
-  await confirmResetQuota(input, dry.from, found, paseo, deps);
+  if (dry.refreshMode !== "noop") await confirmResetQuota(input, dry.from, found, paseo, deps);
   const lookupReceipt = deps?.lookupFreshReceipt ?? lookupCreationReceipt;
   const stage = input.deliver === "stage" || input.resetQuota === "unknown" || input.resetQuota === "depleted";
   if (stage && dry.kind === "worker" && dry.refreshMode === "new-agent") {
@@ -618,7 +618,7 @@ export async function applyFresh(
     ...dryOptions, apply: true,
     confirmPreview: input.resetQuota === undefined ? confirmPreview : async (candidate: any) => {
       confirmPreview(candidate);
-      if (await readResetHistory(deps) !== found.resetHistory) {
+      if (candidate.refreshMode !== "noop" && await readResetHistory(deps) !== found.resetHistory) {
         throw new Error("Something changed since the Reset Steer preview. Review the current chat history setting and confirm again.");
       }
       if (candidate.refreshMode === "new-agent") {
@@ -754,7 +754,8 @@ export async function getPlan(
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
   const registration = input.registerWorkspace === true;
-  if (registration && (!input.workspaceId || Object.keys(input).some((key) => key !== "workspaceId" && key !== "registerWorkspace"))) {
+  if (registration && (!input.workspaceId ||
+      Object.keys(input).some((key) => !["workspaceId", "registerWorkspace", "accountId"].includes(key)))) {
     throw new Error("Open Factory in the workspace you want to register.");
   }
   const config = await loader.loadEffectiveConfig();
@@ -811,7 +812,7 @@ export async function getPlan(
   const runnerOptions: any = { config, client: paseo, gh: createGh(), git: createGit(), getZerosub: () => readHandlerZerosub(extra) };
   const runner = createRunner(runnerOptions);
   const creationId = randomUUID();
-  const planOptions: any = { adopt, adoptWorker, detach, creationId, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}),
+  const planOptions: any = { adopt, adoptWorker, detach, creationId, accountId: input.accountId, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}),
     ...(registration ? { enrollmentVersion: WORKSPACE_REGISTRATION } : {}) };
   const plans = await runner.runPlans(entries, planOptions);
   const hash = planHash(plans, config);
@@ -822,6 +823,7 @@ export async function getPlan(
       adoptWorker,
       detach,
       creationId,
+      accountId: input.accountId,
       ...(slots ? { slots } : {}),
     };
     storeAuthorization(runtime().planDir, createAuthorization(plans, config, authOptions), config);
@@ -1907,6 +1909,7 @@ export async function previewSteerAdd(
     slot: input.slot ?? null,
     spec: input.spec ?? null,
     thinking: input.thinking,
+    accountId: input.accountId,
     mode: input.mode,
     profile: input.profile,
     scopeId,
@@ -2005,6 +2008,7 @@ export async function applySteerAddRpc(
       slot,
       spec: input.spec ?? null,
       thinking: input.thinking,
+      accountId: input.accountId,
       mode: input.mode,
       profile: input.profile,
       scopeId: discovery.scope?.id ?? discovery.forkName,
@@ -2015,7 +2019,7 @@ export async function applySteerAddRpc(
       fingerprintOf: steerAddFingerprint,
       creationId: input.creationId,
       aliases: discoveryScopeAliases(discovery),
-    resolvedSteers: discovery.steers?.labelled ?? [],
+      resolvedSteers: discovery.steers?.labelled ?? [],
       epoch: status.state.epoch,
       activeSlot: status.state.activeSteer,
       settingsRevision: state?.revision ?? "",

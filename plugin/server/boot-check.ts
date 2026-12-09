@@ -1,6 +1,10 @@
 // Reconcile pre-restart turn markers and unfinished native preparations.
 import { actionEntry, readCleanupAction, readEffectReceipt, readSteerAction } from "./core/steer-action.mjs";
 import { execFileSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
+import { join } from "node:path";
+import { fileProgress } from "./core/apply.mjs";
+import { runtime } from "./core/runtime.mjs";
 import { METADATA_KEY, paseoBinary, readPaseoState } from "./core/paseo.mjs";
 import { listScopes } from "./core/scope.mjs";
 import { LockBusy, retryOnLockBusy, withWorkspaceLock } from "./core/lock.mjs";
@@ -11,7 +15,7 @@ import {
   isOpenTurnBeforeRestart,
 } from "./core/agent-state.mjs";
 import { isAdvisorSteer } from "./core/config.mjs";
-import { factoryIdentity } from "../shared/auto-checkpoint.js";
+import { factoryIdentity, isStaleOpenTurn } from "../shared/auto-checkpoint.js";
 import { RESUME_CLEAR_DEFAULTS, bootResumeReason } from "../shared/idle-cleanup.js";
 import { continuedFromId, resolveFactoryLabels, resolveContinuations } from "./core/zerosub.mjs";
 
@@ -28,6 +32,7 @@ export interface BootMark {
 
 export interface BootCheckDeps {
   getDaemonStartedAt?: () => Promise<string | null> | string | null;
+  daemonBootProgress?: { load(): unknown; save(state: { daemonStartedAt: string }): void };
   now?: () => string;
   lock?: (
     name: string,
@@ -44,6 +49,47 @@ export interface BootCheckDeps {
   getConfig?: () => Promise<unknown>;
   normalizeContinuation?: (paseo: any, agent: any) => Promise<any | null>;
   reportContinuation?: (paseo: any, agent: any, scope: any, config: unknown) => Promise<void>;
+}
+
+export function daemonBootProgress(stateDir = runtime().stateDir) {
+  const progress = fileProgress(join(stateDir, "daemon-boot.json"));
+  return {
+    load: progress.load,
+    save(state: { daemonStartedAt: string }) {
+      mkdirSync(stateDir, { recursive: true, mode: 0o700 });
+      progress.save(state);
+    },
+  };
+}
+
+async function healReloadOpenTurns(paseo: any, scopes: any[], agents: any[], nowMs: number, takeLock: NonNullable<BootCheckDeps["lock"]>) {
+  const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+  const stale = (agent: any, entry: any) => agent && !agent.archivedAt &&
+    ((entry?.openTurnId && entry.openTurnId === entry.lastTurnId && !agent.activeTurn &&
+        agent.status !== "running" && agent.status !== "initializing") ||
+      isStaleOpenTurn(agent, entry, nowMs));
+  for (const scope of scopes) {
+    const observed = scope.workspace?.metadata?.[AGENTS_KEY] ?? {};
+    const candidates = Object.keys(observed).filter((id) => stale(agentsById.get(id), observed[id]));
+    if (!candidates.length) continue;
+    await retryOnLockBusy(() => takeLock(scope.workspaceId, async (held) => {
+      const workspace = paseo.workspaces.ref(scope.workspaceId);
+      const entries = { ...(await workspace.refresh())?.metadata?.[AGENTS_KEY] };
+      let changed = false;
+      for (const id of candidates) {
+        const entry = entries[id];
+        if (entry?.openTurnId !== observed[id].openTurnId || entry?.turnStartedAt !== observed[id].turnStartedAt) continue;
+        const live = (await paseo.agents.ref(id).refresh())?.agent;
+        if (!stale(live, entry)) continue;
+        entries[id] = { ...entry, openTurnId: null, turnStartedAt: null };
+        changed = true;
+      }
+      if (changed) {
+        held.verify();
+        await workspace.setMetadata({ [AGENTS_KEY]: entries });
+      }
+    }));
+  }
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -154,6 +200,7 @@ function defaultReadGit(scope: { directory?: string | null }): {
 export async function runBootCheck({
   paseo,
   getDaemonStartedAt,
+  daemonBootProgress,
   now,
   lock,
   readExcerpt,
@@ -169,12 +216,12 @@ export async function runBootCheck({
   let daemonStartedAt: string | null;
   try {
     const raw = getDaemonStartedAt ? await getDaemonStartedAt() : readDaemonStartedAtViaCli(undefined, logFn);
-    daemonStartedAt = typeof raw === "string" && raw ? raw : null;
+    daemonStartedAt = typeof raw === "string" && Number.isFinite(Date.parse(raw)) ? raw : null;
   } catch (error) {
     logFn(`[factory] boot check: daemon start lookup failed (${error instanceof Error ? error.message.slice(0, 200) : "error"})`);
     daemonStartedAt = null;
   }
-  let state: any = await readPaseoState(paseo);
+  const state: any = await readPaseoState(paseo);
   const continuations = (state.agents ?? []).filter((agent: any) => continuedFromId(agent) && !agent.archivedAt && resolveFactoryLabels(agent, state.agents));
   if (normalizeContinuation) {
     for (const agent of continuations) {
@@ -230,6 +277,10 @@ export async function runBootCheck({
   }
   if (!daemonStartedAt) {
     logFn("[factory] boot check: daemon start unknown; skip restart marks");
+    return marked;
+  }
+  if (asRecord(daemonBootProgress?.load())?.daemonStartedAt === daemonStartedAt) {
+    await healReloadOpenTurns(paseo, scopes, state.agents ?? [], Date.parse(nowFn()), takeLock);
     return marked;
   }
 
@@ -308,6 +359,7 @@ export async function runBootCheck({
     }
   }
   if (!grouped.size) {
+    daemonBootProgress?.save({ daemonStartedAt });
     logFn("[factory] boot check: marked 0 steer(s) (open turn 0, active recent 0, recent 0); no stale flags");
     return marked;
   }
@@ -358,7 +410,8 @@ export async function runBootCheck({
     const at = nowFn();
     await retryOnLockBusy(() => takeLock(mainId, async (held: any) => {
       const workspaceMarks: BootMark[] = [];
-      const freshSnap: any = await paseo.workspaces.ref(mainId).refresh().catch(() => null);
+      const freshSnap: any = await paseo.workspaces.ref(mainId).refresh();
+      if (!freshSnap) throw new Error(`Workspace ${mainId} is unavailable during restart recovery`);
       const freshMeta = freshSnap?.metadata ?? {};
       const freshAgents = asRecord(freshMeta[AGENTS_KEY]) ?? {};
       const freshCheckpoint = asRecord(freshMeta[CHECKPOINT_KEY]);
@@ -466,6 +519,7 @@ export async function runBootCheck({
       marked.push(...workspaceMarks);
     }));
   }
+  daemonBootProgress?.save({ daemonStartedAt });
   logFn(
     `[factory] boot check: marked ${marked.filter((m) => m.cause !== "closed").length} interrupted turn(s) (daemon-restart); needsResume steers: ${reasonCounts["open-turn"]} open turn, ${reasonCounts["active-recent"]} active recent, ${reasonCounts.recent} recent; ${staleTotal} stale flag(s) removed`,
   );
@@ -492,7 +546,7 @@ export async function ensureBootChecked(paseo: any, deps: BootCheckDeps = {}): P
     console.error(
       `[factory] boot check failed (${error instanceof Error ? error.message : String(error)})`,
     );
-    if (error instanceof LockBusy) return null;
+    if (error instanceof LockBusy || deps.daemonBootProgress) return null;
   } finally {
     checking = false;
   }

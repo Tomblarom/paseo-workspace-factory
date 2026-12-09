@@ -52,7 +52,7 @@ export function createRunner({ config, client, gh, git, readState = readPaseoSta
   }
   return {
     discoverAll,
-    async runPlans(entries, { adopt = {}, slots, adoptWorker = {}, detach = false, state = null, enrollmentVersion, creationId } = {}) {
+    async runPlans(entries, { adopt = {}, slots, adoptWorker = {}, detach = false, state = null, enrollmentVersion, creationId, accountId = null } = {}) {
       if (!Array.isArray(entries) || entries.length !== 1) {
         throw new Error(`plan needs exactly one workspace entry, got ${Array.isArray(entries) ? entries.length : '?'}; enroll one existing workspace at a time`);
       }
@@ -63,7 +63,7 @@ export function createRunner({ config, client, gh, git, readState = readPaseoSta
       const adoptFor = adopt['*'] ?? adopt[d.scope?.id?.toLowerCase()] ?? adopt[d.forkName?.toLowerCase()] ?? adopt[String(d.input ?? '').toLowerCase()]
         ?? (enrollmentVersion === WORKSPACE_REGISTRATION ? undefined : {});
       const zerosub = getZerosub ? await getZerosub() : null;
-      return [planRepository(d, config, { adopt: adoptFor, slots, adoptWorker, detach, zerosub, enrollmentVersion, creationId })];
+      return [planRepository(d, config, { adopt: adoptFor, slots, adoptWorker, detach, zerosub, enrollmentVersion, creationId, accountId })];
     },
   };
 }

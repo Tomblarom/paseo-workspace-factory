@@ -54,8 +54,8 @@ export function steerCreateKey(keyScope, keyParts, digestInput) {
  * (e.g. `['steer', slot, 'g1']`); the digest binds the exact request, so a
  * changed request never reuses the key silently. `digestInput` overrides what
  * the digest covers (callers whose workspace id is unknown until apply pass
- * the stable inputs instead). `metadata` pins the agent (e.g. the
- * ZeroSub account); `accountId` adds the pin to the expected placement.
+ * the stable inputs instead). `accountId` pins the ZeroSub account in the request,
+ * the idempotency key and the expected placement.
  * `managed` marks automatic Factory creation in both the request and its digest.
  * Returns `{ request, idempotencyKey, expected }`.
  */
@@ -63,11 +63,12 @@ export function buildSteerCreate({ keyScope, repo, scopeId, slot, workspaceId, p
   const labels = steerCreateLabels(repo, scopeId, slot);
   const config = profileAgentConfig(profile);
   const provenance = managed ? { [MANAGED_STEER_PROVENANCE_KEY]: 'factory' } : null;
-  const request = { workspaceId, title, labels, config, ...(metadata || provenance ? { metadata: { ...metadata, ...provenance } } : {}) };
+  const pin = accountId ? { [ACCOUNT_METADATA_KEY]: accountId } : null;
+  const request = { workspaceId, title, labels, config, ...(metadata || provenance || pin ? { metadata: { ...metadata, ...provenance, ...pin } } : {}) };
   const { [ACCOUNT_METADATA_KEY]: _account, ...otherMetadata } = request.metadata ?? {};
   const digestRequest = { workspaceId, title, labels, config, ...(Object.keys(otherMetadata).length ? { metadata: otherMetadata } : {}) };
   const digest = digestInput == null ? digestRequest : (managed ? { input: digestInput, metadata: provenance } : digestInput);
-  const key = steerCreateKey(keyScope, keyParts, digest);
+  const key = steerCreateKey(keyScope, keyParts, pin ? { request: digest, pin } : digest);
   const expected = {
     workspaceId, labels, slot, scopeId, provider: profile.provider, model: profile.model, parent: null,
     ...(accountId ? { accountId } : {}),

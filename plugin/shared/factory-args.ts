@@ -85,7 +85,7 @@ export const FACTORY_COMMANDS: Record<string, CommandHelp> = {
     examples: ["/factory quota"],
   },
   plan: {
-    usage: "/factory plan [scope] [--slots B] [--adopt B=<agent-id>] [--local <path>] [--hub <path|workspace:id>] [--name <id>] [--main workspace:<id>] [--domain <id>] [--adopt-worker <agent-id>[@A]] [--detach]",
+    usage: "/factory plan [scope] [--slots B] [--adopt B=<agent-id>] [--local <path>] [--hub <path|workspace:id>] [--name <id>] [--main workspace:<id>] [--domain <id>] [--adopt-worker <agent-id>[@A]] [--account <id>] [--detach]",
     summary: "Preview enrolling one existing workspace, or repairing it. Writes nothing.",
     details: [
       "Ends with a 16-character plan hash; run it with /factory apply <hash>.",
@@ -162,11 +162,11 @@ export const FACTORY_COMMANDS: Record<string, CommandHelp> = {
   },
   steer: {
     usage:
-      "/factory steer list | add [slot] [profile|provider/model] [--thinking X] [--mode Y] [--profile name] [--dry-run]",
+      "/factory steer list | add [slot] [profile|provider/model] [--thinking X] [--mode Y] [--profile name] [--account <id>] [--dry-run]",
     summary: "Show model priorities or add a steer to this scope.",
     details: [
       "list shows steer and advisor model priorities. Edit them in Factory settings.",
-      "add suggests the next free letter when omitted. Confirm the preview in the Factory panel.",
+      "Use a free letter as the first argument or pass --slot <letter>. When omitted, add suggests the next free letter. Confirm the preview in the Factory panel.",
     ],
     examples: ["/factory steer list", "/factory steer add", "/factory steer add C codex/gpt-6.2-sol --thinking high"],
   },
@@ -225,7 +225,7 @@ export type FactoryCommand =
   | { command: "status"; repo?: string }
   | { command: "scopes"; candidates: boolean }
   | { command: "cleanup" }
-  | { command: "plan"; repos: string[]; slots?: string[]; adopt?: Record<string, string>; local?: string[]; hub?: string[]; name?: string; main?: string; domain?: string; adoptWorker?: Record<string, string | null>; detach?: boolean }
+  | { command: "plan"; accountId?: string; repos: string[]; slots?: string[]; adopt?: Record<string, string>; local?: string[]; hub?: string[]; name?: string; main?: string; domain?: string; adoptWorker?: Record<string, string | null>; detach?: boolean }
   | { command: "apply"; hash: string }
   | {
       command: "checkpoint";
@@ -246,7 +246,7 @@ export type FactoryCommand =
   | { command: "drain"; timeout?: string }
   | { command: "quota" }
   | ModelsCommand
-  | { command: "steerAdd"; slot?: string; spec?: string; thinking?: string; mode?: string; profile?: string; dryRun: boolean }
+  | { command: "steerAdd"; slot?: string; accountId?: string; spec?: string; thinking?: string; mode?: string; profile?: string; dryRun: boolean }
   | { command: "help"; topic?: string };
 
 interface ModelEdit {
@@ -320,7 +320,7 @@ interface ParsedFlags {
 }
 
 const REPEATABLE = new Set(["test", "blocker", "adopt", "adopt-worker", "local", "hub"]);
-const VALUE_FLAGS = new Set(["slots", "slot", "worker", "model", "to", "task", "from-agent", "from-steer", "next", "test", "blocker", "agent", "thinking", "mode", "profile", "timeout", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain"]);
+const VALUE_FLAGS = new Set(["slots", "slot", "worker", "model", "to", "task", "from-agent", "from-steer", "next", "test", "blocker", "agent", "thinking", "mode", "profile", "timeout", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain", "account"]);
 const BOOL_FLAGS = new Set(["apply", "candidates", "brief", "dry-run", "detach", "keep-chat-history"]);
 
 function parseFlags(tokens: string[]): ParsedFlags {
@@ -592,7 +592,7 @@ export function parseFactoryArgs(args: string): FactoryCommand {
     return { command: "cleanup" };
   }
   if (sub === "plan") {
-    checkAllowed(flags, "plan", ["slots", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain", "detach"]);
+    checkAllowed(flags, "plan", ["slots", "adopt", "adopt-worker", "local", "hub", "name", "main", "domain", "account", "detach"]);
     // No address: the caller plans the scope of the current workspace.
     // Exactly one entry: several addresses were retired with bulk provisioning.
     const addressCount = flags.positionals.length + (flags.multis.get("local")?.length ?? 0) + (flags.multis.get("hub")?.length ?? 0);
@@ -640,6 +640,7 @@ export function parseFactoryArgs(args: string): FactoryCommand {
     }
     return {
       command: "plan",
+      ...(flags.singles.has("account") ? { accountId: flags.singles.get("account") } : {}),
       repos: flags.positionals,
       ...(slots ? { slots } : {}),
       ...(Object.keys(split.adopt).length ? { adopt: split.adopt } : {}),
@@ -803,11 +804,15 @@ export function parseFactoryArgs(args: string): FactoryCommand {
     }
     if (action === "add") {
       if (sub !== "steer") return fail("add is a steer command; workers have no add.");
-      checkAllowed(flags, "steer add", ["thinking", "mode", "profile", "dry-run"]);
-      if (args.length > 2) fail("steer add takes at most a slot and a profile or provider/model.");
+      checkAllowed(flags, "steer add", ["slot", "account", "thinking", "mode", "profile", "dry-run"]);
+      const explicitSlot = flags.singles.get("slot");
+      if (args.length > (explicitSlot === undefined ? 2 : 1)) fail("steer add takes at most a slot and a profile or provider/model.");
       let slot: string | undefined;
       let spec: string | undefined;
-      if (args.length === 1) {
+      if (explicitSlot !== undefined) {
+        slot = checkSlot(explicitSlot, "--slot");
+        spec = args[0];
+      } else if (args.length === 1) {
         if (/^[A-Za-z]$/.test(args[0])) slot = args[0].toUpperCase();
         else spec = args[0];
       } else if (args.length === 2) {
@@ -815,6 +820,7 @@ export function parseFactoryArgs(args: string): FactoryCommand {
         slot = args[0].toUpperCase();
         spec = args[1];
       }
+      const accountId = flags.singles.get("account");
       const thinking = flags.singles.get("thinking");
       const mode = flags.singles.get("mode");
       const profile = flags.singles.get("profile");
@@ -826,6 +832,7 @@ export function parseFactoryArgs(args: string): FactoryCommand {
       }
       return {
         command: "steerAdd",
+        ...(accountId !== undefined ? { accountId } : {}),
         ...(slot !== undefined ? { slot } : {}),
         ...(spec !== undefined ? { spec } : {}),
         ...(thinking !== undefined ? { thinking } : {}),

@@ -95,9 +95,9 @@ test('plan uses role priority and leaves host preferences untouched', () => {
   assert.equal(plan.fingerprintInput.slot, 'A');
 });
 
-test('plan validates slot normalization, gaps, vacancy, occupied and full', () => {
+test('plan allows explicit gaps and validates slot normalization, vacancy, occupied and full', () => {
   assert.equal(planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, slot: 'a' }).slot, 'A');
-  assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, slot: 'B' }), /next free letter A/);
+  assert.equal(planSteerAdd(CONFIG, PROVIDERS, [liveSteer('A')], { ...BASE, slot: 'E' }).slot, 'E');
   assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, activeSlot: 'A' }), /Active Steer A has no live holder/);
   assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [liveSteer('A')], { ...BASE, slot: 'A' }), /already occupied by live steer/);
   for (const bad of ['AA', '1']) {
@@ -105,6 +105,17 @@ test('plan validates slot normalization, gaps, vacancy, occupied and full', () =
   }
   const full = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].map((slot) => liveSteer(slot));
   assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, full, BASE), /all letters A-Z are occupied/);
+});
+
+test('steer add uses the slot profile thinking when role priority is absent', () => {
+  const config = structuredClone(CONFIG);
+  const providers = structuredClone(PROVIDERS);
+  config.steers.slots.E = 'beta';
+  config.profiles.beta.thinking = 'high';
+  providers.find(({ provider }) => provider === 'fake-y').models[0].thinkingOptions = [{ id: 'high' }];
+  const plan = planSteerAdd(config, providers, [liveSteer('A')], { ...BASE, slot: 'E' });
+  assert.equal(plan.profileName, 'beta');
+  assert.equal(plan.op.params.config.thinkingOptionId, 'high');
 });
 
 test('planSteerAdd with an explicit profile tries it alone and infers advisor', () => {

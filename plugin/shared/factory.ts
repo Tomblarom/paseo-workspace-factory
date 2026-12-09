@@ -106,6 +106,7 @@ export const factoryPlan = defineRpc({
     repos: z.array(z.string().min(1)).max(1).optional(),
     workspaceId: z.string().min(1).optional(),
     registerWorkspace: z.boolean().optional(),
+    accountId: z.string().trim().min(1).optional(),
     slots: z.array(z.string()).optional(),
     adopt: z.record(z.string(), z.string()).optional(),
     local: z.array(z.string().min(1)).max(1).optional(),
@@ -761,6 +762,7 @@ const steerAddArgs = {
   slot: z.string().min(1).max(2).optional(),
   spec: z.string().min(1).optional(),
   thinking: z.string().optional(),
+  accountId: z.string().trim().min(1).optional(),
   mode: z.string().optional(),
   profile: z.string().min(1).optional(),
 };

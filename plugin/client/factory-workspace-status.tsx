@@ -158,7 +158,7 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
         if (details.workspaceId !== workspaceId || details.from !== agentId || details.slot !== slot) {
           throw new Error("The steer changed. Open Reset Steer again for the current holder.");
         }
-        if (details.refreshMode !== "rewind" && details.refreshMode !== "new-agent") {
+        if (details.refreshMode !== "rewind" && details.refreshMode !== "new-agent" && details.refreshMode !== "noop") {
           throw new Error("Factory could not verify how the reset would change this tab.");
         }
         return { kind, details } as const;
@@ -198,7 +198,7 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
       const { result } = await resetSteer({ workspaceId, agentId, slot: details.slot }, details, afterReset, callFresh, resetQuota);
       const error = label(result.deliveryError) ?? label(result.stagingError);
       if (!result.applied && result.idempotent !== true) throw new Error(error ?? "Factory could not confirm the reset.");
-      const completed = result.idempotent ? "This reset was already applied." :
+      const completed = result.refreshMode === "noop" ? "This standby steer is already empty." : result.idempotent ? "This reset was already applied." :
         result.refreshMode === "new-agent" ? "Replacement steer created. Previous chat archived." : "Steer reset.";
       return { tone: error ? "statusWarning" : "statusSuccess", stagedTo: result.staged ? result.stagedTo : null,
         detail: `${completed}${error ? ` ${error}` : result.staged ? " The continuation brief is staged."
@@ -232,14 +232,14 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
           {!blocked && renewedPreview && !preview.isFetching && !preview.error ? <Text style={styles.conflict}>The preview expired. Review the new preview.</Text> : null}
           {details?.kind === "reset" && ready && !blocked && !error && !preview.isFetching ? (
             <>
-              {quota ? <Text style={styles.conflict}>{resetQuotaConfirmationText(quota, liveSteer)}</Text> : null}
-              <Text style={styles.body}>{details.details.refreshMode === "rewind"
+              {quota && details.details.refreshMode !== "noop" ? <Text style={styles.conflict}>{resetQuotaConfirmationText(quota, liveSteer)}</Text> : null}
+              <Text style={styles.body}>{details.details.refreshMode === "noop" ? "This standby steer is already empty." : details.details.refreshMode === "rewind"
                 ? "This rewinds the conversation and removes later messages from this tab."
                 : "This starts a new steer tab and preserves this conversation in the archive."}</Text>
               {details.details.refreshMode === "new-agent" && typeof details.details.provider === "string" && typeof details.details.model === "string"
                 ? <Text style={styles.label}>{details.details.provider}/{details.details.model}. Paseo may use a different account.</Text> : null}
-              <Text style={styles.label}>{details.details.packetChars.toLocaleString()} characters in the continuation brief
-                {details.details.checkpoint ? " · includes checkpoint" : ""}</Text>
+              {details.details.refreshMode !== "noop" ? <Text style={styles.label}>{details.details.packetChars.toLocaleString()} characters in the continuation brief
+                {details.details.checkpoint ? " · includes checkpoint" : ""}</Text> : null}
               {details.details.warnings?.map((warning) => <Text key={warning} style={styles.conflict}>{warning}</Text>)}
             </>
           ) : details?.kind === "resume" ? (

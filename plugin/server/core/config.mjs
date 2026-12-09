@@ -153,6 +153,9 @@ export function validateConfig(config) {
         errors.push(`profiles.${name}.${key} must be a string or null`);
       }
     }
+    if (profile?.accountId != null && (typeof profile.accountId !== 'string' || !profile.accountId.trim())) {
+      errors.push(`profiles.${name}.accountId must be a non-empty string or null`);
+    }
     for (const key of ['advisor', 'sensitive']) {
       if (profile?.[key] !== undefined && typeof profile[key] !== 'boolean') {
         errors.push(`profiles.${name}.${key} must be a boolean`);

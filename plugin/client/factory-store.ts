@@ -37,6 +37,7 @@ export interface AssignPreviewInputs {
 
 export interface SteerAddPreviewInputs {
   slot?: string;
+  accountId?: string;
   spec?: string;
   thinking?: string;
   mode?: string;

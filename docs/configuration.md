@@ -233,6 +233,9 @@ from a scope, hand over active work and archive the tab in Paseo.
 Enrollment and `steer add` use the current steer priority when no explicit
 profile is selected. Selection checks model availability, quota, and
 repository visibility. Workers and coordinating steers skip advisor profiles.
+Use `--account <id>` with `/factory plan` or `/factory steer add` to select a
+ZeroSub account for the new steer. It overrides the profile's optional
+`accountId`. With neither set, ZeroSub routes automatically.
 Fresh keeps the live route unless a different model is explicitly selected.
 
 `worker pick` prints the chosen profile plus the matching `paseo run` flags (`--provider … --model … [--thinking …] [--mode …]`). Steers start workers with that model (see [steer instructions](steer-instructions.md#worker-instructions)); the resume brief carries it as `Worker model: …`.

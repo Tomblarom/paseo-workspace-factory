@@ -43,7 +43,7 @@ import { notifySteerFeed, serveSteerSubscription } from "./server/steer-feed.js"
 import { readResumeSettings } from "./server/resume-apply.js";
 import type { SteerDeliveryDeps } from "./server/steer-delivery.js";
 import { adoptContinuation, handleTurnAfter, handleTurnBefore, reportContinuationAssignment } from "./server/turn-hook.js";
-import { ensureBootChecked } from "./server/boot-check.js";
+import { daemonBootProgress, ensureBootChecked } from "./server/boot-check.js";
 import { RESUME_CLEAR_DEFAULTS } from "./shared/idle-cleanup.js";
 import {
   captureSupervisionPaseo,
@@ -161,6 +161,7 @@ export default function contribute(server: PluginServerContext) {
   // is recorded. The first caller also chains the supervision post-boot step
   // (restart marks interrupt workers, then one combined wake per scope).
   const bootDeps = {
+    daemonBootProgress: daemonBootProgress(),
     getRecentHours: async () => (await readResume())?.recentHours ?? RESUME_CLEAR_DEFAULTS.recentHours,
     getConfig: () => loader.loadEffectiveConfig(),
     normalizeContinuation: (paseo: any, agent: any) => adoptContinuation(paseo, agent),

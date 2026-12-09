@@ -15,7 +15,7 @@ import { LABEL, METADATA_KEY, parentOf, readPaseoAgents } from './paseo.mjs';
 import { validScope } from './scope.mjs';
 import { activeMarker, isWorktreeWorkspace, markSteerTitle, steerTitleSlot } from './discovery.mjs';
 import { scopeHolder } from './scope-guard.mjs';
-import { familyExhausted, profileFamily } from './quota.mjs';
+import { accountExhausted, familyAccounts, familyExhausted, profileFamily } from './quota.mjs';
 import { ACCOUNT_METADATA_KEY, resolveFactoryLabels } from './zerosub.mjs';
 import { isAdvisorSlot, isAdvisorSteer, providerIsSensitive } from './config.mjs';
 
@@ -147,14 +147,14 @@ export function withApplyLock(fn, options) {
 }
 
 /** Everything apply may later do, frozen at dry-run time. */
-export function createAuthorization(plans, config, { entries, adopt = {}, slots, adoptWorker = {}, detach = false, creationId } = {}) {
+export function createAuthorization(plans, config, { entries, adopt = {}, slots, adoptWorker = {}, detach = false, creationId, accountId } = {}) {
   if (plans[0]?.enrollment === WORKSPACE_REGISTRATION) {
     // Replay the tabs actually proposed in the confirmation. Newly titled tabs
     // must never silently join a plan that is already authorized.
     adopt = { '*': Object.fromEntries(plans[0].ops.filter(({ kind }) => kind === 'paseo.agent.adopt')
       .map(({ params }) => [params.labels[LABEL.slot], params.agentId])) };
   }
-  return { version: 1, hash: planHash(plans, config), createdAt: new Date().toISOString(), entries, adopt, adoptWorker, detach, ...(slots !== undefined ? { slots } : {}), ...(creationId ? { creationId } : {}), plans: structuredClone(plans) };
+  return { version: 1, hash: planHash(plans, config), createdAt: new Date().toISOString(), entries, adopt, adoptWorker, detach, ...(slots !== undefined ? { slots } : {}), ...(creationId ? { creationId } : {}), ...(accountId ? { accountId } : {}), plans: structuredClone(plans) };
 }
 
 function authorizedOps(plan) {
@@ -250,6 +250,7 @@ export async function applyPlans({ authorization, config, confirm, runPlans, exe
   const options = { adopt: authorization.adopt, adoptWorker: authorization.adoptWorker ?? {}, detach: authorization.detach ?? false, ...(authorization.slots !== undefined ? { slots: authorization.slots } : {}) };
   // Replan stored authorizations with the enrollment rules used to confirm them.
   if (authorization.creationId) options.creationId = authorization.creationId;
+  if (authorization.accountId) options.accountId = authorization.accountId;
   if (enrollment === WORKSPACE_REGISTRATION) options.enrollmentVersion = enrollment;
   const state = progress.load() ?? { hash: authorization.hash, started: false, results: {} };
   if (state.hash !== authorization.hash) throw new ApplyRefused('Progress belongs to a different plan');
@@ -375,7 +376,7 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
       throw new Error('Candidate runtime or role changed since enrollment preview; run a new dry-run');
     }
   }
-  async function creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, { steerRole = null, recorded = false, requireEmptyWorkspace = false, expectWorktree = null, registrationGuard = null } = {}) {
+  async function creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, { steerRole = null, recorded = false, targetAccountId = null, requireEmptyWorkspace = false, expectWorktree = null, registrationGuard = null } = {}) {
     // Legacy plans could carry an automatic account hint as a ZeroSub user pin.
     const { [ACCOUNT_METADATA_KEY]: _legacyPin, ...otherMetadata } = metadata ?? {};
     if (lookupReceipt && idempotencyKey) {
@@ -406,7 +407,13 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
     const provider = slash < 0 ? spec : spec.slice(0, slash);
     const model = slash < 0 ? null : spec.slice(slash + 1);
     const family = profileFamily({ provider });
-    if (familyExhausted(state, family, { model, exhaustedPct: config?.quota?.exhaustedPct })) {
+    if (targetAccountId) {
+      const account = familyAccounts(state, family).find(({ id }) => id === targetAccountId);
+      if (!account || accountExhausted(account, { model, exhaustedPct: config?.quota?.exhaustedPct })) {
+        throw new Error(`ZeroSub account ${targetAccountId} is unavailable or exhausted for ${spec}`);
+      }
+      otherMetadata[ACCOUNT_METADATA_KEY] = targetAccountId;
+    } else if (familyExhausted(state, family, { model, exhaustedPct: config?.quota?.exhaustedPct })) {
       throw new Error(`All ${family} accounts are exhausted for ${model ?? 'this model'}; retry after quota becomes available`);
     }
     if (registrationGuard) {
@@ -594,7 +601,7 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
       const steerRole = op.params.steerRole ?? (config?.steers?.slots?.[slot]
         ? (isAdvisorSlot(config, slot) ? 'advisor' : 'coordinator') : null);
       const liveMetadata = await creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, {
-        steerRole, recorded: op.params.recordedCreationMetadata,
+        steerRole, recorded: op.params.recordedCreationMetadata, targetAccountId: op.params.targetAccountId,
         requireEmptyWorkspace: op.params.requireEmptyWorkspace, expectWorktree: op.params.expectWorktree,
         registrationGuard: op.params.registrationGuard,
       });
@@ -602,7 +609,7 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
       const handle = await client.workspaces.ref(workspaceId).agents.create({ config: agentConfig, title, labels, idempotencyKey, ...(liveMetadata ? { metadata: liveMetadata } : {}) });
       let agent = (await handle.refresh())?.agent;
       if (clearParent) agent = await detachInheritedParent(handle, agent);
-      verifySteerPlacement(agent, { workspaceId, labels, parent: null });
+      verifySteerPlacement(agent, { workspaceId, labels, parent: null, accountId: op.params.targetAccountId });
       return { agentId: agent.id, parent: null, accountId: liveMetadata?.[ACCOUNT_METADATA_KEY] ?? null };
     },
 

@@ -3,11 +3,17 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { normalizeEntry } from '../plugin/server/core/discovery.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
 import { applyPlans, createExecutors, createAuthorization } from '../plugin/server/core/apply.mjs';
-import { switchSteer, steerStatus, writeCheckpoint } from '../plugin/server/core/steer.mjs';
+import { buildResumeBrief, readGitBrief, switchSteer, steerStatus, writeCheckpoint } from '../plugin/server/core/steer.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
+import { createGit } from '../plugin/server/core/local.mjs';
+import { listScopes } from '../plugin/server/core/scope.mjs';
+import { formatStatus } from '../plugin/server/core/scopes-view.mjs';
 
 const CONFIG = {
   version: 1,
@@ -121,7 +127,7 @@ function fakeClient(world) {
       create: async (opts) => {
         world.calls.push(['agent.create', opts]);
         const [provider, ...rest] = opts.config.provider.split('/');
-        const agent = addAgent(world, { provider, model: rest.join('/'), title: opts.title, workspaceId: id, labels: { ...opts.labels } });
+        const agent = addAgent(world, { provider, model: rest.join('/'), title: opts.title, workspaceId: id, labels: { ...opts.labels }, metadata: opts.metadata });
         if (opts.idempotencyKey) world.receipts.set(opts.idempotencyKey, agent.id);
         return agentHandle(agent.id);
       },
@@ -167,12 +173,13 @@ function fakeLookup(world) {
   };
 }
 
-function runnerFor(world, config = CONFIG) {
+function runnerFor(world, config = CONFIG, getZerosub = null) {
   return createRunner({
     config,
     client: null,
     gh: strictGh(world),
     git: fakeGit(world),
+    getZerosub,
     readState: async () => structuredClone({ projects: world.projects, workspaces: world.workspaces, agents: world.agents, providers: world.providers }),
     scan: worldScan(world),
     inspectTarget: () => { throw new Error('clone target must not be inspected in local mode'); },
@@ -374,4 +381,62 @@ test('existing scope discovery can avoid recursive checkout roots', async () => 
   assert.equal(discovery.scope.id, 'demo');
   assert.equal(steerStatus(discovery).steers.length, 2);
   assert.equal(scanned.length, 1);
+});
+
+test('plain folders, broken Git repositories and linked worktrees render distinctly', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'factory-git-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const plain = join(root, 'plain');
+  const broken = join(root, 'broken');
+  const checkout = join(root, 'checkout');
+  const linked = join(root, 'linked');
+  for (const dir of [plain, broken, checkout]) mkdirSync(dir);
+  writeFileSync(join(broken, '.git'), 'gitdir: missing\n');
+  const git = createGit();
+  git(checkout, ['init', '-b', 'main']);
+  git(checkout, ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+    'commit', '--allow-empty', '--no-gpg-sign', '-m', 'Initial commit']);
+  git(checkout, ['worktree', 'add', '-b', 'feature', linked]);
+  const world = makeWorld();
+  const plainWs = addWorkspace(world, { path: plain, title: 'Main', kind: 'worktree', metadata: { [METADATA_KEY]: { main: true } } });
+  assert.equal(listScopes(world).find(({ workspaceId }) => workspaceId === plainWs.id).kind, 'dir');
+  plainWs.metadata[METADATA_KEY].scope = { id: 'ops', kind: 'hub', locator: plainWs.id };
+  const brokenWs = addWorkspace(world, { path: broken, title: 'Main' });
+  const linkedWs = addWorkspace(world, { path: linked, title: 'Topic', kind: 'worktree' });
+  for (const [ws, worktree, gitText] of [
+    [plainWs, false, /Git: no repository/],
+    [brokenWs, false, /Git: state unreadable/],
+    [linkedWs, true, /Git: feature @/],
+  ]) {
+    const [discovery] = await runnerFor(world).discoverAll([{ workspaceId: ws.id }], { exactWorkspace: true });
+    const status = steerStatus(discovery);
+    assert.equal(Boolean(status.worktree), worktree);
+    assert.equal(formatStatus(status).includes('(worktree)'), worktree);
+    const brief = buildResumeBrief(status, { git: readGitBrief(git, ws.workspaceDirectory) });
+    assert.match(brief, gitText);
+  }
+});
+
+test('plan/apply forwards the selected thinking level and authorized ZeroSub account to native creation', async () => {
+  const world = makeWorld();
+  const dir = '/p/notes';
+  world.localDirs.add(dir);
+  addWorkspace(world, { path: dir, title: 'Main' });
+  const config = structuredClone(CONFIG);
+  config.steers.priority = ['sol'];
+  config.profiles.sol.accountId = 'configured';
+  const available = { accounts: ['configured', 'requested'].map((id) => ({ id, family: 'codex' })) };
+  const getZerosub = async () => available;
+  const runner = runnerFor(world, config, getZerosub);
+  const options = { entries: [{ local: dir }], accountId: 'requested' };
+  const [configured] = await runner.runPlans(options.entries);
+  assert.equal(configured.ops[0].params.metadata['zerosub.account'], 'configured');
+  const plans = await runner.runPlans(options.entries, options);
+  assert.equal(plans[0].ops[0].params.config.thinkingOptionId, 'high');
+  const authorization = createAuthorization(plans, config, options);
+  const execute = createExecutors({ client: fakeClient(world), paseoCli: fakePaseoCli(world), getZerosub });
+  await applyPlans({ authorization, config, confirm: authorization.hash, runPlans: runner.runPlans, execute, lookupReceipt: fakeLookup(world) });
+  const [, request] = world.calls.find(([call]) => call === 'agent.create');
+  assert.equal(request.config.thinkingOptionId, 'high');
+  assert.equal(request.metadata['zerosub.account'], 'requested');
 });

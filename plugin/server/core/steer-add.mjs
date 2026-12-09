@@ -37,9 +37,9 @@ function requestedSlot(input) {
 
 function checkedTargetSlot(members, requested) {
   if (members.has(requested)) throw occupiedError(requested, members.get(requested));
+  if (requested) return requested;
   const next = nextFreeSlot(members);
   if (!next) throw new Error('No free steer slot: all letters A-Z are occupied by live steers');
-  if (requested && requested !== next) throw new Error(`Slot ${requested} would leave a gap; use the next free letter ${next}`);
   return next;
 }
 
@@ -56,7 +56,7 @@ function generationFor(agents, workspaceId, slot) {
 
 function modelKeyWithTags(profile) {
   const sensitive = typeof profile?.sensitive === 'boolean' ? profile.sensitive : profile?.provider === 'muse';
-  return JSON.stringify([profile?.provider, profile?.model, profile?.thinking ?? null, profile?.mode ?? null, profile?.advisor === true, sensitive]);
+  return JSON.stringify([profile?.provider, profile?.model, profile?.thinking ?? null, profile?.mode ?? null, profile?.accountId ?? null, profile?.advisor === true, sensitive]);
 }
 
 /** Pure preview from the target workspace, with no settings changes. */
@@ -74,7 +74,7 @@ function checkActiveVacancy(slot, activeSlot) {
 }
 
 function buildPlan(config, providerEntries, agents, members, target, {
-  spec = null, thinking, mode, profile: profileOption,
+  spec = null, thinking, mode, accountId = null, profile: profileOption,
   scopeId = null, workspaceId = null, repo = null, repoPublic = null, epoch = null, settingsRevision = null,
   quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub, creationId,
 }) {
@@ -107,7 +107,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
   }
 
   const { advisorSlot, profile, skipped, zerosubAccount, earliestReset } = resolveSteerAdd(selectionConfig, providerEntries, {
-    profile: name, usedProfiles: usedProfilesByLiveSteers(config, [...members.values()]),
+    profile: name, slot: target, accountId, usedProfiles: usedProfilesByLiveSteers(config, [...members.values()]),
     repoPublic, liveProviderPrivacy, quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub,
   });
   if (!profile) {
@@ -125,13 +125,14 @@ function buildPlan(config, providerEntries, agents, members, target, {
   const { request, idempotencyKey } = buildSteerCreate({
     keyScope: effectiveRepo ?? 'scope', repo: effectiveRepo ?? '?',
     scopeId: effectiveScope ?? '?', slot: target, workspaceId: workspaceId ?? '?',
-    profile: effective, keyParts: ['steer-add', target, generation],
+    profile: effective, accountId: profile.accountId, keyParts: ['steer-add', target, generation],
     metadata: { [LABEL.steerRole]: steerRole },
   });
   const op = {
     key: `steer.${target}`, kind: 'paseo.agent.create',
     summary: `Create top-level Steer ${target} (${effective.provider}/${effective.model}) without prompt`,
-    params: { ...request, steerRole, idempotencyKey, recordedCreationMetadata: true },
+    params: { ...request, steerRole, idempotencyKey, recordedCreationMetadata: true,
+      ...(profile.accountId ? { targetAccountId: profile.accountId } : {}) },
   };
   const detail = `${effective.provider}/${effective.model}`
     + (effective.thinking ? ` thinking ${effective.thinking}` : '')
@@ -140,6 +141,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
     kind: 'factory.steer.add', scope: effectiveScope, repo: effectiveRepo, workspaceId,
     slot: target, profile: profileName, ...effective, advisor: advisorSlot,
     generation, epoch, settingsRevision,
+    ...(profile.accountId ? { account: profile.accountId } : {}),
   };
   return {
     slot: target, advisorSlot, profile, profileName, skipped, zerosubAccount, earliestReset,
@@ -159,7 +161,8 @@ export function formatSteerAddPreview(plan, { scopeId = null } = {}) {
   }
   lines.push(`Steer add ${plan.slot} for ${scope}: ${plan.profile.provider}/${plan.profile.model} (profile "${plan.profileName}")`);
   lines.push(plan.summary);
-  if (plan.zerosubAccount) lines.push(`ZeroSub quota candidate: ${plan.zerosubAccount} (automatic account routing)`);
+  if (plan.profile.accountId) lines.push(`ZeroSub target account: ${plan.profile.accountId}`);
+  else if (plan.zerosubAccount) lines.push(`ZeroSub quota candidate: ${plan.zerosubAccount} (automatic account routing)`);
   for (const entry of plan.skipped ?? []) lines.push(`Skipped "${entry.name}": ${entry.reason}`);
   if (plan.earliestReset) lines.push(`Earliest reset: ${plan.earliestReset}`);
   for (const note of plan.notes ?? []) lines.push(`Note: ${note}`);
@@ -235,7 +238,6 @@ export async function applySteerAdd(config, providerEntries, agents, args = {}) 
     }
   } else {
     if (occupant) throw occupiedError(plan.slot, occupant);
-    if (target !== nextFreeSlot(members)) throw staleError();
     checkActiveVacancy(plan.slot, args.activeSlot);
     const created = await execute(plan.op, config, { newCreation: true });
     agentId = created?.agentId;
@@ -249,7 +251,7 @@ function verifyReceiptPlacement(agent, plan, workspaceId) {
   try {
     verifySteerPlacement(agent, {
       workspaceId, parent: null, labels: plan.op.params.labels,
-      provider: plan.profile.provider, model: plan.profile.model,
+      provider: plan.profile.provider, model: plan.profile.model, accountId: plan.profile.accountId,
     });
     if (steerTitleSlot(agent.title) !== plan.slot) throw new SteerPlacementError(`Agent ${agent.id} no longer holds Steer ${plan.slot}`);
     const role = agent.labels?.[LABEL.steerRole] ?? agent.metadata?.[LABEL.steerRole];

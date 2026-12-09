@@ -506,3 +506,9 @@ test("splitAdoptWorkerPairs and normalizePlanAdoptWorker validate like the CLI",
   assert.throws(() => normalizePlanAdoptWorker({ "01234567": "BB" }, 1), /got 01234567@BB/);
   assert.throws(() => normalizePlanAdoptWorker({ "01234567": null }, 2), /needs exactly one workspace entry/);
 });
+
+test("plan and steer add accept an explicit ZeroSub account, and add accepts --slot", () => {
+  assert.deepEqual(parseFactoryArgs("plan app --account work"), { command: "plan", repos: ["app"], accountId: "work" });
+  assert.deepEqual(parseFactoryArgs("steer add --slot e --account work"), { command: "steerAdd", slot: "E", accountId: "work", dryRun: false });
+  assert.throws(() => parseFactoryArgs("steer add --slot EE"), /slot letter A-Z/);
+});

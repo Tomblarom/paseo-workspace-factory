@@ -80,8 +80,8 @@ function isGithubRepo(value) {
 
 /**
  * One scope per workspace carrying factory metadata. A stored scope field wins;
- * otherwise the kind is derived (worktree -> workspace, steer label owner/repo
- * -> github, else dir) with the folder name as the transitional id.
+ * otherwise the kind is derived from the worktree classification or steer
+ * labels. A local folder uses its name as the transitional scope id.
  */
 export function listScopes(paseoState) {
   const scopes = [];

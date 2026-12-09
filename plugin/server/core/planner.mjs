@@ -15,7 +15,7 @@ export { idempotencyKey, requestDigest };
 
 export const WORKSPACE_REGISTRATION = 'workspace-registration';
 
-export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, zerosub = null, enrollmentVersion, creationId } = {}) {
+export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, zerosub = null, enrollmentVersion, creationId, accountId = null } = {}) {
   const ops = [];
   const conflicts = [];
   const notes = [...(discovery.github?.notes ?? [])];
@@ -130,19 +130,21 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
       !agent.archivedAt && agent.labels[LABEL.slot] === slot).length + 1}`;
     const { request, idempotencyKey: createKey } = buildSteerCreate({
       keyScope: forkName, repo: effScopeId, scopeId: effScopeId, slot, workspaceId: main.id, profile,
-      keyParts: ['steer', slot, generation],
+      keyParts: ['steer', slot, generation], accountId: profile.accountId,
     });
     const key = `steer.${slot}`;
-    add(key, 'paseo.agent.create', `Create top-level Steer ${slot} (${profile.provider}/${profile.model}) without prompt`, {
+    const account = profile.accountId ? ` on ZeroSub account ${profile.accountId}` : '';
+    add(key, 'paseo.agent.create', `Create top-level Steer ${slot} (${profile.provider}/${profile.model})${account} without prompt`, {
       ...request, idempotencyKey: createKey,
       steerRole: 'coordinator',
+      ...(profile.accountId ? { targetAccountId: profile.accountId } : {}),
       ...(registrationGuard ? { registrationGuard } : { requireEmptyWorkspace: true }),
       ...(expectWorktree ? { expectWorktree } : {}),
     });
     return key;
   };
 
-  const enrollment = main ? planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes, registration, previewAdoptions,
+  const enrollment = main ? planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, accountId, add, conflict, notes, registration, previewAdoptions,
     scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate }) : null;
   const { activeAgentId, holderScopeId, activeSlot = null, activeRuntime } = enrollment ?? {};
 
@@ -349,7 +351,7 @@ function enrollmentForeignParent(agent, agents, scopeId, aliases) {
     ? `${id} Steer ${labels[LABEL.slot] ?? '?'}` : null;
 }
 
-function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes, registration, previewAdoptions,
+function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, accountId, add, conflict, notes, registration, previewAdoptions,
   scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate }) {
   const workspaceId = discovery.mainWorkspace.id;
   const agents = discovery.agents ?? discovery.steers.labelled;
@@ -456,7 +458,7 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
   } else if (!active && (registration ? !adoptions.some(({ labels }) => labels[LABEL.steerRole] === 'coordinator') : !Object.keys(adopt).length) && slots === undefined) {
     const freeSlot = registration ? [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((slot) => !tabs.has(slot)) : 'A';
     const exclusions = [];
-    const { profile, skipped } = resolveProfile(config, discovery.providers, enrollmentPriority(config), { role: 'steer', repoPublic, zerosub, liveProviderPrivacy: true,
+    const { profile, skipped } = resolveProfile(config, discovery.providers, enrollmentPriority(config, freeSlot), { targetAccountId: accountId, role: 'steer', repoPublic, zerosub, liveProviderPrivacy: true,
       onSkip: (_index, code) => exclusions.push(code) });
     if (!freeSlot) {
       conflict('workspace.main', 'No free steer letter for the initial coordinator',
@@ -548,6 +550,7 @@ export function planHash(plans, config) {
   return createHash('sha256').update(JSON.stringify(material)).digest('hex').slice(0, 16);
 }
 
-function enrollmentPriority(config) {
-  return config.steers.priority ?? [...new Set(slotOrder(config).map((slot) => config.steers.slots[slot]))];
+function enrollmentPriority(config, slot = null) {
+  const preferred = slot ? config.steers.slots[slot] : null;
+  return config.steers.priority ?? [...new Set([preferred, ...slotOrder(config).map((letter) => config.steers.slots[letter])].filter(Boolean))];
 }

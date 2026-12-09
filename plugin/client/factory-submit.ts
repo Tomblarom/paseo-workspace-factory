@@ -78,6 +78,7 @@ export async function submitFactoryCommand(
   if (parsed.command === "steerAdd") {
     const inputs = {
       ...(parsed.slot !== undefined ? { slot: parsed.slot } : {}),
+      ...(parsed.accountId !== undefined ? { accountId: parsed.accountId } : {}),
       ...(parsed.spec !== undefined ? { spec: parsed.spec } : {}),
       ...(parsed.thinking !== undefined ? { thinking: parsed.thinking } : {}),
       ...(parsed.mode !== undefined ? { mode: parsed.mode } : {}),
@@ -207,6 +208,7 @@ export async function submitFactoryCommand(
       ...(parsed.repos.length || parsed.local?.length || parsed.hub?.length ? {} : { workspaceId: ctx.workspaceId }),
       ...(parsed.repos.length ? { repos: parsed.repos } : {}),
       ...(parsed.slots ? { slots: parsed.slots } : {}),
+      ...(parsed.accountId !== undefined ? { accountId: parsed.accountId } : {}),
       ...(parsed.adopt ? { adopt: parsed.adopt } : {}),
       ...(parsed.local?.length ? { local: parsed.local } : {}),
       ...(parsed.hub?.length ? { hub: parsed.hub } : {}),

@@ -89,6 +89,7 @@ export function describeFactoryResult(result: FactoryPanelResult, actions: Facto
     case "freshPreview": {
       const { kind, slot, refreshMode, provider, model, packet, warnings, checkpoint } = result.preview;
       const target = kind === "worker" ? "worker" : `Steer ${slot}`;
+      if (refreshMode === "noop") return { title: "Refresh preview", summary: `${target} is already empty.` };
       const replacement = refreshMode === "new-agent";
       return { title: "Refresh preview", summary: `${replacement ? "Replace" : "Rewind"} ${target} · ${provider ?? "?"}/${model ?? "?"}`, output: packet,
         warnings: [...(replacement ? ["The previous agent will be archived. Paseo may route the replacement to a different account."] : []),
