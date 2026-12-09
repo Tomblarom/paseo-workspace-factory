@@ -13,6 +13,7 @@ type Filter = (typeof filters)[number];
 
 const eventFilters: Record<ActivityEvent["kind"], Exclude<Filter, "All">> = {
   "holder-change": "Control",
+  "local-failover": "Control",
   "takeover-request": "Control",
   recovery: "Recovery",
   renewal: "Recovery",
@@ -24,6 +25,7 @@ const eventFilters: Record<ActivityEvent["kind"], Exclude<Filter, "All">> = {
 
 const titles: Record<ActivityEvent["kind"], string> = {
   "holder-change": "Control changed",
+  "local-failover": "Automatic local failover",
   creation: "Agent creation",
   renewal: "Context renewal",
   recovery: "Recovery",
@@ -35,6 +37,7 @@ const titles: Record<ActivityEvent["kind"], string> = {
 
 const icons: Record<ActivityEvent["kind"], string> = {
   "holder-change": "ArrowRightLeft",
+  "local-failover": "ArrowRightLeft",
   creation: "UserPlus",
   renewal: "History",
   recovery: "RotateCcw",
@@ -46,6 +49,7 @@ const icons: Record<ActivityEvent["kind"], string> = {
 
 const descriptions: Record<ActivityEvent["reason"], string> = {
   "slot-changed": "Control moved to another slot.",
+  "automatic-failover": "Control moved automatically to a local Steer.",
   "holder-replaced": "A replacement agent took control.",
   "steer-created": "Steer agent created.",
   "worker-created": "Worker agent created.",
@@ -312,6 +316,7 @@ export function FactoryWorkspaceActivity({ workspaceId, layout, host, offline, n
                               <Participants event={event} {...participantProps} />
                               {!grouped ? <Text style={[resultStyle, timeline.description]}>{descriptions[event.reason]}</Text> : null}
                             </View>
+                            {event.deliveryRef ? <Text selectable style={styles.label}>Delivery {event.deliveryRef}</Text> : null}
                             {event.cause ? <Text style={styles.label}>{causes[event.cause]}</Text> : null}
                             {event.renewal ? (
                               <Text style={styles.label}>{event.renewal === "clear" ? "Clear selected before dispatch" : "Rewind selected before dispatch"}</Text>

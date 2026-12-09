@@ -222,7 +222,7 @@ test('groups recovery by its saved reference and rewind by the acknowledged brie
   assert.ok(project(metadata, agents).events.every((event) => !event.group));
 });
 
-test('projects a completed local failover as a control change', () => {
+test('projects a completed local failover separately from a takeover request', () => {
   const metadata = {
     wsf: { main: true, epoch: 5, previousSteer: 'A', activeSteer: 'B', activeAgentId: 'target', switchedAt: at(5) },
     'wsf.checkpoint': { source: 'failover', epoch: 5, updatedAt: at(5),
@@ -230,7 +230,7 @@ test('projects a completed local failover as a control change', () => {
   };
   const agents = [steer('target', 'B')];
   assert.deepEqual(project(metadata, agents).events, [
-    { kind: 'holder-change', state: 'recorded', reason: 'slot-changed', observedAt: at(5),
+    { kind: 'local-failover', state: 'recorded', reason: 'automatic-failover', observedAt: at(5),
       from: 'Steer A', participant: 'Steer B', participantAgentId: 'target', cause: 'provider-limit' },
   ]);
   metadata.wsf.epoch += 1;
@@ -282,6 +282,30 @@ test('leaves a verified clear ungrouped when its receipt cannot identify the del
     { kind: 'delivery', state: 'delivered', reason: 'dispatch-acknowledged', observedAt: at(4), participant: 'Steer', participantAgentId: 'target', renewal: 'clear' },
     { kind: 'renewal', state: 'confirmed', reason: 'context-cleared', observedAt: at(2), participant: 'Steer', participantAgentId: 'target' },
   ]);
+});
+
+test('groups a confirmed clear with its delivery and retains its reference after the next delivery', () => {
+  const action = {
+    kind: 'delivery', wakeId: 'clear-delivery', phase: 'done', renewal: 'clear', observedAt: at(4),
+    facts: { actionVerified: true, cleared: { mode: 'clear', at: at(2), briefMessageId: 'clear-delivery' } },
+  };
+  const view = () => project({ 'wsf.agents': { target: { action } } }, [steer('target', 'B')]).events;
+  assert.deepEqual(view().map(({ reason, deliveryRef, group }) => [reason, deliveryRef, group?.kind]), [
+    ['dispatch-acknowledged', 'clear-delivery', 'renewal'],
+    ['context-cleared', 'clear-delivery', 'renewal'],
+  ]);
+  action.wakeId = 'later-delivery';
+  assert.equal(view()[1].deliveryRef, 'clear-delivery');
+  assert.equal(view()[1].group, undefined);
+});
+
+test('retains the local failover label when a subsequent turn replaces the checkpoint', () => {
+  const metadata = {
+    wsf: { main: true, epoch: 5, previousSteer: 'A', activeSteer: 'B', activeAgentId: 'target', switchedAt: at(5),
+      localFailover: { epoch: 5, at: at(5), reason: 'provider limit' } },
+    'wsf.checkpoint': { source: 'agent', epoch: 5, updatedAt: at(6) },
+  };
+  assert.equal(project(metadata, [steer('target', 'B')]).events[0].kind, 'local-failover');
 });
 
 test('links a clear reservation nested in the delivery and omits its private fields', () => {

@@ -42,6 +42,7 @@ const recoveryReasons = {
 type DeliveryPhase = (typeof deliveryPhases)[keyof typeof deliveryPhases];
 type ActivityDetails =
   | { kind: "holder-change"; state: "recorded"; reason: "slot-changed" | "holder-replaced" }
+  | { kind: "local-failover"; state: "recorded"; reason: "automatic-failover" }
   | { kind: "creation"; state: "recorded"; reason: "steer-created" | "worker-created" }
   | { kind: "renewal"; state: "confirmed"; reason: "context-cleared" | "context-compacted" | "context-rewound" }
   | { kind: "renewal"; state: "pending"; reason: "clear-reserved" }
@@ -54,7 +55,7 @@ type ActivityDetails =
   | { kind: "worker-wake"; state: "recorded"; reason: "wake-recorded" };
 
 type ActivityOutput = RpcOutput<typeof factoryWorkspaceActivity>["events"][number];
-type ActivityContext = Pick<ActivityOutput, "participant" | "participantAgentId" | "from" | "fromAgentId" | "cause" | "renewal">;
+type ActivityContext = Pick<ActivityOutput, "participant" | "participantAgentId" | "from" | "fromAgentId" | "cause" | "renewal" | "deliveryRef">;
 type Group = { kind: NonNullable<ActivityOutput["group"]>["kind"] };
 export type WorkspaceActivityEvent = ActivityDetails & ActivityContext & Pick<ActivityOutput, "observedAt" | "group">;
 type DraftEvent = WorkspaceActivityEvent & { related?: Group };
@@ -118,23 +119,26 @@ function recordRenewal(entry: Record<string, unknown>, record: RecordEvent) {
   const cleared = asRecord(actionFact(entry, "cleared"));
   const refreshed = asRecord(actionFact(entry, "refreshed"));
   let rewind: DraftEvent | undefined;
+  let cleanup: DraftEvent | undefined;
+  const briefId = cleared?.briefMessageId;
+  const deliveryRef = typeof briefId === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(briefId) ? briefId : undefined;
   if (cleared?.mode === "clear" && actionFact(entry, "actionVerified") === true) {
-    record({ kind: "renewal", state: "confirmed", reason: "context-cleared" }, cleared.at);
+    cleanup = record({ kind: "renewal", state: "confirmed", reason: "context-cleared" }, cleared.at, { deliveryRef });
   } else if (cleared?.mode === "compact" && actionFact(entry, "actionVerified") === true) {
-    record({ kind: "renewal", state: "confirmed", reason: "context-compacted" }, cleared.at);
+    cleanup = record({ kind: "renewal", state: "confirmed", reason: "context-compacted" }, cleared.at, { deliveryRef });
   } else if (cleared?.mode === "rewind" || (!cleared && refreshed?.mode === "rewind")) {
     rewind = record({ kind: "renewal", state: "confirmed", reason: "context-rewound" },
       cleared?.at ?? (refreshed?.mode === "rewind" ? refreshed.at : null));
   }
   const failure = asRecord(actionFact(entry, "lastActionFailed"));
   if (failure) record({ kind: "renewal", state: "uncertain", reason: "renewal-unconfirmed" }, failure.at);
-  return { rewind, refreshed };
+  return { rewind, refreshed, cleanup };
 }
 
 function relatedRenewal(
   action: Record<string, unknown>,
   delivery: WorkspaceActivityEvent,
-  { rewind, refreshed }: ReturnType<typeof recordRenewal>,
+  { rewind, refreshed, cleanup }: ReturnType<typeof recordRenewal>,
   record: RecordEvent,
 ) {
   if (action.renewal === "clear" && (action.phase === "renewing" || action.phase === "blocked")) {
@@ -149,6 +153,10 @@ function relatedRenewal(
       }
       return record({ kind: "renewal", state: "pending", reason: "clear-reserved" }, cleanup.at);
     }
+  }
+  if (cleanup?.deliveryRef && action.wakeId === cleanup.deliveryRef) {
+    delivery.deliveryRef = cleanup.deliveryRef;
+    return cleanup;
   }
   if (action.renewal !== "rewind") return;
   const attempt = asRecord(action.rewindAttempt);
@@ -223,7 +231,7 @@ export function projectWorkspaceActivity(
   };
   const events: DraftEvent[] = [];
   const record: RecordEvent = (details, time, context = {}) => {
-    const { participant, participantAgentId, from, fromAgentId, cause, renewal } = context;
+    const { participant, participantAgentId, from, fromAgentId, cause, renewal, deliveryRef } = context;
     const event = {
       ...details,
       observedAt: recordedTime(time),
@@ -233,6 +241,7 @@ export function projectWorkspaceActivity(
       ...(fromAgentId ? { fromAgentId } : {}),
       ...(cause ? { cause } : {}),
       ...(renewal ? { renewal } : {}),
+      ...(deliveryRef ? { deliveryRef } : {}),
     };
     events.push(event);
     return event;
@@ -241,19 +250,23 @@ export function projectWorkspaceActivity(
   const failover = checkpoint?.source === "failover" ? asRecord(checkpoint.failover) : null;
   const failoverAt = recordedTime(checkpoint?.updatedAt);
   const localFailover = failover?.kind === "local-switch";
-  const holderGroup: Group = { kind: "holder-change" };
+  const switchAt = recordedTime(state.switchedAt);
+  const localReceipt = asRecord(state.localFailover);
+  const automatic = switchAt && (localReceipt?.epoch === state.epoch && recordedTime(localReceipt?.at) === switchAt
+    ? localReceipt : localFailover && checkpoint?.epoch === state.epoch && failoverAt === switchAt ? failover : null);
+  const holderGroup: Group = { kind: automatic ? "local-failover" : "holder-change" };
   let holderChange: DraftEvent | undefined;
   const previousSlot = slotLabel(state.previousSteer);
-  if (previousSlot && typeof state.activeSteer === "string" && (!state.activeAgentId || liveAgentId(state.activeAgentId))) {
+  if ((previousSlot || automatic) && typeof state.activeSteer === "string" && (!state.activeAgentId || liveAgentId(state.activeAgentId))) {
     holderChange = record(
-      { kind: "holder-change", state: "recorded", reason: state.previousSteer === state.activeSteer ? "holder-replaced" : "slot-changed" },
+      automatic ? { kind: "local-failover", state: "recorded", reason: "automatic-failover" }
+        : { kind: "holder-change", state: "recorded", reason: state.previousSteer === state.activeSteer ? "holder-replaced" : "slot-changed" },
       state.switchedAt,
       {
         from: previousSlot,
         participant: slotLabel(state.activeSteer) ?? participant(state.activeAgentId),
         participantAgentId: liveAgentId(state.activeAgentId),
-        cause: localFailover && failoverAt && checkpoint?.epoch === state.epoch && failoverAt === recordedTime(state.switchedAt)
-          ? takeoverCause(failover.reason) : undefined,
+        cause: automatic ? takeoverCause(automatic.reason) : undefined,
       },
     );
   }
@@ -307,7 +320,7 @@ export function projectWorkspaceActivity(
         const forCurrentHolder = !takeover && agentId === state.activeAgentId &&
           Number.isSafeInteger(state.epoch) && action.epoch === state.epoch;
         // Switch writes the target and reserved/staged action together, with the same epoch and stamp.
-        const switched = forCurrentHolder && holderChange?.reason === "slot-changed" &&
+        const switched = forCurrentHolder && (holderChange?.reason === "slot-changed" || holderChange?.reason === "automatic-failover") &&
           holderChange.observedAt && recordedTime(action.queuedAt) === holderChange.observedAt &&
           (action.kind === "switch" || action.kind === "activate" || (action.kind === "stage" && action.stageKind === "switch"));
         // Fresh only writes this authority on the replacement's initial brief.
