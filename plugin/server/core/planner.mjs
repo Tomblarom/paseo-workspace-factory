@@ -3,30 +3,24 @@
 // K13: single-workspace enrollment + repair only. No fork/clone/project or
 // workspace provisioning, no retitle/rename, no title templates, no multi-repo.
 import { createHash } from 'node:crypto';
-import { isAdvisorSlot, isAdvisorSteer, providerIsSensitive, slotOrder, slotProfile, configWarnings } from './config.mjs';
-import { resolveProfile, steerFallbackList, usedProfilesByLiveSteers } from './models.mjs';
+import { providerIsSensitive, slotOrder, configWarnings } from './config.mjs';
+import { resolveProfile } from './models.mjs';
 import { LABEL, METADATA_KEY, describeParent, parentOf, agentUsage } from './paseo.mjs';
-import { STEER_TITLE, STEER_DIGIT_TITLE, discoveredRepoPublic, liveSlotHolders, resolveSteerHolders, steerTitleSlot } from './discovery.mjs';
+import { STEER_DIGIT_TITLE, discoveredRepoPublic, resolveSteerHolders, steerTitleSlot } from './discovery.mjs';
 import { sameScopeId, validScope } from './scope.mjs';
 import { buildSteerCreate, idempotencyKey, requestDigest, steerCreateLabels } from './steer-create.mjs';
 import { resolveContinuations, resolveFactoryLabels } from './zerosub.mjs';
 
-// Kept for old stored plans only: new plans never emit it (enrollment needs
-// an existing main workspace, so steer creates always carry a real id).
-export const WORKSPACE_REF = { ref: 'main-workspace' };
 export { idempotencyKey, requestDigest };
 
 export const WORKSPACE_REGISTRATION = 'workspace-registration';
 
-export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, zerosub = null, legacyEnrollment = false, enrollmentVersion, creationId } = {}) {
+export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, zerosub = null, enrollmentVersion, creationId } = {}) {
   const ops = [];
   const conflicts = [];
   const notes = [...(discovery.github?.notes ?? [])];
-  const currentEnrollment = !legacyEnrollment && enrollmentVersion !== 'live';
   const registration = enrollmentVersion === WORKSPACE_REGISTRATION;
-  const oldLiveEnrollment = !legacyEnrollment && !currentEnrollment;
-  const liveEnrollment = currentEnrollment || oldLiveEnrollment;
-  const complete = () => finish(discovery, config, ops, conflicts, notes, registration ? WORKSPACE_REGISTRATION : currentEnrollment ? 'live-v2' : oldLiveEnrollment ? 'live' : null);
+  const complete = () => finish(discovery, config, ops, conflicts, notes, registration ? WORKSPACE_REGISTRATION : 'live-v2');
   const previewAdoptions = registration && adopt === undefined;
   adopt ??= {};
   const add = (key, kind, summary, params = {}) => ops.push({ key, kind, summary, params });
@@ -34,26 +28,6 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
   const { github, forkName } = discovery;
   const isLocal = Boolean(discovery.local) || github?.local === true || github?.fork?.status === 'local';
   const isWorktree = Boolean(discovery.worktree);
-
-  // Per-run slot selection (--slots overrides prepare; subset of defined slots).
-  let effectivePrepare = liveEnrollment ? [] : config.steers.prepare;
-  let effectiveInitialActive = liveEnrollment ? null : config.steers.initialActive;
-  if (!liveEnrollment && slots !== undefined) {
-    for (const slot of slots) {
-      if (!config.steers.slots[slot]) conflict(`steer.${slot}`, `--slots names slot ${slot}, which is not defined in steers.slots`);
-    }
-    effectivePrepare = [...new Set(slots.filter((s) => config.steers.slots[s]))];
-    if (effectivePrepare.length && !effectivePrepare.includes(effectiveInitialActive)) {
-      effectiveInitialActive = effectivePrepare[0];
-    }
-  }
-
-  // Adopting a defined slot outside prepare plans only the adopted slots,
-  // not the whole prepare list; the active steer must be one of them.
-  const definedAdopts = liveEnrollment ? [] : Object.keys(adopt).filter((s) => config.steers.slots[s]);
-  const adoptOutside = definedAdopts.some((s) => !effectivePrepare.includes(s));
-  const slotsToPlan = adoptOutside ? definedAdopts : effectivePrepare;
-  if (slotsToPlan.length && !slotsToPlan.includes(effectiveInitialActive)) effectiveInitialActive = slotsToPlan[0];
 
   // 1. GitHub identity (read-only): a missing or conflicting fork is a
   // conflict — create it natively in Paseo/GitHub, then enroll the workspace.
@@ -97,7 +71,7 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
   if (!isLocal && discovery.requestedHub) {
     conflict('scope.hub', `--hub is only supported for dir/workspace entries, not for github ${forkName ?? discovery.input}`);
   }
-  let main = discovery.mainWorkspace;
+  const main = discovery.mainWorkspace;
   const stored = main && validScope(main.metadata?.[METADATA_KEY]?.scope) ? main.metadata[METADATA_KEY].scope : null;
   // Scope ids are case-insensitive (the stored/live spelling is canonical for display).
   const convertingToHub = plannedScope?.kind === 'hub' && (!stored || stored.kind !== 'hub' || !sameScopeId(stored.id, plannedScope.id));
@@ -158,71 +132,23 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
     const key = `steer.${slot}`;
     add(key, 'paseo.agent.create', `Create top-level Steer ${slot} (${profile.provider}/${profile.model}) without prompt`, {
       ...request, idempotencyKey: createKey,
-      ...(liveEnrollment ? { steerRole: 'coordinator', ...(registrationGuard ? { registrationGuard } : { requireEmptyWorkspace: true }), ...(expectWorktree ? { expectWorktree } : {}) } : {}),
+      steerRole: 'coordinator',
+      ...(registrationGuard ? { registrationGuard } : { requireEmptyWorkspace: true }),
+      ...(expectWorktree ? { expectWorktree } : {}),
     });
     return key;
   };
 
-  let activeAgentId;
-  let holderScopeId;
-  let enrollment;
-  if (currentEnrollment && main) {
-    enrollment = planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes, registration, previewAdoptions,
-      scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate });
-    ({ activeAgentId, holderScopeId, activeSlot: effectiveInitialActive } = enrollment);
-  }
-  if (oldLiveEnrollment && main) {
-    const { coordinators, occupied } = enrollmentHolders(discovery, config, scopeId, conflict);
-    const eligible = (agent) => {
-      if (agent.provider && (repoPublic || !providerIsSensitive(config, agent.provider))) return true;
-      const slot = agent.labels[LABEL.slot];
-      conflict(`steer.${slot}`, `Steer ${slot} (${agent.id}) ${agent.provider ? 'requires a public scope for its sensitive runtime' : 'has an unknown runtime provider'}`);
-      return false;
-    };
-    if (stateNow) {
-      const active = coordinators.find((agent) => agent.labels[LABEL.slot] === stateNow.activeSteer);
-      if (active) {
-        if (eligible(active) && stateNow.activeAgentId && stateNow.activeAgentId !== active.id && stateNow.activeAgentId !== active.continuedFrom) {
-          conflict('workspace.main', `Steer ${stateNow.activeSteer} no longer resolves to the controlling agent ${stateNow.activeAgentId}`);
-        }
-      } else if (!conflicts.length) {
-        conflict('workspace.main', `The existing scope has no eligible holder for active Steer ${stateNow.activeSteer}; resolve the current authority in Paseo`);
-      }
-    } else if (!conflicts.length) {
-      if (coordinators.length === 1) {
-        const [holder] = coordinators;
-        if (eligible(holder)) {
-          effectiveInitialActive = holder.labels[LABEL.slot];
-          activeAgentId = holder.id;
-          holderScopeId = holder.labels[LABEL.scope] ?? holder.labels[LABEL.repo];
-        }
-      } else if (coordinators.length > 1) {
-        conflict('workspace.main', `Several live coordinators (${coordinators.map((a) => `Steer ${a.labels[LABEL.slot]}`).join(', ')}); select the initial controller explicitly with --slots`);
-      } else if (occupied) {
-        conflict('workspace.main', 'The workspace has live agents but no coordinating steer; enroll a coordinator explicitly');
-      } else {
-        // Host settings already migrate legacy bindings into role priorities.
-        // The fallback also accepts older in-memory configs from direct callers.
-        const priority = config.steers.priority ?? [...new Set(slotOrder(config).map((slot) => config.steers.slots[slot]))];
-        const { profile, skipped } = resolveProfile(config, discovery.providers, priority, { role: 'steer', repoPublic, zerosub, liveProviderPrivacy: true });
-        if (!profile) {
-          conflict('steer.A', `No coordinator profile is startable (tried ${skipped.map(({ name, reason }) => `"${name}" (${reason})`).join('; ') || 'no profiles configured'})`);
-        } else {
-          effectiveInitialActive = 'A';
-          activeAgentId = { ref: planCreate(effectiveInitialActive, profile) };
-          holderScopeId = effScopeId;
-          for (const { name, reason } of skipped) notes.push(`Skipped coordinator profile "${name}": ${reason}`);
-        }
-      }
-    }
-  }
+  const enrollment = main ? planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, add, conflict, notes, registration, previewAdoptions,
+    scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate }) : null;
+  const { activeAgentId, holderScopeId, activeSlot = null, activeRuntime } = enrollment ?? {};
 
   // 3. Main workspace: enrollment adopts one existing workspace. Nothing is
   // created here — open the workspace natively in Paseo first.
   const initialDomain = domainWant === undefined ? plannedScope?.domain : (domainCanonical ?? domainWant);
   const initial = plannedScope
-    ? { main: true, activeSteer: effectiveInitialActive, epoch: 1, scope: { id: plannedScope.id, kind: plannedScope.kind, locator: plannedScope.locator, ...(plannedScope.parent !== undefined ? { parent: plannedScope.parent } : {}), ...(initialDomain ? { domain: initialDomain } : {}) } }
-    : { main: true, activeSteer: effectiveInitialActive, epoch: 1 };
+    ? { main: true, activeSteer: activeSlot, epoch: 1, scope: { id: plannedScope.id, kind: plannedScope.kind, locator: plannedScope.locator, ...(plannedScope.parent !== undefined ? { parent: plannedScope.parent } : {}), ...(initialDomain ? { domain: initialDomain } : {}) } }
+    : { main: true, activeSteer: activeSlot, epoch: 1 };
   if (activeAgentId) initial.activeAgentId = activeAgentId;
   if (discovery.mainCandidates.length > 1 && !main) {
     conflict('workspace.main', `Several main workspaces use ${checkoutPath}: ${discovery.mainCandidates.map((w) => `${w.id} "${w.title ?? w.name}"`).join(', ')}`);
@@ -231,32 +157,23 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
       ? 'Open or create a Paseo workspace titled "Main" (or ending in "· Main"), then enroll it with plan --local <path>.'
       : 'Open or create the Paseo workspace natively, then enroll it (plan workspace:<id> or --local <path>).';
     conflict('workspace.main', `No factory main workspace for ${checkoutPath ?? forkName}. ${enrollment}`);
-  } else {
-    const state = main.metadata?.[METADATA_KEY];
-    if (!state && !liveEnrollment && isAdvisorSlot(config, effectiveInitialActive)) {
-      conflict('workspace.main', `Legacy enrollment cannot promote advisor slot "${effectiveInitialActive}"`);
-      return complete();
-    }
-    if (!state && effectiveInitialActive && (!currentEnrollment || activeAgentId)) {
-      const summary = isWorktree
-        ? `Adopt worktree workspace ${main.id} "${main.title ?? main.name}" as factory main workspace (no new project or workspace)`
-        : `Mark existing workspace ${main.id} "${main.title ?? main.name}" as factory main workspace`;
-      // --main pins the adoption to the named worktree: apply re-checks that the
-      // workspace is still that worktree before writing the github metadata.
-      add('workspace.main.adopt', 'paseo.workspace.metadata', summary, {
-        workspaceId: main.id, metadata: { [METADATA_KEY]: initial },
-        ...(holderScopeId ? { holderScopeId, repoPublic } : {}),
-        ...(currentEnrollment ? { liveHolder: true, ...(enrollment?.activeRuntime ? { holderRuntime: enrollment.activeRuntime } : {}) } : {}),
-        ...(expectWorktree ? { expectWorktree } : {}),
-      });
-    } else if (!liveEnrollment && state && !config.steers.slots[state.activeSteer]) {
-      conflict('workspace.main', `Workspace ${main.id} names unknown active steer "${state.activeSteer}"`);
-    }
+  } else if (!stateNow && activeSlot && activeAgentId) {
+    const summary = isWorktree
+      ? `Adopt worktree workspace ${main.id} "${main.title ?? main.name}" as factory main workspace (no new project or workspace)`
+      : `Mark existing workspace ${main.id} "${main.title ?? main.name}" as factory main workspace`;
+    // --main pins the adoption to the named worktree: apply re-checks that the
+    // workspace is still that worktree before writing the github metadata.
+    add('workspace.main.adopt', 'paseo.workspace.metadata', summary, {
+      workspaceId: main.id, metadata: { [METADATA_KEY]: initial },
+      ...(holderScopeId ? { holderScopeId, repoPublic } : {}),
+      liveHolder: true,
+      ...(activeRuntime ? { holderRuntime: activeRuntime } : {}),
+      ...(expectWorktree ? { expectWorktree } : {}),
+    });
   }
   if (discovery.otherLocalWorkspaces?.length) {
     notes.push(`Other local workspaces on this checkout stay untouched: ${discovery.otherLocalWorkspaces.map((w) => `${w.id} "${w.title ?? w.name}"`).join(', ')}`);
   }
-  const workspaceId = main?.id ?? null;
 
   // 3c. Scope supplement: an existing main workspace without a scope field gets
   // a non-destructive top-up (other metadata untouched, verified after write).
@@ -299,146 +216,7 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
     }
   }
 
-  if (enrollment) enrollment.planWorkers();
-
-  // 4. Steer slots
-  for (const slot of liveEnrollment ? [] : Object.keys(adopt)) {
-    if (!config.steers.slots[slot]) conflict(`steer.${slot}`, `--adopt names slot ${slot}, which is not defined in steers.slots`);
-  }
-  // Profiles already used by live steers of this scope: fallback entries never
-  // pick them (no duplicate models), the slot's own profile stays exempt.
-  const usedProfiles = liveEnrollment ? null : usedProfilesByLiveSteers(config, (discovery.steers.labelled ?? []).filter((a) => !a.archivedAt));
-  // Shared adoption tail for lettered and digit-titled candidates: the privacy
-  // rule first (a sensitive provider only runs on
-  // provably public code — unknown counts as private), then detach/adopt, then
-  // the context note. The live model is kept as-is (no drift reconciliation).
-  const repoPublicity = discovery.github?.fork?.repo?.private === true ? 'is private' : 'is of unknown publicity (no GitHub repo info)';
-  const planAdoption = (slot, key, candidate, profile) => {
-    const sensitive = providerIsSensitive(config, candidate.provider);
-    if (sensitive && !repoPublic) {
-      conflict(key, `Cannot adopt ${candidate.id} (${candidate.provider}/${candidate.model}) as Steer ${slot}: ${candidate.provider} agents are restricted to public code, but ${forkName} ${repoPublicity} (profile "${profile.name}" names ${profile.provider}/${profile.model})`);
-      return;
-    }
-    const currentParent = parentOf(candidate);
-    if (currentParent && !detach) {
-      conflict(key, `Candidate ${candidate.id} has ${describeParent(candidate)}; it cannot become a steer (rerun with --detach to plan a native detach first)`);
-      return;
-    }
-    if (currentParent) {
-      add(`${key}.detach`, 'agent.detach', `Detach candidate ${candidate.id} from ${describeParent(candidate)} (native agent detach, verified after)`, { agentId: candidate.id, parent: currentParent });
-    }
-    add(key, 'paseo.agent.adopt', `Label confirmed agent ${candidate.id} as Steer ${slot} (title and model unchanged)`, { agentId: candidate.id, ...(sensitive ? { repoPublic: true } : {}), labels: steerCreateLabels(effScopeId, effScopeId, slot) });
-    if (profile.advisor === true) {
-      notes.push(`Steer ${slot} uses advisor profile "${profile.name}" (advisor, never active)`);
-    }
-    const warn = config.usage?.warnContextTokens;
-    const usage = agentUsage(candidate);
-    if (Number.isInteger(warn) && warn > 0 && usage && usage.usedTokens >= warn) {
-      notes.push(`Adopted Steer ${slot} context ${usage.usedTokens}/${usage.maxTokens} tokens reaches usage.warnContextTokens=${warn}; consider fresh after the takeover (docs/saving-context.md)`);
-    }
-  };
-  const plannedSlots = new Set(slotsToPlan);
-  const prepared = new Set(effectivePrepare);
-  // Live labelled steers in slots outside prepare (e.g. D/E running while the
-  // config prepares A/C) signal drift — hand-made steers or a renamed slot
-  // set. Creating more steers on top is refused; the plan points at --slots
-  // instead. Covering the runners with --slots acknowledges them (no block),
-  // and prepared slots stay plannable in any per-run narrowing — so small
-  // --slots rollouts and adoptions never trip over their own running steers.
-  const liveOutsidePrepare = (liveEnrollment ? [] : discovery.steers.labelled ?? [])
-    .filter((a) => !a.archivedAt && typeof a.labels?.[LABEL.slot] === 'string' && !prepared.has(a.labels[LABEL.slot]) && !plannedSlots.has(a.labels[LABEL.slot]));
-  const outsideLetters = [...new Set(liveOutsidePrepare.map((a) => a.labels[LABEL.slot]))].sort();
-  const outsideSlotsFlag = [...effectivePrepare, ...outsideLetters.filter((s) => config.steers.slots[s] && !prepared.has(s))].join(',');
-  const outsideDesc = liveOutsidePrepare.map((a) => `${a.labels[LABEL.slot]} (${a.id})`).join(', ');
-  const outsideUndefined = outsideLetters.filter((s) => !config.steers.slots[s]);
-  let outsideBlocked = false;
-  for (const slot of slotsToPlan) {
-    const key = `steer.${slot}`;
-    const profile = slotProfile(config, slot);
-    const labelled = discovery.steers.labelled.filter((a) => a.labels[LABEL.slot] === slot);
-    const legacy = discovery.steers.legacy.filter((a) => (a.title ?? '').trim().match(STEER_TITLE)[1] === slot);
-
-    // Several live tabs titled for one slot conflict (never ranked).
-    const holders = liveSlotHolders(labelled, slot);
-    if (holders.length > 1) {
-      conflict(key, `Several agents are labelled as Steer ${slot}: ${holders.map((a) => a.id).join(', ')}`);
-      continue;
-    }
-    if (holders.length === 1) {
-      const existing = holders[0];
-      const parent = parentOf(existing);
-      if (adopt[slot] && adopt[slot] !== existing.id) conflict(key, `--adopt ${slot}=${adopt[slot]} conflicts with the already labelled Steer ${slot} ${existing.id}`);
-      else if (parent) conflict(key, `Steer ${slot} (${existing.id}) has ${describeParent(existing)}; detach it in Paseo or archive it before the factory can use the slot`);
-      else if (main && existing.workspaceId !== main.id) conflict(key, `Steer ${slot} (${existing.id}) lives in workspace ${existing.workspaceId}, not in main workspace ${main.id}`);
-      // A live model differing from the slot profile is kept silently (K13:
-      // no expected-model drift handling).
-      continue;
-    }
-
-    // Unlabelled agents titled "Steer X" are only candidates. Adoption needs an
-    // explicit --adopt X=<agent-id> and is refused when anything is ambiguous.
-    // Digit-titled candidates ("Steer 3") fill any slot the same way, but only
-    // when named explicitly — they never match a slot on their own.
-    const confirmedId = adopt[slot] ?? null;
-    const digitHit = confirmedId ? (discovery.steers.digitCandidates ?? []).find((a) => a.id === confirmedId) : null;
-    if (digitHit) {
-      planAdoption(slot, key, digitHit, profile);
-      continue;
-    }
-    if (legacy.length || confirmedId) {
-      const describe = (a) => `${a.id} (${a.provider}/${a.model}, ${a.status})`;
-      if (legacy.length > 1) {
-        conflict(key, `Several unlabelled "Steer ${slot}" candidates in the main workspace: ${legacy.map(describe).join(', ')}; resolve manually`);
-      } else if (!confirmedId) {
-        const candidate = legacy[0];
-        const parent = parentOf(candidate);
-        conflict(key, parent
-          ? `Candidate "Steer ${slot}" ${candidate.id} has ${describeParent(candidate)}; it cannot become a steer — confirm with --adopt ${slot}=${candidate.id} plus --detach to plan a native detach first`
-          : `Unlabelled candidate "Steer ${slot}" ${describe(candidate)}; confirm with --adopt ${slot}=${candidate.id} or rename/archive it`);
-      } else if ((discovery.steers.foreignWorkers ?? []).some((w) => w.agent?.id === confirmedId)) {
-        const info = (discovery.steers.foreignWorkers ?? []).find((w) => w.agent?.id === confirmedId);
-        conflict(key, `--adopt ${slot}=${confirmedId} names ${info.hint} (${describeParent(info.agent)}); workers of other scopes cannot become steers`);
-      } else if (!legacy.some((a) => a.id === confirmedId)) {
-        conflict(key, `--adopt ${slot}=${confirmedId} does not name the unlabelled "Steer ${slot}" candidate in the main workspace`);
-      } else {
-        planAdoption(slot, key, legacy[0], profile);
-      }
-      continue;
-    }
-    // Advisor slots join the plan only via config prepare or explicit adoption;
-    // a --slots override does not enroll them implicitly.
-    const advisorSlot = isAdvisorSlot(config, slot);
-    if (advisorSlot && !config.steers.prepare.includes(slot) && !adopt[slot]) {
-      notes.push(`Steer ${slot} uses advisor profile "${profile.name}" and is not in prepare; skipping (advisor, never active)`);
-      continue;
-    }
-    if (liveOutsidePrepare.length) {
-      outsideBlocked = true;
-      conflict(key, `Steer ${slot} has no live agent, but live steers ${outsideDesc} run in slots outside prepare (${effectivePrepare.join(', ') || 'none'}); refusing to create another steer — re-run with --slots ${outsideSlotsFlag} or archive them in Paseo${outsideUndefined.length ? ` (slot ${outsideUndefined.join(', ')} is not defined in steers.slots; define it or archive the steer)` : ''}`);
-      continue;
-    }
-    if (!main || !workspaceId) {
-      conflict(key, `Steer ${slot} has no live agent and there is no main workspace to create it in; enroll the workspace first`);
-      continue;
-    }
-    const { profile: resolved, skipped } = resolveProfile(config, discovery.providers, steerFallbackList(config, slot), {
-      role: 'steer', advisorSlot, usedProfiles, repoPublic, zerosub,
-    });
-    if (!resolved) {
-      const tried = skipped.length
-        ? skipped.map((s) => `"${s.name}" (${s.reason})`).join('; ')
-        : 'no profiles configured';
-      conflict(key, `Profile "${profile.name}" for Steer ${slot} is not startable${skipped[0] ? `: ${skipped[0].reason}` : ''} (no fallback available; tried ${tried})`);
-      continue;
-    }
-    if (resolved.name !== profile.name) {
-      notes.push(`Steer ${slot}: profile "${profile.name}" is not startable (${skipped[0]?.reason ?? 'unknown reason'}); using fallback "${resolved.name}"`);
-    }
-    if (advisorSlot) {
-      notes.push(`Steer ${slot} uses advisor profile "${profile.name}" (advisor, never active)`);
-    }
-    planCreate(slot, resolved);
-  }
+  enrollment?.planWorkers();
 
   // Digit-titled candidates are never auto-assigned; each gets a plan note with
   // the explicit --adopt form. The STEER_DIGIT_TITLE re-check keeps the note in
@@ -446,9 +224,7 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
   for (const candidate of discovery.steers.digitCandidates ?? []) {
     const title = (candidate.title ?? '').trim();
     const digit = title.match(STEER_DIGIT_TITLE)?.[1] ?? '?';
-    notes.push(currentEnrollment
-      ? `Rename candidate "Steer ${digit}" ${candidate.id} to a free Steer letter in Paseo, then use --adopt <slot>=${candidate.id}.`
-      : `Assign candidate "Steer ${digit}" ${candidate.id} (${candidate.provider}/${candidate.model}, ${candidate.status}) to a slot with --adopt <slot>=${candidate.id}.`);
+    notes.push(`Rename candidate "Steer ${digit}" ${candidate.id} to a free Steer letter in Paseo, then use --adopt <slot>=${candidate.id}.`);
   }
 
   // Workers of other scopes' steers are never steer candidates; each keeps its
@@ -458,72 +234,15 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
     notes.push(`${agent.id ?? '?'} "${agent.title ?? ''}" (${agent.provider}/${agent.model}, ${agent.status}) is ${worker.hint} (${describeParent(agent)}), not a steer candidate`);
   }
 
-  // Outside-prepare runners stay visible even when nothing would be created:
-  // adopted or already-live planned slots leave them untouched but named.
-  if (liveOutsidePrepare.length && !outsideBlocked) {
-    notes.push(`Live steers ${outsideDesc} run in slots outside prepare (${effectivePrepare.join(', ') || 'none'}) and are left untouched; cover them with --slots ${outsideSlotsFlag} to include them`);
-  }
-
-  // Unlabelled "Steer X" candidates for slots outside this plan stay visible:
-  // adopting one needs an explicit --adopt (plus --slots when its slot is not
-  // prepared). Planned slots already conflict or plan above, never here.
-  for (const candidate of liveEnrollment ? [] : discovery.steers.legacy ?? []) {
-    const letter = (candidate.title ?? '').trim().match(STEER_TITLE)?.[1] ?? null;
-    if (!letter || plannedSlots.has(letter)) continue;
-    const describe = `${candidate.id} (${candidate.provider}/${candidate.model}, ${candidate.status})`;
-    const shown = (candidate.title ?? '').trim() || `Steer ${letter}`;
-    if (!config.steers.slots[letter]) {
-      notes.push(`Unlabelled candidate "${shown}" ${describe} names slot ${letter}, which is not defined in steers.slots`);
-    } else {
-      notes.push(`Unlabelled candidate "${shown}" ${describe} is outside this plan's slots (${slotsToPlan.join(', ') || 'none'}); adopt with --adopt ${letter}=${candidate.id} or add the slot via --slots`);
-    }
-  }
-
   // Half-labelled steers (role=steer without wsf.scope/wsf.repo) are conflicts
   // with a hint: archive the agent in Paseo or complete its labels. Archived
   // and scope-less closed agents are already ignored by discovery.
   for (const agent of discovery.steers.halfLabelled ?? []) {
-    if (currentEnrollment && labelledScope(agent)) continue; // A scope-only label is a native scope projection.
+    if (labelledScope(agent)) continue; // A scope-only label is a native scope projection.
     const rawSlot = agent.labels?.[LABEL.slot] ?? null;
     const slot = typeof rawSlot === 'string' && /^[A-Za-z]$/.test(rawSlot) ? rawSlot.toUpperCase() : null;
     conflict(slot ? `steer.${slot}` : `labels.half.${agent.id}`,
       `Half-labelled Steer ${slot ?? '?'} ${agent.id} (${agent.provider}/${agent.model}, ${agent.status}) has wsf.role without wsf.scope/wsf.repo; archive it in Paseo or complete its labels`);
-  }
-
-  // 4b. Worker adoption (--adopt-worker <id>[@<slot>]): label only, the agent
-  // stays in its workspace (possibly a foreign one). Already-adopted workers
-  // are reported; anything else labelled is a conflict, never reassigned.
-  const defaultOwner = stateNow?.activeSteer ?? effectiveInitialActive;
-  for (const [agentId, slot] of currentEnrollment ? [] : Object.entries(adoptWorker)) {
-    const key = `worker.${agentId}`;
-    const agent = (discovery.agents ?? []).find((a) => a.id === agentId) ?? null;
-    if (!agent) {
-      conflict(key, `--adopt-worker ${agentId}: agent not found`);
-      continue;
-    }
-    if (agent.archivedAt) {
-      conflict(key, `--adopt-worker ${agentId}: agent is archived`);
-      continue;
-    }
-    if (slot && !config.steers.slots[slot]) {
-      conflict(key, `--adopt-worker ${agentId}@${slot}: slot ${slot} is not defined in steers.slots`);
-      continue;
-    }
-    const owner = slot ?? defaultOwner;
-    if (!owner) continue; // Workspace enrollment already reported why it has no controller.
-    const want = { [LABEL.scope]: effScopeId, [LABEL.role]: 'worker', [LABEL.owner]: owner };
-    const role = agent.labels?.[LABEL.role];
-    if (role === 'worker' && agent.labels?.[LABEL.scope] === effScopeId && agent.labels?.[LABEL.owner] === owner) {
-      notes.push(`Worker ${agentId} "${agent.title}" is already adopted for Steer ${owner} (kept)`);
-      continue;
-    }
-    if (role) {
-      conflict(key, `--adopt-worker ${agentId}: agent is already labelled ${role}; reassignment is not automatic`);
-      continue;
-    }
-    add(key, 'paseo.agent.worker', `Label agent ${agentId} "${agent.title ?? ''}" as worker of Steer ${owner} (stays in workspace ${agent.workspaceId})`, {
-      agentId, workspaceId: agent.workspaceId, labels: want,
-    });
   }
 
   if (discovery.workers.length) {
@@ -800,64 +519,27 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
   };
 }
 
-function enrollmentHolders(discovery, config, scopeId, conflict) {
-  const { labelled, legacy = [], digitCandidates = [], halfLabelled = [] } = discovery.steers;
-  const workspaceId = discovery.mainWorkspace.id;
-  // Discovery has already matched repo labels (including legacy aliases).
-  const members = labelled.filter((agent) => !agent.labels[LABEL.scope] || sameScopeId(agent.labels[LABEL.scope], scopeId) ||
-    sameScopeId(agent.labels[LABEL.scope], agent.labels[LABEL.repo]));
-  const memberIds = new Set(members.flatMap((a) => [a.id, a.continuedFrom]));
-  const candidates = Map.groupBy(legacy.filter((a) => !a.archivedAt && !memberIds.has(a.id)), (agent) => steerTitleSlot(agent.title));
-  const slots = new Set([...members.map((a) => a.labels[LABEL.slot]), ...candidates.keys()]);
-  const coordinators = [];
-  for (const slot of slots) {
-    const holders = liveSlotHolders(members, slot);
-    const unlabelled = candidates.get(slot) ?? [];
-    const count = holders.length + unlabelled.length;
-    const key = `steer.${slot}`;
-    if (count > 1) {
-      conflict(key, `Several live agents are titled Steer ${slot}: ${[...holders, ...unlabelled].map((a) => a.id).join(', ')}; resolve the ambiguity in Paseo`);
-    } else if (unlabelled.length) {
-      const [candidate] = unlabelled;
-      const parent = parentOf(candidate);
-      conflict(key, `Unlabelled candidate "Steer ${slot}" ${candidate.id}${parent ? ` has ${describeParent(candidate)}; detach first or use --detach` : ''}; confirm with --adopt ${slot}=${candidate.id} or rename/archive it`);
-    } else if (holders.length) {
-      const [holder] = holders;
-      if (holder.workspaceId !== workspaceId || holder.background === true || parentOf(holder)) {
-        conflict(key, `Steer ${slot} (${holder.id}) must be a top-level tab in the main workspace${parentOf(holder) ? `; it has ${describeParent(holder)}` : ''}`);
-      } else if (!isAdvisorSteer(config, holder.labels, holder.metadata)) {
-        coordinators.push(holder);
-      }
-    }
-  }
-  const occupied = [...(discovery.agents ?? []), ...labelled, ...legacy, ...digitCandidates, ...halfLabelled]
-    .some((agent) => agent.workspaceId === workspaceId && !agent.archivedAt);
-  return { coordinators, occupied };
-}
-
 function finish(discovery, config, ops, conflicts, notes, enrollment) {
   notes = [...notes, ...configWarnings(config)];
   const status = conflicts.length ? 'conflict' : ops.length ? 'pending' : 'complete';
   const main = discovery.mainWorkspace;
   // Observation only (not hashed): lets apply reconcile an attempted agent
-  // create it could not record (old plans also observed workspaces).
+  // create it could not record.
   const labelled = discovery.steers?.labelled ?? [];
-  const steers = Object.fromEntries(labelled.filter((a) => !a.archivedAt && (!['live-v2', WORKSPACE_REGISTRATION].includes(enrollment) || a.workspaceId === main?.id))
+  const steers = Object.fromEntries(labelled.filter((a) => !a.archivedAt && a.workspaceId === main?.id)
     .map((a) => [a.labels[LABEL.slot], a.id]));
   const observed = { mainWorkspace: main ? { id: main.id, directory: main.workspaceDirectory, title: main.title ?? main.name, metadata: main.metadata ?? {}, createdAt: main.createdAt ?? null } : null, steers };
-  return { repo: discovery.forkName ?? discovery.input, input: discovery.input, status, ops, conflicts, notes, observed, ...(enrollment ? { enrollment } : {}) };
+  return { repo: discovery.forkName ?? discovery.input, input: discovery.input, status, ops, conflicts, notes, observed, enrollment };
 }
 
 /** Hash over everything apply would do; the dry-run prints it, apply must quote it. */
 export function planHash(plans, config) {
-  const current = plans.every((plan) => ['live-v2', WORKSPACE_REGISTRATION].includes(plan.enrollment)) && plans.length > 0;
-  const steers = current ? { priority: enrollmentPriority(config) } : config.steers;
   const material = {
     // K13: only the owner still matters (scope identity + visibility); the
     // retired clone/title knobs are ignored so old configs keep hashing.
-    config: { github: { owner: config?.github?.owner }, checkoutRoot: config.checkoutRoot, profiles: config.profiles, steers,
-      ...(current ? { legacyAdvisorSlots: config.legacyAdvisorSlots ?? [], exhaustedPct: config.quota?.exhaustedPct ?? null } : {}) },
-    plans: plans.map((p) => ({ repo: p.repo, status: p.status, ops: p.ops.map(({ key, kind, params, implies }) => ({ key, kind, params, implies: implies ?? [] })), conflicts: p.conflicts, ...(p.enrollment ? { enrollment: p.enrollment } : {}) })),
+    config: { github: { owner: config?.github?.owner }, checkoutRoot: config.checkoutRoot, profiles: config.profiles,
+      steers: { priority: enrollmentPriority(config) }, legacyAdvisorSlots: config.legacyAdvisorSlots ?? [], exhaustedPct: config.quota?.exhaustedPct ?? null },
+    plans: plans.map((p) => ({ repo: p.repo, status: p.status, ops: p.ops.map(({ key, kind, params, implies }) => ({ key, kind, params, implies: implies ?? [] })), conflicts: p.conflicts, enrollment: p.enrollment })),
   };
   return createHash('sha256').update(JSON.stringify(material)).digest('hex').slice(0, 16);
 }

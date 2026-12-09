@@ -217,55 +217,6 @@ test('a digit title must be renamed before it can become a live holder', async (
 
 // ------------------------------------------------------------------ (c) context
 
-test('(e) live steers outside prepare block creates, pointing at --slots', async () => {
-  const configAC = {
-    ...structuredClone(CONFIG),
-    steers: { slots: { A: 'sol', C: 'sonnet', D: 'sol', E: 'muse' }, prepare: ['A', 'C'], initialActive: 'A' },
-  };
-  const world = makeWorld();
-  world.checkouts['/p/demo'] = { remotes: {} };
-  const project = addProject(world, '/p/demo');
-  const ws = {
-    id: 'wks_demo000000000001', projectId: project.projectId, workspaceDirectory: '/p/demo',
-    workspaceKind: 'local_checkout', title: 'Main', name: 'Main',
-    metadata: { [METADATA_KEY]: { main: true, activeSteer: 'A', epoch: 1, scope: { id: 'demo', kind: 'dir', locator: '/p/demo' } } },
-  };
-  world.workspaces.push(ws);
-  const d = addAgent(world, { title: 'Steer D', provider: 'codex', model: 'gpt-6.2-sol', workspaceId: ws.id, labels: { [LABEL.repo]: 'demo', [LABEL.role]: 'steer', [LABEL.slot]: 'D', [LABEL.scope]: 'demo' } });
-  const e = addAgent(world, { title: 'Steer E', provider: 'muse', model: 'muse-spark-1.3-contributor', workspaceId: ws.id, labels: { [LABEL.repo]: 'demo', [LABEL.role]: 'steer', [LABEL.slot]: 'E', [LABEL.scope]: 'demo' } });
-  const [p] = await runnerFor(world, configAC).runPlans([{ local: '/p/demo' }], { slots: ['A', 'C'], legacyEnrollment: true });
-  assert.ok(!p.ops.some((o) => o.kind === 'paseo.agent.create'), 'no create ops');
-  for (const slot of ['A', 'C']) {
-    assert.match(p.conflicts.find((c) => c.key === `steer.${slot}`).reason,
-      new RegExp(`Steer ${slot} has no live agent, but live steers D \\(${d.id}\\), E \\(${e.id}\\) run in slots outside prepare \\(A, C\\); refusing to create another steer — re-run with --slots A,C,D,E`));
-  }
-  const [covered] = await runnerFor(world, configAC).runPlans([{ local: '/p/demo' }], { slots: ['A', 'C', 'D', 'E'], legacyEnrollment: true });
-  assert.ok(covered.ops.some((o) => o.key === 'steer.A' && o.kind === 'paseo.agent.create'), 'covering --slots unblocks');
-  assert.ok(!covered.conflicts.some((c) => c.key === 'steer.A'));
-});
-
-test('(e) covered runners without creates are noted, not conflicted', async () => {
-  const configAC = {
-    ...structuredClone(CONFIG),
-    steers: { slots: { A: 'sol', C: 'sonnet', D: 'sol' }, prepare: ['A', 'C'], initialActive: 'A' },
-  };
-  const world = makeWorld();
-  world.checkouts['/p/demo'] = { remotes: {} };
-  const project = addProject(world, '/p/demo');
-  const ws = {
-    id: 'wks_demo000000000002', projectId: project.projectId, workspaceDirectory: '/p/demo',
-    workspaceKind: 'local_checkout', title: 'Main', name: 'Main',
-    metadata: { [METADATA_KEY]: { main: true, activeSteer: 'A', epoch: 1, scope: { id: 'demo', kind: 'dir', locator: '/p/demo' } } },
-  };
-  world.workspaces.push(ws);
-  for (const [slot, provider, model] of [['A', 'codex', 'gpt-6.2-sol'], ['C', 'copilot', 'claude-sonnet-4.5'], ['D', 'codex', 'gpt-6.2-sol']]) {
-    addAgent(world, { title: `Steer ${slot}`, provider, model, workspaceId: ws.id, labels: { [LABEL.repo]: 'demo', [LABEL.role]: 'steer', [LABEL.slot]: slot, [LABEL.scope]: 'demo' } });
-  }
-  const [p] = await runnerFor(world, configAC).runPlans([{ local: '/p/demo' }], { slots: ['A', 'C'], legacyEnrollment: true });
-  assert.equal(p.status, 'complete');
-  assert.match(p.notes.join('\n'), /Live steers D \(agent-\d+\) run in slots outside prepare \(A, C\) and are left untouched; cover them with --slots A,C,D to include them/);
-});
-
 test('(c) adopting a steer at ctx >= warnContextTokens hints at fresh', async () => {
   const { world, agents } = githubWorld();
   const [p] = await runnerFor(world).runPlans([WEB], { adopt: { '*': { A: agents.candA.id } } });

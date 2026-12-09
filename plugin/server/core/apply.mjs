@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from 'node:util';
 import { join, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { withLock, workspaceLockName } from './lock.mjs';
-import { enrollmentAdoptionProblem, enrollmentHolder, enrollmentRole, enrollmentRuntime, enrollmentState, enrollmentTabs, enrollmentTabSnapshot, planHash, WORKSPACE_REF, WORKSPACE_REGISTRATION } from './planner.mjs';
+import { enrollmentAdoptionProblem, enrollmentHolder, enrollmentRole, enrollmentRuntime, enrollmentState, enrollmentTabs, enrollmentTabSnapshot, planHash, WORKSPACE_REGISTRATION } from './planner.mjs';
 import { checkedCreationReceipt, confirmCreationReceipt, lookupCreation, verifySteerPlacement } from './steer-create.mjs';
 import { LABEL, METADATA_KEY, parentOf, readPaseoAgents } from './paseo.mjs';
 import { validScope } from './scope.mjs';
@@ -166,18 +166,9 @@ function authorizedOps(plan) {
   return map;
 }
 
-function isRef(value) {
-  return isDeepStrictEqual(value, WORKSPACE_REF);
-}
-
 /** Resolves symbolic references only from verified results of this plan's own operations. */
 export function resolveAuthorized(op, results) {
   const params = structuredClone(op.params);
-  if (isRef(params.workspaceId)) {
-    const created = results['workspace.main']?.workspaceId;
-    if (typeof created !== 'string') throw new NotAuthorized(`${op.key}: main workspace reference is unresolved (workspace.main has no verified result in this plan)`);
-    params.workspaceId = created;
-  }
   const initial = op.kind === 'paseo.workspace.metadata' ? params.metadata?.[METADATA_KEY] : null;
   const resolveHolder = (value) => {
     if (typeof value?.ref !== 'string') return value;
@@ -225,14 +216,6 @@ function observationHash(plans, config) {
   return planHash(copy, config);
 }
 
-function matchesStoredHash(plans, config, hash) {
-  if (planHash(plans, config) === hash) return true;
-  // Older stored authorizations predate the derived role-priority field.
-  if (plans.some((plan) => plan.enrollment) || config.steers?.priority === undefined) return false;
-  const { priority: _derived, ...steers } = config.steers;
-  return planHash(plans, { ...config, steers }) === hash;
-}
-
 export function memoryProgress(initial = null) {
   let state = initial;
   return { load: () => structuredClone(state), save: (next) => { state = structuredClone(next); } };
@@ -259,13 +242,15 @@ export async function applyPlans({ authorization, config, confirm, runPlans, exe
       throw new ApplyRefused(`Stored plan uses retired operation ${op.key} (${op.kind}); bulk provisioning was removed — run a new plan for one existing workspace`);
     }
   }
-  if (!matchesStoredHash(authorization.plans, config, authorization.hash)) throw new ApplyRefused('Stored plan does not match the current config or was altered; run a new dry-run');
+  const enrollment = authorization.plans[0]?.enrollment;
+  if (enrollment !== 'live-v2' && enrollment !== WORKSPACE_REGISTRATION) {
+    throw new ApplyRefused('Stored plan uses a retired or unsupported enrollment version; run a new dry-run for one existing workspace');
+  }
+  if (planHash(authorization.plans, config) !== authorization.hash) throw new ApplyRefused('Stored plan does not match the current config or was altered; run a new dry-run');
   const options = { adopt: authorization.adopt, adoptWorker: authorization.adoptWorker ?? {}, detach: authorization.detach ?? false, ...(authorization.slots !== undefined ? { slots: authorization.slots } : {}) };
   // Replan stored authorizations with the enrollment rules used to confirm them.
   if (authorization.creationId) options.creationId = authorization.creationId;
-  const enrollment = authorization.plans[0].enrollment;
-  if (!enrollment) options.legacyEnrollment = true;
-  if (enrollment === 'live' || enrollment === WORKSPACE_REGISTRATION) options.enrollmentVersion = enrollment;
+  if (enrollment === WORKSPACE_REGISTRATION) options.enrollmentVersion = enrollment;
   const state = progress.load() ?? { hash: authorization.hash, started: false, results: {} };
   if (state.hash !== authorization.hash) throw new ApplyRefused('Progress belongs to a different plan');
   if (!state.started) {
@@ -299,7 +284,6 @@ export async function applyPlans({ authorization, config, confirm, runPlans, exe
         for (const createOp of creates) {
           const tag = `${plan.repo}#${createOp.key}`;
           if (results[createOp.key] || !(state.attempted ?? []).includes(tag) || retryAllowed.has(tag)) continue;
-          if (isRef(createOp.params.workspaceId) && !results['workspace.main']) continue; // its workspace is reconciled first
           guard();
           const reconciled = await reconcileAttempt({
             op: resolveAuthorized(createOp, results), pending: pendingKeys.has(createOp.key), observed: current.observed ?? {},
@@ -602,7 +586,7 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
 
     async 'paseo.agent.create'(op, config) {
       const { workspaceId, title, config: agentConfig, labels, idempotencyKey, metadata, clearInheritedParent: clearParent = false } = op.params;
-      if (!workspaceId || workspaceId === WORKSPACE_REF || typeof workspaceId !== 'string') throw new Error('Main workspace is not resolved yet');
+      if (!workspaceId || typeof workspaceId !== 'string') throw new Error('Main workspace is not resolved yet');
       // Deliberately no `parent` and no `prompt`: a top-level steer without a first turn.
       // `clearInheritedParent` (fresh only) detaches a link inherited from the
       // calling agent; plan/apply keeps failing closed with PARENT VIOLATION.

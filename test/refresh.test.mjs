@@ -631,10 +631,10 @@ test('fresh preserves a live model that differs from the legacy slot profile', a
 
 // ------------------------------------------------------- planner integration
 
-function planDiscovery(labelled, { legacy = [], scopeId = 'notes' } = {}) {
+function planDiscovery(labelled, { legacy = [], scopeId = 'notes', enrolled = true } = {}) {
   const ws = {
     id: 'wks_main', projectId: 'prj_1', title: 'Main', name: 'Main', workspaceDirectory: '/p/notes', workspaceKind: 'local_checkout',
-    metadata: { [METADATA_KEY]: { main: true, activeSteer: 'A', epoch: 1, scope: { id: scopeId, kind: 'dir', locator: '/p/notes' } } },
+    metadata: enrolled ? { [METADATA_KEY]: { main: true, activeSteer: 'A', epoch: 1, scope: { id: scopeId, kind: 'dir', locator: '/p/notes' } } } : {},
     createdAt: '2026-11-24T00:00:00.000Z',
   };
   return {
@@ -666,9 +666,9 @@ test('planner applies sensitive scope admission before creating steers', () => {
   config.profiles.standard.sensitive = true;
   config.profiles.cheap.sensitive = true;
   for (const isPrivate of [false, true, undefined]) {
-    const discovery = planDiscovery([]);
+    const discovery = planDiscovery([], { enrolled: false });
     discovery.github.fork.repo = { private: isPrivate };
-    const plan = planRepository(discovery, config, { slots: ['A'], legacyEnrollment: true });
+    const plan = planRepository(discovery, config);
     if (isPrivate === false) {
       assert.equal(plan.ops.find((op) => op.key === 'steer.A').params.config.provider, 'codex/gpt-6.2-sol');
     } else {
@@ -682,16 +682,15 @@ test('planner apply rejects a sensitive creation if public evidence changes', as
   const config = structuredClone(CONFIG);
   config.profiles.standard.sensitive = true;
   config.profiles.cheap.sensitive = true;
-  const discovery = planDiscovery([]);
+  const discovery = planDiscovery([], { enrolled: false });
   discovery.github.fork.repo = { private: false };
-  const options = { slots: ['A'], legacyEnrollment: true };
-  const planned = planRepository(discovery, config, options);
-  const authorization = createAuthorization([planned], config, { entries: ['notes'], slots: ['A'] });
+  const planned = planRepository(discovery, config);
+  const authorization = createAuthorization([planned], config, { entries: ['notes'] });
   discovery.github.fork.repo.private = true;
   let executions = 0;
   await assert.rejects(applyPlans({
     authorization, config, confirm: authorization.hash,
-    runPlans: async () => [planRepository(discovery, config, options)],
+    runPlans: async () => [planRepository(discovery, config)],
     execute: async () => { executions++; },
   }), /State changed since the dry-run/);
   assert.equal(executions, 0);
@@ -702,9 +701,9 @@ test('planner skips exhausted profiles and leaves the account choice to ZeroSub'
     { id: 'full', family: 'codex', exhausted: true, windows: [] },
     { id: 'room', family: 'muse', exhausted: false, windows: [], maxUsedPct: 20 },
   ] };
-  const discovery = planDiscovery([]);
+  const discovery = planDiscovery([], { enrolled: false });
   discovery.github.fork.repo = { private: false };
-  const plan = planRepository(discovery, CONFIG, { slots: ['A'], zerosub, legacyEnrollment: true });
+  const plan = planRepository(discovery, CONFIG, { zerosub });
   const create = plan.ops.find((op) => op.key === 'steer.A');
   assert.equal(create.params.config.provider, 'muse/muse-spark-1.3-contributor');
   assert.equal(create.params.metadata, undefined);
@@ -744,9 +743,9 @@ test('planner and executor use the configured exhaustion threshold, including re
     { id: 'near', family: 'codex', exhausted: false, windows: [], maxUsedPct: 92 },
     { id: 'room', family: 'muse', exhausted: false, windows: [], maxUsedPct: 20 },
   ] };
-  const discovery = planDiscovery([]);
+  const discovery = planDiscovery([], { enrolled: false });
   discovery.github.fork.repo = { private: false };
-  const plan = planRepository(discovery, config, { slots: ['A'], zerosub: state, legacyEnrollment: true });
+  const plan = planRepository(discovery, config, { zerosub: state });
   assert.equal(plan.ops.find((op) => op.key === 'steer.A').params.config.provider, 'muse/muse-spark-1.3-contributor');
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
@@ -883,7 +882,7 @@ test('apply permits account changes since preview but still executes the authori
     workspaceId: 'ws', idempotencyKey: 'key', labels: { [LABEL.slot]: 'A' },
     metadata: { 'zerosub.account': 'preview' },
   } };
-  const plan = { repo: REPO, status: 'pending', ops: [op], conflicts: [] };
+  const plan = { repo: REPO, enrollment: 'live-v2', status: 'pending', ops: [op], conflicts: [] };
   const auth = createAuthorization([plan], CONFIG, { entries: [REPO] });
   let created = false;
   const result = await applyPlans({

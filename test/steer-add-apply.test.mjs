@@ -10,7 +10,6 @@ import {
   SteerAddRecovery,
   SteerAddStale,
 } from '../plugin/server/core/steer-add.mjs';
-import { buildSteerCreate } from '../plugin/server/core/steer-create.mjs';
 import { normalizeZerosubState } from '../plugin/server/core/zerosub.mjs';
 
 const NOW = Date.parse('2026-11-24T12:00:00Z');
@@ -227,27 +226,6 @@ test('apply after the creation returns the matching live steer', async () => {
   assert.equal(viaReceipt.agentId, 'agent-C-new');
   assert.equal(viaReceipt.reused, true);
   assert.equal(calls.length, 0);
-});
-
-test('legacy preview can replay a completed g1 receipt and cannot start creation', async () => {
-  const spec = 'beta';
-  const plan = planSteerAdd(CONFIG, PROVIDERS, LIVE, { ...BASE, spec });
-  const { generation, epoch, settingsRevision, ...legacyIdentity } = plan.fingerprintInput;
-  const { idempotencyKey } = buildSteerCreate({
-    keyScope: SCOPE, repo: SCOPE, scopeId: SCOPE, slot: 'C', workspaceId: WORKSPACE,
-    profile: plan.profile, keyParts: ['steer', 'C', 'g1'],
-  });
-  const receipt = { idempotencyKey, phase: 'completed', agentId: 'agent-C-new' };
-  const { calls, execute } = executor();
-  const args = { ...BASE, spec, fingerprint: fp(legacyIdentity), fingerprintOf: fp, execute };
-  await assert.rejects(applySteerAdd(CONFIG, PROVIDERS, LIVE, { ...args, lookupReceipt: noReceipt }), SteerAddStale);
-  assert.equal(calls.length, 0);
-  const lookupReceipt = async (_, key) => key === idempotencyKey ? receipt : null;
-  const result = await applySteerAdd(CONFIG, PROVIDERS, LIVE, { ...args, lookupReceipt });
-  assert.equal(result.reused, true);
-  assert.equal(calls[0].params.idempotencyKey, idempotencyKey);
-  const archived = { ...liveSteer('C', { id: receipt.agentId, provider: 'fake-y', model: 'y1' }), archivedAt: '2026-11-24T10:00:00Z' };
-  await assert.rejects(applySteerAdd(CONFIG, PROVIDERS, [...LIVE, archived], { ...args, lookupReceipt }), /Something changed since the steer-add preview/);
 });
 
 test('apply stops recovery on ambiguous or failed receipts', async () => {

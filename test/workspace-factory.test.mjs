@@ -253,9 +253,9 @@ function fakePaseoCli(world) {
 }
 
 /** Simulated `creation.subscribe` lookup over the fake daemon receipts. */
-function fakeLookup(world) {
+function fakeLookup(world, { record = true } = {}) {
   return async (kind, key) => {
-    world.calls.push(['receipt.lookup', kind, key]);
+    if (record) world.calls.push(['receipt.lookup', kind, key]);
     if (world.hooks.lookupFails) throw new Error('socket closed');
     if (world.hooks.receiptOverride?.[key] !== undefined) return world.hooks.receiptOverride[key];
     if (!world.receipts.has(key)) return null;
@@ -285,17 +285,20 @@ async function plan(world, entries = [FIRMWARE], options = {}) {
 }
 
 function executorsFor(world) {
-  return createExecutors({ client: fakeClient(world), paseoCli: fakePaseoCli(world), lock: testLock });
+  return createExecutors({
+    client: fakeClient(world), paseoCli: fakePaseoCli(world), lock: testLock,
+    lookupReceipt: fakeLookup(world, { record: false }),
+  });
 }
 
-async function authorize(world, entries = [FIRMWARE], { config = CONFIG, adopt = {}, adoptWorker = {}, slots, legacyEnrollment = false, enrollmentVersion } = {}) {
-  const plans = await runnerFor(world, config).runPlans(entries, { adopt, adoptWorker, slots, legacyEnrollment, enrollmentVersion });
-  return createAuthorization(plans, config, { entries, adopt, adoptWorker, slots });
+async function authorize(world, entries = [FIRMWARE], { config = CONFIG, adopt = {}, adoptWorker = {}, slots, enrollmentVersion, creationId } = {}) {
+  const plans = await runnerFor(world, config).runPlans(entries, { adopt, adoptWorker, slots, enrollmentVersion, creationId });
+  return createAuthorization(plans, config, { entries, adopt, adoptWorker, slots, creationId });
 }
 
 /** Dry-run + confirm + apply; `tamper` rewrites what rediscovery observes. */
-async function apply(world, entries = [FIRMWARE], { config = CONFIG, adopt = {}, adoptWorker = {}, slots, legacyEnrollment, journal, authorization, progress, tamper, execute } = {}) {
-  const auth = authorization ?? (await authorize(world, entries, { config, adopt, adoptWorker, slots, legacyEnrollment }));
+async function apply(world, entries = [FIRMWARE], { config = CONFIG, adopt = {}, adoptWorker = {}, slots, journal, authorization, progress, tamper, execute } = {}) {
+  const auth = authorization ?? (await authorize(world, entries, { config, adopt, adoptWorker, slots }));
   const runner = runnerFor(world, config);
   return applyPlans({
     authorization: auth, config, confirm: auth.hash, progress, journal, lookupReceipt: fakeLookup(world),
@@ -588,34 +591,25 @@ test('steer outside the main workspace and duplicate slot labels are conflicts',
   assert.deepEqual(p.conflicts.map((c) => c.key).sort(), ['steer.C', 'workspace.main']);
 });
 
-test('archived steer slot is recreated under a new idempotency generation', async () => {
-  const world = makeWorld();
-  const { steers } = provisioned(world);
-  steers.B.archivedAt = '2026-11-01';
-  const [p] = await plan(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true, creationId: 'confirmed-plan' });
-  assert.deepEqual(keys(p), ['steer.B']);
-  assert.match(p.ops[0].params.idempotencyKey, /:steer:B:confirmed-plan:[0-9a-f]{10}$/);
-});
-
-test('profiles are validated against the live provider catalog per slot', async () => {
+test('initial enrollment falls back when a preferred profile fails catalog validation', async () => {
   const world = makeWorld();
   githubMain(world);
-  world.providers.find((e) => e.provider === 'muse').modes = [{ id: 'onRequest' }];
-  const [p] = await plan(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
-  assert.deepEqual(p.conflicts.map((c) => c.key), [], 'slot B falls back to the next startable profile instead of conflicting');
-  assert.ok(p.notes.some((n) => /Steer B: profile "muse" is not startable.*mode "allowAll" is not available.*using fallback "agy"/.test(n)), `fallback note names the reason and the fallback: ${JSON.stringify(p.notes)}`);
-  assert.equal(p.ops.find((o) => o.key === 'steer.B').params.config.provider, 'antigravity/gemini-3.8-flash-high');
-  assert.ok(keys(p).includes('steer.A') && keys(p).includes('steer.C'));
+  const config = { ...CONFIG, steers: { ...CONFIG.steers, priority: ['muse', 'agy'] } };
+  world.providers.find((entry) => entry.provider === 'muse').modes = [{ id: 'onRequest' }];
+  const [p] = await plan(world, [FIRMWARE], { config });
+  assert.deepEqual(p.conflicts, []);
+  assert.ok(p.notes.some((note) => /Skipped coordinator profile "muse".*mode "allowAll" is not available/.test(note)));
+  assert.equal(p.ops.find((op) => op.key === 'steer.A').params.config.provider, 'antigravity/gemini-3.8-flash-high');
 });
 
-test('steer slots conflict with the tried reasons only when no fallback is startable', async () => {
+test('initial enrollment reports the tried reasons when no coordinator route is startable', async () => {
   const world = makeWorld();
   githubMain(world);
-  for (const e of world.providers) e.modes = [];
-  const [p] = await plan(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
+  for (const entry of world.providers) entry.modes = [];
+  const [p] = await plan(world);
   assert.equal(p.status, 'conflict');
-  assert.deepEqual(p.conflicts.map((c) => c.key).sort(), ['steer.A', 'steer.B', 'steer.C']);
-  assert.match(p.conflicts.find((c) => c.key === 'steer.B').reason, /Profile "muse" for Steer B is not startable.*no fallback available; tried/);
+  assert.deepEqual(keys(p), []);
+  assert.match(p.conflicts.find((c) => c.key === 'steer.A').reason, /No coordinator profile is startable.*tried .*"sol".*"muse".*"agy"/);
 });
 
 test('role is independent of provider: a different slot assignment only changes the profile', async () => {
@@ -702,41 +696,25 @@ test('apply enrolls end to end, verifies parent freedom, and a rerun is a no-op'
   assert.equal(world.workspaces.length, 1);
 });
 
-test('failure mid-way stops the repo; the next run continues with only the missing steps', async () => {
+test('a confirmed enrollment resumes after authority recording fails', async () => {
   const world = makeWorld();
-  githubMain(world);
-  world.hooks.failCreate = (opts) => opts.title === 'Steer B';
-  const first = await apply(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
-  assert.equal(first.report[0].status, 'failed');
-  assert.match(first.report[0].error, /Steer B/);
-  assert.deepEqual(first.report[0].executed.map((e) => e.key), ['workspace.main.adopt', 'steer.A']);
-  delete world.hooks.failCreate;
-  const second = await apply(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
-  assert.deepEqual(second.report[0].executed.map((e) => e.key), ['steer.B', 'steer.C']);
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'A').length, 1, 'no duplicate Steer A');
-});
-
-test('recovery resumes the same confirmed legacy default plan with its stored progress', async () => {
-  const world = makeWorld();
-  githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { legacyEnrollment: true });
-  assert.equal(authorization.slots, undefined);
-  assert.equal(authorization.plans[0].enrollment, undefined);
+  const ws = githubMain(world);
+  const authorization = await authorize(world, [FIRMWARE], { creationId: 'confirmed-plan' });
+  assert.equal(authorization.plans[0].enrollment, 'live-v2');
+  const create = authorization.plans[0].ops[0];
+  assert.equal(create.params.workspaceId, ws.id);
+  assert.match(create.params.idempotencyKey, /:steer:A:confirmed-plan:[0-9a-f]{10}$/);
   const progress = memoryProgress();
-  world.hooks.failCreate = (opts) => opts.title === 'Steer B';
-  const first = await apply(world, [FIRMWARE], { authorization, progress });
+  const first = await apply(world, [FIRMWARE], { authorization, progress, execute: dyingAt(world, 'workspace.main.adopt', { before: true }) });
   assert.equal(first.report[0].status, 'failed');
-  delete world.hooks.failCreate;
+  assert.deepEqual(first.report[0].executed.map((entry) => entry.key), ['steer.A']);
   const resumed = await apply(world, [FIRMWARE], { authorization, progress });
   assert.equal(resumed.report[0].status, 'complete', resumed.report[0].error);
-  assert.deepEqual(resumed.report[0].executed.map((e) => e.key), ['steer.B', 'steer.C']);
-  const wsId = world.workspaces[0].id;
-  assert.ok(world.agents.every((a) => a.workspaceId === wsId), 'steers land in the adopted workspace');
-  const keys = world.calls.filter((c) => c[0] === 'agent.create').map((c) => c[1].idempotencyKey);
-  const authorizedKeys = authorization.plans[0].ops.filter((o) => o.kind === 'paseo.agent.create').map((o) => o.params.idempotencyKey);
-  assert.ok(keys.every((k) => authorizedKeys.includes(k)), 'executed with the authorized idempotency keys');
-  // the old confirmation without its progress cannot be reused on the changed state
-  await assert.rejects(apply(world, [FIRMWARE], { authorization: structuredClone(authorization), progress: memoryProgress() }), /State changed since the dry-run/);
+  assert.deepEqual(resumed.report[0].executed.map((entry) => entry.key), ['workspace.main.adopt']);
+  assert.equal(ws.metadata[METADATA_KEY].activeAgentId, world.agents[0].id);
+  const requests = world.calls.filter(([kind]) => kind === 'agent.create').map(([, request]) => request);
+  assert.deepEqual(requests.map(({ idempotencyKey }) => idempotencyKey), [create.params.idempotencyKey]);
+  await assert.rejects(apply(world, [FIRMWARE], { authorization }), /State changed since the dry-run/);
 });
 
 test('a parent appearing on a created steer is detected and stops apply', async () => {
@@ -764,13 +742,11 @@ test('an operation that was not confirmed aborts apply', async () => {
 });
 
 /** Applies with one observed field altered after the start check; nothing must be written. */
-async function applyWithObservedChange(mutate, { prepare } = {}) {
+async function applyWithObservedChange(mutate) {
   const world = makeWorld();
   githubMain(world);
-  if (prepare) prepare(world);
   let step = 0;
   const result = await apply(world, [FIRMWARE], {
-    slots: ['A', 'B', 'C'], legacyEnrollment: true,
     tamper: (plans) => {
       if (step++ > 0) mutate(plans[0]);
       return plans;
@@ -781,19 +757,20 @@ async function applyWithObservedChange(mutate, { prepare } = {}) {
 
 test('rediscovered parameters never extend the authorization (metadata, config, repo, kind)', async () => {
   const cases = [
-    ['adopt metadata', (p) => (p.ops[0].params.metadata[METADATA_KEY].activeSteer = 'C'), /metadata differs/, 0],
-    ['steer scope', (p) => (p.ops.find((o) => o.key === 'steer.A').params.labels['wsf.scope'] = 'evil'), /labels differs/, 1],
+    ['adopt metadata', (p) => {
+      const op = p.ops.find((op) => op.kind === 'paseo.workspace.metadata');
+      if (op) op.params.metadata[METADATA_KEY].activeSteer = 'C';
+    }, /metadata differs/, 1],
+    ['steer scope', (p) => (p.ops.find((o) => o.key === 'steer.A').params.labels['wsf.scope'] = 'evil'), /labels differs/, 0],
     ['repository identity', (p) => (p.repo = 'example-owner/other'), /identity changed/, 0],
-    ['operation kind', (p) => (p.ops[0].kind = 'paseo.agent.create'), /kind paseo.agent.create instead of paseo.workspace.metadata/, 0],
+    ['operation kind', (p) => (p.ops[0].kind = 'paseo.workspace.metadata'), /kind paseo.workspace.metadata instead of paseo.agent.create/, 0],
   ];
-  for (const [name, mutate, expected, adopted] of cases) {
+  for (const [name, mutate, expected, creates] of cases) {
     const { world, report } = await applyWithObservedChange(mutate);
     assert.equal(report.status, 'failed', name);
     assert.match(report.error, expected, name);
-    // The adoption may have run before the tampered steer was observed, but
-    // no agent is ever created from rediscovered parameters.
-    assert.equal(world.calls.filter((c) => c[0] === 'workspace.setMetadata').length, adopted, `${name}: adoption writes`);
-    assert.equal(world.calls.filter((c) => c[0] === 'agent.create').length, 0, `${name}: no agent created`);
+    assert.equal(world.calls.filter((c) => c[0] === 'workspace.setMetadata').length, 0, `${name}: no metadata written`);
+    assert.equal(world.calls.filter((c) => c[0] === 'agent.create').length, creates, `${name}: only authorized creates ran`);
   }
 });
 
@@ -832,43 +809,56 @@ test('retired bulk-provisioning kinds are refused with a clear message (K13)', a
   await assert.rejects(execute({ key: 'bogus.x', kind: 'bogus.kind', params: {} }, CONFIG), /No executor for bogus.kind/);
 });
 
-test('adopting a legacy steer re-checks the agent before labelling', async () => {
-  const world = makeWorld();
-  const ws = addWorkspace(world, { path: '/p/x', title: 'Main' });
-  const agent = addAgent(world, { title: 'Steer A', workspaceId: ws.id, labels: { [PARENT_LABEL]: 'late-parent' } });
-  await assert.rejects(executorsFor(world)({ kind: 'paseo.agent.adopt', params: { agentId: agent.id, labels: { [LABEL.role]: 'steer' } } }, CONFIG), /has parent late-parent/);
-  const restricted = addAgent(world, { title: 'Steer B', workspaceId: ws.id, provider: 'muse' });
-  await assert.rejects(executorsFor(world)({ kind: 'paseo.agent.adopt', params: { agentId: restricted.id, labels: { [LABEL.role]: 'steer' } } }, CONFIG), /require a public repository/);
-  assert.equal(world.calls.filter((c) => c[0] === 'paseo').length, 0);
-});
-
-test('apply aborted after the daemon already created a steer resumes without a duplicate', async () => {
+test('stored plans with retired enrollment versions are refused before rediscovery or progress access', async () => {
   const world = makeWorld();
   githubMain(world);
-  world.hooks.dropResponseAfterCreate = (opts) => opts.title === 'Steer B';
-  const first = await apply(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
-  assert.equal(first.report[0].status, 'failed');
-  assert.match(first.report[0].error, /socket closed/);
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1, 'the daemon did create Steer B');
-  delete world.hooks.dropResponseAfterCreate;
-  const second = await apply(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
-  assert.deepEqual(second.report[0].executed.map((e) => e.key), ['steer.C']);
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1);
+  const entries = [FIRMWARE];
+  const [preview] = await plan(world);
+  const unexpected = () => assert.fail('refusal must precede discovery, execution and progress access');
+  for (const enrollment of [undefined, 'live', 'unknown']) {
+    const stored = { ...preview, enrollment };
+    if (enrollment === undefined) delete stored.enrollment;
+    const authorization = createAuthorization([stored], CONFIG, { entries });
+    await assert.rejects(applyPlans({
+      authorization, config: CONFIG, confirm: authorization.hash,
+      runPlans: unexpected, execute: unexpected, lookupReceipt: unexpected,
+      progress: { load: unexpected, save: unexpected },
+    }), (error) => error instanceof ApplyRefused && /retired or unsupported enrollment version.*run a new dry-run/.test(error.message));
+  }
+});
+
+test('live adoption rechecks late parent links and provider restrictions before labelling', async () => {
+  const world = makeWorld();
+  world.repos[FIRMWARE].private = true;
+  const ws = githubMain(world);
+  const agent = addAgent(world, { title: 'Steer A', workspaceId: ws.id, provider: 'codex', model: 'gpt-6.2-sol' });
+  const [preview] = await plan(world, [FIRMWARE], { adopt: { '*': { A: agent.id } } });
+  assert.equal(preview.status, 'pending', JSON.stringify(preview.conflicts));
+  const adopt = preview.ops.find((op) => op.kind === 'paseo.agent.adopt');
+  const execute = executorsFor(world);
+
+  agent.labels[PARENT_LABEL] = 'late-parent';
+  await assert.rejects(execute(adopt, CONFIG), /has parent late-parent/);
+  delete agent.labels[PARENT_LABEL];
+  agent.provider = 'muse';
+  await assert.rejects(execute(adopt, CONFIG), /restricted to public code; scope visibility is private/);
+  assert.equal(world.calls.filter((c) => c[0] === 'paseo').length, 0);
 });
 
 test('changed config after an aborted create uses a new key instead of a key conflict', async () => {
   const world = makeWorld();
   githubMain(world);
-  world.hooks.failCreate = (opts) => opts.title === 'Steer B';
-  await apply(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
+  world.hooks.failCreate = (opts) => opts.title === 'Steer A';
+  const failed = await apply(world);
+  assert.match(failed.report[0].error, /simulated failure creating Steer A/);
   delete world.hooks.failCreate;
   const config = structuredClone(CONFIG);
-  config.profiles.muse.mode = 'onRequest';
-  const [before] = await plan(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
-  const [after] = await plan(world, [FIRMWARE], { config, slots: ['A', 'B', 'C'], legacyEnrollment: true });
-  const keyOf = (p) => p.ops.find((o) => o.key === 'steer.B').params.idempotencyKey;
+  config.profiles.sol.thinking = 'low';
+  const [before] = await plan(world, [FIRMWARE]);
+  const [after] = await plan(world, [FIRMWARE], { config });
+  const keyOf = (p) => p.ops.find((o) => o.key === 'steer.A').params.idempotencyKey;
   assert.notEqual(keyOf(before), keyOf(after));
-  const { report } = await apply(world, [FIRMWARE], { config, slots: ['A', 'B', 'C'], legacyEnrollment: true });
+  const { report } = await apply(world, [FIRMWARE], { config });
   assert.equal(report[0].status, 'complete', report[0].error);
 });
 
@@ -1361,14 +1351,14 @@ function dyingAt(world, key, { before = false } = {}) {
 async function crashAfterSteerCreate() {
   const world = makeWorld();
   githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { legacyEnrollment: true });
+  const authorization = await authorize(world);
   const progress = memoryProgress();
-  const first = await apply(world, [FIRMWARE], { authorization, progress, execute: dyingAt(world, 'steer.B') });
+  const first = await apply(world, [FIRMWARE], { authorization, progress, execute: dyingAt(world, 'steer.A') });
   assert.equal(first.report[0].status, 'failed');
-  assert.equal(progress.load().results[FIRMWARE]?.['steer.B'], undefined, 'result was not stored');
-  assert.ok(progress.load().attempted.includes(`${FIRMWARE}#steer.B`), 'the attempt was recorded');
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1, 'the daemon did create it');
-  const key = authorization.plans[0].ops.find((o) => o.key === 'steer.B').params.idempotencyKey;
+  assert.equal(progress.load().results[FIRMWARE]?.['steer.A'], undefined, 'result was not stored');
+  assert.ok(progress.load().attempted.includes(`${FIRMWARE}#steer.A`), 'the attempt was recorded');
+  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'A').length, 1, 'the daemon did create it');
+  const key = authorization.plans[0].ops.find((o) => o.key === 'steer.A').params.idempotencyKey;
   return { world, authorization, progress, key };
 }
 
@@ -1377,13 +1367,13 @@ test('crash after steer create: resume recovers the id from the daemon receipt, 
   const events = [];
   const resumed = await apply(world, [FIRMWARE], { authorization, progress, journal: (e) => events.push(e) });
   assert.equal(resumed.report[0].status, 'complete', resumed.report[0].error);
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1, 'no duplicate steer');
+  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'A').length, 1, 'no duplicate steer');
   const recovered = events.filter((e) => e.event === 'recovered');
   assert.equal(recovered.length, 1);
-  assert.equal(recovered[0].key, 'steer.B');
+  assert.equal(recovered[0].key, 'steer.A');
   assert.equal(recovered[0].output.via, 'receipt');
   assert.deepEqual(world.calls.filter((c) => c[0] === 'receipt.lookup').map((c) => c.slice(1)), [['agent', key]]);
-  const creates = world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer B').map((c) => c[1]);
+  const creates = world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer A').map((c) => c[1]);
   assert.equal(creates.length, 2, 'original plus one identical confirmation');
   assert.deepEqual(creates[1], creates[0], 'same request, same key');
 });
@@ -1409,14 +1399,14 @@ test('crash recovery stops safely when the receipt is missing, unknown, failed, 
 test('request that never reached the daemon: an identical-looking foreign steer is not adopted', async () => {
   const world = makeWorld();
   githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { legacyEnrollment: true });
+  const authorization = await authorize(world);
   const progress = memoryProgress();
-  const first = await apply(world, [FIRMWARE], { authorization, progress, execute: dyingAt(world, 'steer.B', { before: true }) });
+  const first = await apply(world, [FIRMWARE], { authorization, progress, execute: dyingAt(world, 'steer.A', { before: true }) });
   assert.equal(first.report[0].status, 'failed');
-  addAgent(world, { title: 'Steer B', provider: 'muse', model: 'muse-spark-1.3-contributor', workspaceId: world.workspaces[0].id, labels: { [LABEL.repo]: FIRMWARE, [LABEL.role]: 'steer', [LABEL.slot]: 'B' } }); // created by someone else
+  addAgent(world, { title: 'Steer A', provider: 'codex', model: 'gpt-6.2-sol', workspaceId: world.workspaces[0].id, labels: { [LABEL.repo]: FIRMWARE, [LABEL.role]: 'steer', [LABEL.slot]: 'A' } }); // created by someone else
   const resumed = await apply(world, [FIRMWARE], { authorization, progress });
   assert.match(resumed.report[0].error, /no receipt although discovery no longer lists it as pending/);
-  assert.equal(world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer B').length, 0, 'nothing re-sent without a receipt');
+  assert.equal(world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer A').length, 0, 'nothing re-sent without a receipt');
 });
 
 test('resume after a crash with a changed configuration is refused before any call', async () => {
@@ -1434,41 +1424,35 @@ test('resume after a crash with a changed configuration is refused before any ca
 async function attemptedWithoutArrival(key) {
   const world = makeWorld();
   githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { legacyEnrollment: true });
+  const authorization = await authorize(world);
   const progress = memoryProgress();
   await apply(world, [FIRMWARE], { authorization, progress, execute: dyingAt(world, key, { before: true }) });
   assert.ok(progress.load().attempted.includes(`${FIRMWARE}#${key}`));
   return { world, authorization, progress };
 }
 
-test('P0.1 steer.B still pending, no receipt: one first execution, never a blind repeat', async () => {
-  const { world, authorization, progress } = await attemptedWithoutArrival('steer.B');
-  const creates = () => world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer B').length;
+test('P0.1 steer.A still pending, no receipt: one first execution, never a blind repeat', async () => {
+  const { world, authorization, progress } = await attemptedWithoutArrival('steer.A');
+  const creates = () => world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer A').length;
   assert.equal(creates(), 0, 'the request never arrived');
   const events = [];
   const resumed = await apply(world, [FIRMWARE], { authorization, progress, journal: (e) => events.push(e) });
   assert.equal(resumed.report[0].status, 'complete', resumed.report[0].error);
-  assert.ok(events.some((e) => e.event === 'retry-allowed' && e.key === 'steer.B'));
+  assert.ok(events.some((e) => e.event === 'retry-allowed' && e.key === 'steer.A'));
   assert.equal(creates(), 1, 'exactly one create after the receipt showed nothing arrived');
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1);
+  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'A').length, 1);
 });
 
-test('P0.1 steer.B hidden after recovery: recovered, then still-pending refuses', async () => {
+test('P0.1 stale discovery still listing a recovered create cannot replay it', async () => {
   const { world, authorization, progress, key } = await crashAfterSteerCreate();
   const resumed = await apply(world, [FIRMWARE], {
     authorization, progress,
-    journal: (e) => {
-      // Right after the reconcile records B, the daemon hides the agent from
-      // discovery (its receipt stays): the next observation then disagrees.
-      if (e.event === 'recovered' && e.key === 'steer.B') {
-        world.agents = world.agents.filter((a) => a.labels[LABEL.slot] !== 'B');
-      }
-    },
+    tamper: ([current]) => [{ ...current, ops: authorization.plans[0].ops }],
   });
   assert.equal(resumed.report[0].status, 'failed');
   assert.match(resumed.report[0].error, /still pending after it ran/);
-  assert.equal(progress.load().results[FIRMWARE]['steer.B'].via, 'receipt', 'result recovered from the receipt first');
-  assert.equal(world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer B').length, 2, 'original + identical confirmation, no new object');
+  assert.equal(progress.load().results[FIRMWARE]['steer.A'].via, 'receipt', 'result recovered from the receipt first');
+  assert.equal(world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer A').length, 2, 'original + identical confirmation, no new object');
   assert.deepEqual(world.calls.filter((c) => c[0] === 'receipt.lookup').map((c) => c[2]), [key]);
 });
 
@@ -1477,73 +1461,53 @@ test('P0.1 already recorded steer: recovered before the next step, even with no 
   const resumed = await apply(world, [FIRMWARE], { authorization, progress });
   assert.equal(resumed.report[0].status, 'complete', resumed.report[0].error);
   const stored = progress.load().results[FIRMWARE];
-  delete stored['steer.B']; // lose it again after everything ran
+  delete stored['steer.A']; // lose it again after everything ran
   const lost = memoryProgress({ ...progress.load(), results: { [FIRMWARE]: stored } });
   const again = await apply(world, [FIRMWARE], { authorization, progress: lost });
   assert.equal(again.report[0].status, 'complete', again.report[0].error);
-  assert.equal(lost.load().results[FIRMWARE]['steer.B'].via, 'receipt');
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1);
+  assert.equal(lost.load().results[FIRMWARE]['steer.A'].via, 'receipt');
+  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'A').length, 1);
 });
 
-test('P0.1 outcomeUnknown or failed receipt for a pending steer.B: no replay', async () => {
+test('P0.1 outcomeUnknown or failed receipt for a pending steer.A: no replay', async () => {
   for (const receipt of [{ phase: 'failed', outcomeUnknown: true, error: 'agent_request_outcome_unknown' }, { phase: 'failed', error: 'provision failed' }, { phase: 'accepted' }]) {
-    const { world, authorization, progress } = await attemptedWithoutArrival('steer.B');
-    const key = authorization.plans[0].ops.find((o) => o.key === 'steer.B').params.idempotencyKey;
+    const { world, authorization, progress } = await attemptedWithoutArrival('steer.A');
+    const key = authorization.plans[0].ops.find((o) => o.key === 'steer.A').params.idempotencyKey;
     world.hooks.receiptOverride = { [key]: receipt };
     const resumed = await apply(world, [FIRMWARE], { authorization, progress });
     assert.equal(resumed.report[0].status, 'failed', JSON.stringify(receipt));
     assert.match(resumed.report[0].error, /Recovery stopped/);
-    assert.equal(world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer B').length, 0, 'no create at all');
+    assert.equal(world.calls.filter((c) => c[0] === 'agent.create' && c[1].title === 'Steer A').length, 0, 'no create at all');
   }
 });
 
-test('P0.1 progress without a prior attempt never adopts; agents are reconciled the same way', async () => {
+test('P0.1 progress without a prior attempt skips receipt recovery', async () => {
   // no attempt recorded: the run executes normally and never touches receipts
   const world = makeWorld();
   githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { legacyEnrollment: true });
+  const authorization = await authorize(world);
   const progress = memoryProgress({ hash: authorization.hash, started: true, results: {}, attempted: [] });
   const resumed = await apply(world, [FIRMWARE], { authorization, progress });
   assert.equal(resumed.report[0].status, 'complete', resumed.report[0].error);
   assert.equal(world.calls.filter((c) => c[0] === 'receipt.lookup').length, 0, 'no reconcile without an attempt');
-  assert.equal(world.agents.length, 3);
-  // steer created, result lost, discovery already sees it: receipt confirms, no duplicate
-  const crash = makeWorld();
-  githubMain(crash);
-  const auth = await authorize(crash, [FIRMWARE], { legacyEnrollment: true });
-  const prog = memoryProgress();
-  await apply(crash, [FIRMWARE], { authorization: auth, progress: prog, execute: dyingAt(crash, 'steer.B') });
-  const done = await apply(crash, [FIRMWARE], { authorization: auth, progress: prog });
-  assert.equal(done.report[0].status, 'complete', done.report[0].error);
-  assert.equal(crash.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1);
-  assert.equal(prog.load().results[FIRMWARE]['steer.B'].via, 'receipt');
-  // steer attempted, no receipt, but a steer for the slot is observed: refuse
-  const odd = makeWorld();
-  githubMain(odd);
-  const auth2 = await authorize(odd, [FIRMWARE], { legacyEnrollment: true });
-  const prog2 = memoryProgress();
-  await apply(odd, [FIRMWARE], { authorization: auth2, progress: prog2, execute: dyingAt(odd, 'steer.B', { before: true }) });
-  addAgent(odd, { title: 'Steer B', provider: 'muse', model: 'muse-spark-1.3-contributor', workspaceId: odd.workspaces[0].id, labels: { [LABEL.repo]: FIRMWARE, [LABEL.role]: 'steer', [LABEL.slot]: 'B' } });
-  const refused = await apply(odd, [FIRMWARE], { authorization: auth2, progress: prog2 });
-  assert.match(refused.report[0].error, /no receipt although discovery no longer lists it as pending/);
-});
+  assert.equal(world.agents.length, 1);});
 
 test('P0.1 defensive paths: contradicting observation and failed receipt lookup are refused', async () => {
   // no receipt, discovery lists the steer as pending yet reports a steer for the slot
   const odd = makeWorld();
   githubMain(odd);
-  const auth = await authorize(odd, [FIRMWARE], { legacyEnrollment: true });
+  const auth = await authorize(odd);
   const prog = memoryProgress();
-  await apply(odd, [FIRMWARE], { authorization: auth, progress: prog, execute: dyingAt(odd, 'steer.B', { before: true }) });
+  await apply(odd, [FIRMWARE], { authorization: auth, progress: prog, execute: dyingAt(odd, 'steer.A', { before: true }) });
   const res = await apply(odd, [FIRMWARE], {
     authorization: auth, progress: prog,
     tamper: (plans) => {
-      plans[0].observed.steers.B = 'agent-ghost';
+      plans[0].observed.steers.A = 'agent-ghost';
       return plans;
     },
   });
   assert.match(res.report[0].error, /no receipt but agent-ghost is observed/);
-  assert.equal(odd.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 0);
+  assert.equal(odd.agents.filter((a) => a.labels[LABEL.slot] === 'A').length, 0);
   // receipt lookup down during reconcile: nothing is repeated blindly
   const world = makeWorld();
   githubMain(world);
@@ -1590,7 +1554,7 @@ test('P0.2 apply lock across real processes; a replaced lock file stops apply be
 
   const world = makeWorld();
   githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { slots: ['A', 'B', 'C'], legacyEnrollment: true });
+  const authorization = await authorize(world);
   const real = executorsFor(world);
   const lockFile = join(dir, 'factory-apply.lock');
   const outcome = await withApplyLock(async (held) => {
@@ -1600,7 +1564,7 @@ test('P0.2 apply lock across real processes; a replaced lock file stops apply be
       runPlans: (l, o) => runner.runPlans(l, o),
       execute: async (op, cfg) => {
         const out = await real(op, cfg);
-        if (op.key === 'workspace.main.adopt') {
+        if (op.key === 'steer.A') {
           writeFile(`${lockFile}.new`, '');
           renameSync(`${lockFile}.new`, lockFile); // someone replaced the lock file
         }
@@ -1610,8 +1574,8 @@ test('P0.2 apply lock across real processes; a replaced lock file stops apply be
   }, { dir });
   assert.equal(outcome.report[0].status, 'failed');
   assert.match(outcome.report[0].error, /was replaced/);
-  assert.equal(world.calls.filter((c) => c[0] === 'workspace.setMetadata').length, 1, 'only the adoption ran');
-  assert.equal(world.calls.filter((c) => c[0] === 'agent.create').length, 0, 'nothing after the replacement');
+  assert.equal(world.calls.filter((c) => c[0] === 'workspace.setMetadata').length, 0, 'authority is never written');
+  assert.equal(world.calls.filter((c) => c[0] === 'agent.create').length, 1, 'only the authorized coordinator was created');
 
   // replaced before the very first operation: not even the adoption runs
   const fresh = makeWorld();
@@ -1656,8 +1620,9 @@ test('P1.1 repeated dry-run keeps the stored authorization and its createdAt; da
   assert.equal(JSON.parse(readFileSync(stored.file, 'utf8')).createdAt, first.createdAt);
   // begun apply with progress, then another dry-run of the same state, then recovery
   const progress = fileProgress(join(dir, `${first.hash}.progress.json`));
-  world.hooks.failCreate = (opts) => opts.title === 'Steer B';
-  await apply(world, [FIRMWARE], { authorization: kept.authorization, progress });
+  world.hooks.failCreate = (opts) => opts.title === 'Steer A';
+  const failed = await apply(world, [FIRMWARE], { authorization: kept.authorization, progress });
+  assert.equal(failed.report[0].status, 'failed');
   delete world.hooks.failCreate;
   assert.equal(storeAuthorization(dir, first, CONFIG).authorization.createdAt, first.createdAt);
   const resumed = await apply(world, [FIRMWARE], { authorization: JSON.parse(readFileSync(stored.file, 'utf8')), progress });
@@ -2148,30 +2113,4 @@ test('adoption executor refuses late workspace, runtime, role and authority chan
     await assert.rejects(executorsFor(world)(preview.ops[0], CONFIG), error);
     assert.equal(candidate.labels[LABEL.role], undefined);
   }
-});
-
-test('stored pre-priority explicit multi-slot authorization recovers its completed create receipt', async () => {
-  const world = makeWorld();
-  githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { slots: ['A', 'B'], legacyEnrollment: true });
-  const config = { ...CONFIG, steers: { ...CONFIG.steers, priority: ['sol'] } };
-  const progress = memoryProgress();
-  world.hooks.dropResponseAfterCreate = (options) => options.title === 'Steer B';
-  const failed = await apply(world, [FIRMWARE], { config, authorization, progress });
-  assert.match(failed.report[0].error, /socket closed/);
-  delete world.hooks.dropResponseAfterCreate;
-  const recovered = await apply(world, [FIRMWARE], { config, authorization, progress });
-  assert.equal(recovered.report[0].status, 'complete', recovered.report[0].error);
-  assert.equal(progress.load().results[FIRMWARE]['steer.B'].via, 'receipt');
-  assert.equal(world.agents.filter((a) => a.labels[LABEL.slot] === 'B').length, 1);
-});
-
-test('stored live enrollment v1 can still apply after the explicit enrollment cutover', async () => {
-  const world = makeWorld();
-  const ws = githubMain(world);
-  const authorization = await authorize(world, [FIRMWARE], { enrollmentVersion: 'live' });
-  assert.equal(authorization.plans[0].enrollment, 'live');
-  const { report } = await apply(world, [FIRMWARE], { authorization });
-  assert.equal(report[0].status, 'complete', report[0].error);
-  assert.equal(ws.metadata[METADATA_KEY].activeAgentId, world.agents[0].id);
 });

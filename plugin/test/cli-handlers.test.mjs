@@ -24,8 +24,6 @@ import { configureRuntime, runtime } from "../server/core/runtime.mjs";
 import { formatStatus, scopeCandidates } from "../server/core/scopes-view.mjs";
 import { resolveWorkerPick, workerListRows } from "../server/core/models.mjs";
 import { formatWorkersPruneText, formatWorkersText, workersReport, WORKERS_KEY } from "../server/core/supervision.mjs";
-import { buildSteerCreate } from "../server/core/steer-create.mjs";
-import { steerAddFingerprint } from "../shared/preview.ts";
 
 const ROOT = mkdtempSync(join(tmpdir(), "k12b-handlers-"));
 test.after(() => rmSync(ROOT, { recursive: true, force: true }));
@@ -1135,7 +1133,7 @@ test("steer add serializes competing confirmations and reuses an archived letter
   assert.equal(world.sent.length, 0);
 });
 
-test("steer add replays legacy pins and sends the recorded unpinned request for new receipts", async () => {
+test("steer add replays the recorded unpinned request from a completed receipt", async () => {
   const world = makeWorld();
   const paseo = fakePaseo(world);
   const settings = { read: async () => ({ status: "ready", revision: "r1", values: {
@@ -1147,38 +1145,31 @@ test("steer add replays legacy pins and sends the recorded unpinned request for 
   const readZerosub = async () => null;
   const preview = await handlers.previewSteerAdd({ workspaceId: MAIN, spec: "sol" },
     { paseo }, configLoader, settings, readZerosub);
-  const legacy = buildSteerCreate({
-    keyScope: preview.repo, repo: preview.repo, scopeId: preview.scope, slot: preview.slot,
-    workspaceId: MAIN, profile: CONFIG.profiles.sol, keyParts: ["steer", preview.slot, "g1"],
-  });
-  const oldFingerprint = steerAddFingerprint({
-    repo: preview.repo, scope: preview.scope, workspaceId: MAIN, slot: preview.slot, profile: "sol",
-    provider: preview.provider, model: preview.model, thinking: null, mode: "full-access", advisor: false,
-  });
-  const newKey = preview.text.match(/\[(wsf:[^\]]+)\]/)[1];
-  for (const [fingerprint, key, expectedMetadata] of [
-    [oldFingerprint, legacy.idempotencyKey, { "zerosub.account": "old-pin" }],
-    [preview.fingerprint, newKey, { [LABEL.steerRole]: "coordinator" }],
-  ]) {
-    // A completed receipt can be visible before the new tab appears in the list.
-    const agent = { id: "receipt-agent", workspaceId: MAIN, title: legacy.request.title, labels: legacy.request.labels,
-      provider: preview.provider, model: preview.model, metadata: { ...expectedMetadata, "zerosub.account": "old-pin" } };
-    const lookupReceipt = async (_, idempotencyKey) => idempotencyKey === key
-      ? { idempotencyKey, phase: "completed", agentId: agent.id, agent }
-      : null;
-    const writes = [];
-    world.createAgent = async (_, req) => {
-      writes.push(req);
-      assert.equal(req.idempotencyKey, key);
-      assert.deepEqual(req.metadata, expectedMetadata);
-      return { refresh: async () => ({ agent }) };
-    };
-    const result = await handlers.applySteerAddRpc({ workspaceId: MAIN, slot: preview.slot, spec: "sol", fingerprint,
-      revision: preview.revision, ...(fingerprint === preview.fingerprint ? { creationId: preview.creationId } : {}) }, { paseo }, configLoader, settings, { lookupReceipt, readZerosub });
-    assert.equal(result.reused, true);
-    assert.equal(result.agentId, agent.id);
-    assert.equal(writes.length, 1);
-  }
+  const key = preview.text.match(/\[(wsf:[^\]]+)\]/)[1];
+  const expectedMetadata = { [LABEL.steerRole]: "coordinator" };
+  // The receipt can be visible before the tab appears in the list.
+  const agent = {
+    id: "receipt-agent", workspaceId: MAIN, title: `Steer ${preview.slot}`,
+    labels: { [LABEL.repo]: preview.repo, [LABEL.scope]: preview.scope, [LABEL.role]: "steer", [LABEL.slot]: preview.slot },
+    provider: preview.provider, model: preview.model, metadata: { ...expectedMetadata, "zerosub.account": "routed-account" },
+  };
+  const lookupReceipt = async (_, idempotencyKey) => idempotencyKey === key
+    ? { idempotencyKey, phase: "completed", agentId: agent.id, agent }
+    : null;
+  const writes = [];
+  world.createAgent = async (_, req) => {
+    writes.push(req);
+    assert.equal(req.idempotencyKey, key);
+    assert.deepEqual(req.metadata, expectedMetadata);
+    return { refresh: async () => ({ agent }) };
+  };
+  const result = await handlers.applySteerAddRpc({
+    workspaceId: MAIN, slot: preview.slot, spec: "sol", fingerprint: preview.fingerprint,
+    revision: preview.revision, creationId: preview.creationId,
+  }, { paseo }, configLoader, settings, { lookupReceipt, readZerosub });
+  assert.equal(result.reused, true);
+  assert.equal(result.agentId, agent.id);
+  assert.equal(writes.length, 1);
 });
 
 test("workspace status counts queued wakes from completed workers", async () => {

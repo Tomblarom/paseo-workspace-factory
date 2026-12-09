@@ -235,12 +235,14 @@ test('2: scope-id plans ignore titles and honor --slots; unknown ids still fail'
 
   steers.B.archivedAt = '2026-01-01';
   const [narrowed] = await runnerFor(world).runPlans(['web'], { slots: ['A'] });
-  assert.deepEqual(keys(narrowed), [], 'unlisted slot B is not planned');
+  assert.deepEqual(keys(narrowed), [], 'the enrolled active slot is a no-op');
+  assert.equal(narrowed.status, 'complete', JSON.stringify(narrowed.conflicts));
   const [full] = await runnerFor(world).runPlans(['web']);
   assert.deepEqual(keys(full), []);
   assert.equal(full.status, 'complete', JSON.stringify(full.conflicts));
-  const [legacy] = await runnerFor(world).runPlans(['web'], { slots: ['A', 'B'], legacyEnrollment: true });
-  assert.match(legacy.conflicts.find((c) => c.key === 'steer.B').reason, /scope publicity is unknown; public scope required/);
+  const [multiple] = await runnerFor(world).runPlans(['web'], { slots: ['A', 'B'] });
+  assert.match(multiple.conflicts[0].reason, /--slots expects one live coordinator letter/);
+  assert.deepEqual(keys(multiple), []);
 
   await assert.rejects(() => runnerFor(world).runPlans(['no-such-scope']), /Not a GitHub repository/);
   const [missing] = await runnerFor(world).runPlans([{ workspace: 'wks_doesnotexist0001' }]);

@@ -75,20 +75,19 @@ function buildPlan(config, providerEntries, agents, members, target, {
   spec = null, thinking, mode, profile: profileOption,
   scopeId = null, workspaceId = null, repo = null, repoPublic = null, epoch = null, settingsRevision = null,
   quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub, creationId,
-}, legacy = false) {
+}) {
   const notes = [];
   const warnings = [];
   const effectiveScope = scopeId ?? repo;
   const effectiveRepo = repo ?? scopeId;
-  const legacyProfile = legacy ? config?.steers?.slots?.[target] : null;
   const specText = String(spec ?? '').trim();
   let selectionConfig = config;
-  let name = specText || legacyProfile || null;
+  let name = specText || null;
   let liveProviderPrivacy = false;
 
   if (specText.includes('/')) {
     const { provider, model } = parseProviderModel(specText);
-    name = String(profileOption ?? legacyProfile ?? `${provider}-${model}`).trim();
+    name = String(profileOption ?? `${provider}-${model}`).trim();
     if (!name) throw new Error('--profile must be a non-empty name');
     const existing = config.profiles?.[name];
     const built = buildCandidate(existing, provider, model, thinking, mode, { providerEntries, notes, profileName: name });
@@ -106,7 +105,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
   }
 
   const { advisorSlot, profile, skipped, zerosubAccount, earliestReset } = resolveSteerAdd(selectionConfig, providerEntries, {
-    profile: name, legacyPriority: legacy, usedProfiles: usedProfilesByLiveSteers(config, [...members.values()]),
+    profile: name, usedProfiles: usedProfilesByLiveSteers(config, [...members.values()]),
     repoPublic, liveProviderPrivacy, quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub,
   });
   if (!profile) {
@@ -119,18 +118,18 @@ function buildPlan(config, providerEntries, agents, members, target, {
   const profileName = profile.name;
   if (advisorSlot) notes.push(`Steer ${target} uses advisor profile "${profileName}" (advisor, never active)`);
   const effective = { provider: profile.provider, model: profile.model, thinking: profile.thinking ?? null, mode: profile.mode ?? null };
-  const generation = legacy ? null : creationId ?? generationFor(agents, workspaceId, target);
+  const generation = creationId ?? generationFor(agents, workspaceId, target);
   const steerRole = advisorSlot ? 'advisor' : 'coordinator';
   const { request, idempotencyKey } = buildSteerCreate({
     keyScope: effectiveRepo ?? 'scope', repo: effectiveRepo ?? '?',
     scopeId: effectiveScope ?? '?', slot: target, workspaceId: workspaceId ?? '?',
-    profile: effective, keyParts: legacy ? ['steer', target, 'g1'] : ['steer-add', target, generation],
-    metadata: legacy ? null : { [LABEL.steerRole]: steerRole },
+    profile: effective, keyParts: ['steer-add', target, generation],
+    metadata: { [LABEL.steerRole]: steerRole },
   });
   const op = {
     key: `steer.${target}`, kind: 'paseo.agent.create',
     summary: `Create top-level Steer ${target} (${effective.provider}/${effective.model}) without prompt`,
-    params: { ...request, steerRole, idempotencyKey, ...(legacy ? {} : { recordedCreationMetadata: true }) },
+    params: { ...request, steerRole, idempotencyKey, recordedCreationMetadata: true },
   };
   const detail = `${effective.provider}/${effective.model}`
     + (effective.thinking ? ` thinking ${effective.thinking}` : '')
@@ -138,7 +137,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
   const fingerprintInput = {
     kind: 'factory.steer.add', scope: effectiveScope, repo: effectiveRepo, workspaceId,
     slot: target, profile: profileName, ...effective, advisor: advisorSlot,
-    ...(legacy ? {} : { generation, epoch, settingsRevision }),
+    generation, epoch, settingsRevision,
   };
   return {
     slot: target, advisorSlot, profile, profileName, skipped, zerosubAccount, earliestReset,
@@ -205,19 +204,12 @@ export async function applySteerAdd(config, providerEntries, agents, args = {}) 
   const rest = occupant ? agents.filter((agent) => agent.id !== occupant.id) : agents;
 
   // A retry removes its prospective occupant from the observed generation.
-  // An older preview can only recover an existing g1 receipt.
   const target = requested ?? checkedTargetSlot(members, requested);
-  let plan = buildPlan(config, providerEntries, rest, members, target, args);
-  let legacy = false;
-  if (!plan.profile || fingerprintOf(plan.fingerprintInput) !== fingerprint) {
-    const old = requested ? buildPlan(config, providerEntries, rest, members, requested, args, true) : null;
-    if (!old?.profile || fingerprintOf(old.fingerprintInput) !== fingerprint) {
-      if (!plan.profile) throw blockedError(plan);
-      if (occupant) throw occupiedError(requested, occupant);
-      throw staleError();
-    }
-    plan = old;
-    legacy = true;
+  const plan = buildPlan(config, providerEntries, rest, members, target, args);
+  if (!plan.profile) throw blockedError(plan);
+  if (fingerprintOf(plan.fingerprintInput) !== fingerprint) {
+    if (occupant) throw occupiedError(requested, occupant);
+    throw staleError();
   }
 
   const key = plan.op.params.idempotencyKey;
@@ -241,7 +233,6 @@ export async function applySteerAdd(config, providerEntries, agents, args = {}) 
     }
   } else {
     if (occupant) throw occupiedError(plan.slot, occupant);
-    if (legacy) throw staleError();
     if (target !== nextFreeSlot(members)) throw staleError();
     checkActiveVacancy(plan.slot, args.activeSlot);
     const created = await execute(plan.op, config, { newCreation: true });

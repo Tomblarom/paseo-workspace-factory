@@ -207,7 +207,7 @@ export function workerListRows(config, providerEntries, selection) {
 
 /** Resolve a creation route from host priorities or one explicit profile. */
 export function resolveSteerAdd(config, providerEntries, {
-  profile = null, advisorSlot = false, legacyPriority = false, usedProfiles = [], repoPublic = null,
+  profile = null, advisorSlot = false, usedProfiles = [], repoPublic = null,
   quotaSnapshot = null, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct,
   profileHealth = null, now = Date.now(), zerosub = null, liveProviderPrivacy = false,
 } = {}) {
@@ -221,9 +221,7 @@ export function resolveSteerAdd(config, providerEntries, {
     advisor = isAdvisorProfile(config, name);
   } else {
     const priority = advisor ? config?.advisors?.priority : config?.steers?.priority;
-    const fallback = Object.keys(config?.profiles ?? {});
-    const legacySlots = legacyPriority ? slotOrder(config).map((slot) => config.steers.slots[slot]) : [];
-    names = priority ?? [...new Set([...legacySlots, ...fallback])];
+    names = priority ?? Object.keys(config?.profiles ?? {});
   }
   const { profile: picked, skipped, zerosubAccount } = resolveProfile(config, providerEntries, names, {
     role: 'steer', advisorSlot: advisor, usedProfiles, repoPublic, quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub, liveProviderPrivacy,

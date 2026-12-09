@@ -405,21 +405,6 @@ test('digit candidates get a plan note with the explicit --adopt form', async ()
   assert.match(note, new RegExp(`--adopt <slot>=${agent.id}`));
 });
 
-test('historical digit adoptions retain their original labels and detach operations', async () => {
-  const { world, agent } = legacyWorld('Steer 3');
-  const [adopted] = await plan(world, [FIRMWARE], { adopt: { '*': { B: agent.id } }, legacyEnrollment: true });
-  assert.equal(adopted.ops.find((o) => o.key === 'steer.B').kind, 'paseo.agent.adopt');
-  assert.equal(adopted.ops.find((o) => o.key === 'steer.B').params.agentId, agent.id);
-
-  const parented = legacyWorld('Steer 9');
-  parented.agent.labels = { 'paseo.parent-agent-id': 'agent-parent' };
-  const [refused] = await plan(parented.world, [FIRMWARE], { adopt: { '*': { A: parented.agent.id } }, legacyEnrollment: true });
-  assert.match(refused.conflicts.find((c) => c.key === 'steer.A').reason, /--detach/);
-  const [detached] = await plan(parented.world, [FIRMWARE], { adopt: { '*': { A: parented.agent.id } }, detach: true, legacyEnrollment: true });
-  assert.equal(detached.ops.find((o) => o.key === 'steer.A.detach').kind, 'agent.detach');
-  assert.equal(detached.ops.find((o) => o.key === 'steer.A').kind, 'paseo.agent.adopt');
-});
-
 // --------------------------------------- planner follow-up: case-insensitive scope.id
 
 test('scope.id clashes are case-insensitive against live scopes', async () => {
