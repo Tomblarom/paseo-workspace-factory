@@ -8,7 +8,7 @@ import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const briefs = await import("../server/steer-brief.ts");
-const { factorySteerBrief, factorySteerDelivery } = await import("../shared/factory.ts");
+const { factorySteerBrief } = await import("../shared/factory.ts");
 const { factorySteerMenuSettings } = await import("../shared/settings.ts");
 import { LABEL, METADATA_KEY } from "../server/core/paseo.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
@@ -130,10 +130,8 @@ test("factory.steer.brief requires the original ID and epoch for delivery", () =
   assert.throws(() => factorySteerBrief.input.parse({ workspaceId: "w", agentId: "a", action: "drop" }));
 });
 
-test("delivery contracts do not let a caller attest payload provenance", () => {
+test("the staged brief contract does not let a caller attest payload provenance", () => {
   const claimed = { sanitized: true, sourceProvider: "codex", purpose: "advisor" };
-  const delivery = { workspaceId: "w", agentId: "a", epoch: 3, text: "SYNTHETIC_PRIVATE_LOG" };
-  assert.deepEqual(factorySteerDelivery.input.parse({ ...delivery, ...claimed }), delivery);
   const staged = { workspaceId: "w", agentId: "a", action: "composer", stageId: "stage", epoch: 3, claimId: "claim" };
   assert.deepEqual(factorySteerBrief.input.parse({ ...staged, ...claimed }), staged);
 });

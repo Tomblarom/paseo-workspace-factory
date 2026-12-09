@@ -149,9 +149,6 @@ test("a live steer projects a warm row with identity and flags", () => {
     speed: null,
     sessionId: null,
     baseline: null,
-    confirmed: null,
-    settingsLocked: false,
-    settingsLockReason: null,
   });
 });
 
@@ -370,21 +367,6 @@ test("a live tuple that differs from a comparable baseline is a prefix break", (
   assert.equal(rows[0].warmth, "cold");
   assert.equal(rows[0].state, "cold");
   assert.match(rows[0].detail, /Settings changed/);
-});
-
-test("the feed flags the efficiency lock for warm steers", () => {
-  const rows = feed(
-    paseoState([agent("steer-a")], { entries: { "steer-a": { ...TURN } } }),
-    { settings: { ...CLEANUP_DEFAULTS, profile: "efficiency" } },
-  );
-  assert.equal(rows[0].settingsLocked, true);
-  assert.match(rows[0].settingsLockReason, /Maximum efficiency/);
-  const cold = feed(
-    paseoState([agent("steer-a")], { entries: { "steer-a": { lastTurnEndedAt: iso(NOW - 120 * MIN) } } }),
-    { settings: { ...CLEANUP_DEFAULTS, profile: "efficiency" } },
-  );
-  assert.equal(cold[0].settingsLocked, false);
-  assert.equal(cold[0].settingsLockReason, null);
 });
 
 test("rows sort by scope, slot and agent", () => {

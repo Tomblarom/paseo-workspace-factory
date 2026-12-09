@@ -2,7 +2,7 @@
 // it imports only the sibling cache reference, so plain node:test can use it
 // (tests register test/ts-resolve-hooks.mjs for the .js specifier). The
 // server sweep (server/cold-sweep.ts) applies the returned decision; the
-// client renders isCold/coldHintText results. Timeline fetching, locks,
+// client renders cold and fresh recommendations. Timeline fetching, locks,
 // metadata writes, and the timer live server-side.
 import {
   cacheAgeMs,
@@ -134,9 +134,7 @@ export type BootResumeReason = "open-turn" | "active-recent" | "recent";
  * reason: after a daemon restart nearly everything is closed. Marked when
  * (a) a turn was open at the restart, or (b) the steer's last turn ended less
  * than `recentHours` before the daemon start — the active steer (`active`)
- * and every other recently active steer alike. The reminder text differs
- * (see resumeReminderText), but the flag is the same. Advisors qualify only
- * under (a).
+ * and every other recently active steer alike. Advisors qualify only under (a).
  */
 export function bootResumeReason(args: {
   openTurn: boolean;
@@ -153,39 +151,6 @@ export function bootResumeReason(args: {
   if (!Number.isFinite(ended) || !Number.isFinite(started)) return null;
   if (started - ended >= args.recentHours * 3_600_000) return null;
   return args.active ? "active-recent" : "recent";
-}
-
-/**
- * Reminder text for a steer flagged with needsResume. The active steer (and
- * any advisor, which can never take over) keeps the short "Resume required ·
- * <reason>"; any other recently active steer is told who steered last and
- * that resuming here takes over coordination.
- */
-export function resumeReminderText(args: {
-  reasonLabel: string;
-  canFresh: boolean;
-  advisor: boolean;
-  activeSteer: string | null | undefined;
-}): { pill: string; title: string; body: string } {
-  const active = `Resume required · ${args.reasonLabel}`;
-  if (args.canFresh || args.advisor) return { pill: active, title: active, body: "" };
-  const who = args.activeSteer ? `Steer ${args.activeSteer}` : "Another steer";
-  return {
-    pill: `${who} coordinated last`,
-    title: `${who} coordinated last`,
-    body: "Continuing here makes this the active steer.",
-  };
-}
-
-/** Sidebar counter: attention rows that need resume AND belong to an active steer (canFresh). */
-export function countActiveResumeRows(
-  rows: readonly { reason?: string; canFresh?: boolean }[],
-): number {
-  return rows.filter(
-    (row) =>
-      (row.reason === "daemon-restart" || row.reason === "limit" || row.reason === "auth" || row.reason === "failed") &&
-      row.canFresh === true,
-  ).length;
 }
 
 /** True when the provider may be cleared during resume (E1 matrix). */
@@ -596,11 +561,6 @@ function formatIdle(idleMs: number): string {
   const hours = Math.floor(minutes / 60);
   if (hours < 48) return `${hours}h`;
   return `${Math.floor(hours / 24)}d`;
-}
-
-/** Short pill/panel line, e.g. "Idle chat · 350k · 2h". */
-export function coldHintText(contextTokens: number, idleMs: number): string {
-  return `Idle chat · ${Math.round(contextTokens / 1000)}k · ${formatIdle(idleMs)}`;
 }
 
 /** Short pill/panel line for a fresh recommendation, e.g. "Chat refresh recommended · 120k · 55m". */

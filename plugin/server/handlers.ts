@@ -30,9 +30,6 @@ import {
   factorySwitchPreview,
   factorySteerAdd,
   factorySteerAddPreview,
-  factorySteerSettings,
-  factorySteerSettingsPreview,
-  factorySteerSettingsRevert,
   factoryWorkerList,
   factoryWorkerPick,
   factoryWorkerStart,
@@ -123,8 +120,6 @@ import { withLock, workspaceLockName, withWorkspaceLock } from "./core/lock.mjs"
 import { readZerosubStateSafe, resolveZerosub, zerosubAccountAliases, type ZerosubSource } from "./zerosub-runtime.js";
 import { readZerosubState } from "./core/zerosub.mjs";
 import { filterStaleWorkerEvents, isExplicitScopeWorker } from "./worker-wakes.js";
-import { loadCatalog } from "./models-rpc.js";
-import { applySteerSettings, previewSteerSettings, revertSteerSettings } from "./steer-settings.js";
 import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 
 function workspaceIdFromAddress(address: string): string | null {
@@ -702,100 +697,6 @@ export async function deliverSteerBriefRpc(
   delivery?: SteerDeliveryDeps,
 ): Promise<any> {
   return deliverSteerBrief(paseo, input, delivery);
-}
-
-export interface SteerSettingsHandlerExtra {
-  getCleanupSettings?: () => Promise<any>;
-  getSupervisionSettings?: () => Promise<any>;
-  buildBrief?: (paseo: any, workspaceId: string, agentId: string) => Promise<string>;
-  getZerosub?: () => Promise<any>;
-}
-
-async function steerSettingsDeps(
-  loader: ConfigLoader,
-  extra?: SteerSettingsHandlerExtra,
-): Promise<{
-  loadCatalog: (paseo: any) => Promise<any[]>;
-  getCleanupSettings?: () => Promise<any>;
-  getConfig: () => Promise<any>;
-  getZerosub: () => Promise<any>;
-  quotaSnapshot: Record<string, any> | null;
-  poolSampledAtMs: number | null;
-  quotaSampleMinutes?: number;
-}> {
-  const supervision = extra?.getSupervisionSettings ? await extra.getSupervisionSettings().catch(() => null) : null;
-  const sampleMinutes = typeof supervision?.quotaSampleMinutes === "number" ? supervision.quotaSampleMinutes : undefined;
-  return {
-    loadCatalog: (paseo: any) => loadCatalog(paseo),
-    ...(extra?.getCleanupSettings ? { getCleanupSettings: extra.getCleanupSettings } : {}),
-    getConfig: () => loader.loadEffectiveConfig(),
-    getZerosub: extra?.getZerosub ?? readZerosubStateSafe,
-    quotaSnapshot: getQuotaSnapshot(),
-    poolSampledAtMs: getQuotaSampledAt(),
-    ...(sampleMinutes !== undefined ? { quotaSampleMinutes: sampleMinutes } : {}),
-  };
-}
-
-export async function previewSteerSettingsRpc(
-  input: RpcInput<typeof factorySteerSettingsPreview>,
-  { paseo }: PluginHandlerContext,
-  loader: ConfigLoader,
-  extra?: SteerSettingsHandlerExtra,
-): Promise<any> {
-  return previewSteerSettings(paseo, {
-    workspaceId: input.workspaceId,
-    agentId: input.agentId,
-    ...(input.model !== undefined ? { model: input.model } : {}),
-    ...(input.thinking !== undefined ? { thinking: input.thinking } : {}),
-    ...(input.speed !== undefined ? { speed: input.speed } : {}),
-  }, await steerSettingsDeps(loader, extra));
-}
-
-export async function applySteerSettingsRpc(
-  input: RpcInput<typeof factorySteerSettings>,
-  { paseo }: PluginHandlerContext,
-  loader: ConfigLoader,
-  extra?: SteerSettingsHandlerExtra,
-): Promise<any> {
-  const deps = await steerSettingsDeps(loader, extra);
-  return applySteerSettings(paseo, {
-    workspaceId: input.workspaceId,
-    agentId: input.agentId,
-    fingerprint: input.fingerprint,
-    route: input.route,
-    ...(input.model !== undefined ? { model: input.model } : {}),
-    ...(input.thinking !== undefined ? { thinking: input.thinking } : {}),
-    ...(input.speed !== undefined ? { speed: input.speed } : {}),
-    ...(input.deliver !== undefined ? { deliver: input.deliver } : {}),
-  }, {
-    ...deps,
-    buildBrief: extra?.buildBrief ?? createResumeBriefBuilder(loader, deps),
-    rewindClient: defaultCreateRewindClient,
-    configClient: defaultCreateRewindClient,
-  });
-}
-
-export async function revertSteerSettingsRpc(
-  input: RpcInput<typeof factorySteerSettingsRevert>,
-  { paseo }: PluginHandlerContext,
-  loader: ConfigLoader,
-  extra?: SteerSettingsHandlerExtra,
-): Promise<any> {
-  const deps = await steerSettingsDeps(loader, extra);
-  return revertSteerSettings(paseo, {
-    workspaceId: input.workspaceId,
-    agentId: input.agentId,
-    observed: {
-      provider: input.observed?.provider ?? null,
-      model: input.observed?.model ?? null,
-      thinking: input.observed?.thinking ?? null,
-      speed: input.observed?.speed ?? null,
-      sessionId: input.observed?.sessionId ?? null,
-    },
-  }, {
-    ...deps,
-    configClient: defaultCreateRewindClient,
-  });
 }
 
 export async function openHistory(

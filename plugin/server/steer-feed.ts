@@ -29,12 +29,6 @@ import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
 import { projectSteer, type SteerMembership } from "../shared/steer-state.js";
 import { steerRouteNames } from "../shared/model-label.js";
-import {
-  efficiencySettingsLock,
-  normalizeModel,
-  normalizeProvider,
-  normalizeThinking,
-} from "../shared/steer-settings.js";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -101,12 +95,6 @@ export interface SteerFeedRow {
   sessionId: string | null;
   /** Turn-end settings baseline from wsf.agents (step 4), null when none. */
   baseline: SettingsTupleRow | null;
-  /** Last Factory-confirmed settings tuple (step 4), null when none. */
-  confirmed: SettingsTupleRow | null;
-  /** Maximum efficiency locks settings changes on this steer (step 4). */
-  settingsLocked: boolean;
-  /** Short reason when locked, null otherwise. */
-  settingsLockReason: string | null;
 }
 
 export interface SteerFeedDeps {
@@ -202,18 +190,6 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
     const permissionNeeded =
       Array.isArray(agent.pendingPermissions) && agent.pendingPermissions.length > 0;
     const openTurn = liveOpenTurnOf(agent, entry, nowMs) !== null;
-    const confirmedRaw = asRecord(entry?.settingsConfirmed);
-    const confirmed = confirmedRaw &&
-        (typeof confirmedRaw.provider === "string" || typeof confirmedRaw.model === "string")
-      ? {
-        provider: normalizeProvider(confirmedRaw.provider),
-        model: normalizeModel(confirmedRaw.model),
-        thinking: normalizeThinking(confirmedRaw.thinking),
-        speed: typeof confirmedRaw.speed === "string" && confirmedRaw.speed.trim()
-          ? confirmedRaw.speed.trim().toLowerCase()
-          : null,
-      }
-      : null;
     const context = agentContextInputs(agent, entry, settings, deps.zerosub ?? null, nowMs, paseoState.providers);
     const { provider, model, lastTurnEndedAt, cleanedAfter, liveThinking, liveSpeed, liveSessionId, baseline } = context;
     const needsResume = isNeedsResumeReason(asRecord(entry?.needsResume)?.reason)
@@ -246,13 +222,6 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
       quotaSampleMinutes: deps.quotaSampleMinutes,
       warnPct,
       exhaustedPct,
-    });
-    const settingsLock = efficiencySettingsLock({
-      profile: settings.profile,
-      warmth: projection.warmth,
-      state: projection.state,
-      liveStatus: status,
-      openTurn,
     });
     let activeHolder: string | null = null;
     if (slot === reads.activeSteer) {
@@ -319,9 +288,6 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
       speed: liveSpeed,
       sessionId: liveSessionId,
       baseline,
-      confirmed,
-      settingsLocked: settingsLock.locked,
-      settingsLockReason: settingsLock.reason,
     });
   }
   rows.sort((a, b) =>

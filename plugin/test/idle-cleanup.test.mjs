@@ -14,7 +14,6 @@ const {
   PREVIOUS_SESSIONS_MAX,
   cleanupIdentity,
   cleanupInputOf,
-  coldHintText,
   decideCleanupAction,
   freshHintText,
   hasKeepContext,
@@ -241,13 +240,11 @@ test("already cleaned and opted-out agents are skipped", () => {
   );
 });
 
-test("isCold and coldHintText describe the C6 hint", () => {
+test("isCold requires a cold, large context", () => {
   assert.equal(isCold("cold", true), true);
   assert.equal(isCold("warm", true), false);
   assert.equal(isCold("cold", false), false);
   assert.equal(isCold("unknown", true), false);
-  assert.equal(coldHintText(350_000, 2 * HOUR), "Idle chat · 350k · 2h");
-  assert.equal(coldHintText(61_200, 45 * 60_000), "Idle chat · 61k · 45m");
 });
 
 test("scanCleanupEvidence finds compaction signals", () => {

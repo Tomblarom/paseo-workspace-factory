@@ -8,7 +8,6 @@ import {
   applyPlan,
   applyResumeRpc,
   applySteerAddRpc,
-  applySteerSettingsRpc,
   applySwitch,
   confirmAssign,
   createResumeBriefBuilder,
@@ -30,9 +29,7 @@ import {
   previewCheckpoint,
   previewFresh,
   previewSteerAdd,
-  previewSteerSettingsRpc,
   previewSwitch,
-  revertSteerSettingsRpc,
   runDrain,
   startWorkerRpc,
   writeCheckpointRpc,
@@ -46,7 +43,7 @@ import {
 } from "./server/cold-sweep.js";
 import { notifySteerFeed, serveSteerSubscription } from "./server/steer-feed.js";
 import { readResumeSettings } from "./server/resume-apply.js";
-import { deliverSteer, type SteerDeliveryDeps } from "./server/steer-delivery.js";
+import type { SteerDeliveryDeps } from "./server/steer-delivery.js";
 import { adoptContinuation, handleTurnAfter, handleTurnBefore, reportContinuationAssignment } from "./server/turn-hook.js";
 import { ensureBootChecked } from "./server/boot-check.js";
 import { RESUME_CLEAR_DEFAULTS } from "./shared/idle-cleanup.js";
@@ -100,10 +97,6 @@ import {
   factorySteerAdd,
   factorySteerAddPreview,
   factorySteerBrief,
-  factorySteerDelivery,
-  factorySteerSettings,
-  factorySteerSettingsPreview,
-  factorySteerSettingsRevert,
   factorySteers,
   factorySwitch,
   factorySwitchPreview,
@@ -203,10 +196,6 @@ export default function contribute(server: PluginServerContext) {
     bootOnce(ctx.paseo);
     return applySwitch(input, ctx, loader, delivery);
   });
-  server.handle(factorySteerDelivery, (input, { paseo }) => {
-    bootOnce(paseo);
-    return deliverSteer(paseo, input, delivery);
-  });
   server.handle(factoryCheckpointPreview, (input, ctx) => previewCheckpoint(input, ctx, loader));
   server.handle(factoryCheckpoint, (input, ctx) => writeCheckpointRpc(input, ctx, loader));
   server.handle(factoryApply, (input, ctx) => applyPlan(input, ctx, loader));
@@ -256,15 +245,6 @@ export default function contribute(server: PluginServerContext) {
   server.handle(factorySteerAddPreview, (input, ctx) => previewSteerAdd(input, ctx, loader, hostSettings));
   server.handle(factorySteerAdd, (input, ctx) => applySteerAddRpc(input, ctx, loader, hostSettings));
   server.handle(factorySteerBrief, (input, ctx) => deliverSteerBriefRpc(input, ctx, delivery));
-  const steerSettingsExtra = {
-    getCleanupSettings: readSettings,
-    getSupervisionSettings: readSupervision,
-    buildBrief: buildResumeBrief,
-    getZerosub,
-  };
-  server.handle(factorySteerSettingsPreview, (input, ctx) => previewSteerSettingsRpc(input, ctx, loader, steerSettingsExtra));
-  server.handle(factorySteerSettings, (input, ctx) => applySteerSettingsRpc(input, ctx, loader, steerSettingsExtra));
-  server.handle(factorySteerSettingsRevert, (input, ctx) => revertSteerSettingsRpc(input, ctx, loader, steerSettingsExtra));
   server.handle(factoryResumeApply, (input, ctx) => {
     bootOnce(ctx.paseo);
     return applyResumeRpc(input, ctx, loader, delivery);

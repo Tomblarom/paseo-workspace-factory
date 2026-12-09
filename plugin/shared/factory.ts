@@ -149,25 +149,6 @@ export const factorySwitchPreview = defineRpc({
   }),
 });
 
-/** CLI switch delivery uses the daemon's steer projection and host settings. */
-export const factorySteerDelivery = defineRpc({
-  name: "factory.steer.delivery",
-  input: z.object({
-    workspaceId: z.string().min(1),
-    agentId: z.string().min(1),
-    epoch: z.number().int(),
-    text: z.string().min(1),
-    renewalNote: z.string().optional(),
-    actionId: z.string().optional(),
-  }),
-  output: z.object({
-    status: z.enum(["sent", "pending", "blocked"]),
-    cleared: z.boolean(),
-    detail: z.string(),
-    deliveryId: z.string().optional(),
-  }),
-});
-
 export const factorySwitch = defineRpc({
   name: "factory.switch",
   input: z.object({
@@ -465,119 +446,6 @@ export const factoryHistoryOpen = defineRpc({
     agentId: z.string(),
     sessionId: z.string(),
     imported: z.boolean(),
-    detail: z.string(),
-  }),
-});
-
-const settingsTuple = z.looseObject({
-  provider: z.string().nullable(),
-  model: z.string().nullable(),
-  thinking: z.string().nullable(),
-  speed: z.string().nullable(),
-});
-
-// Catalog-backed settings preview for one steer (step 4, same provider
-// only): the current tuple, the requested tuple, the supported model /
-// thinking / speed choices, and the route (Apply here vs Refresh). Writes
-// nothing. Access mode, other provider options, account policy and role are
-// preserved and are not part of the preview.
-export const factorySteerSettingsPreview = defineRpc({
-  name: "factory.steer.settings.preview",
-  input: z.object({
-    workspaceId: z.string().min(1),
-    agentId: z.string().min(1),
-    /** Requested model id; omitted keeps the current model. */
-    model: z.string().min(1).optional(),
-    /** Requested thinking option id; null resets to the provider default. */
-    thinking: z.string().nullable().optional(),
-    /** Requested speed id ("fast"/"standard"/tier); null resets to default. */
-    speed: z.string().nullable().optional(),
-  }),
-  output: z.looseObject({
-    workspaceId: z.string(),
-    agentId: z.string(),
-    slot: z.string().nullable(),
-    epoch: z.number().nullable(),
-    sessionId: z.string().nullable(),
-    provider: z.string().nullable(),
-    current: settingsTuple,
-    requested: settingsTuple,
-    models: z.array(z.string()),
-    thinkingOptions: z.array(z.string()),
-    speeds: z.array(z.string()),
-    noop: z.boolean(),
-    route: z.enum(["apply-here", "refresh"]),
-    routeReason: z.string(),
-    cacheRisk: z.boolean(),
-    efficiencyLocked: z.boolean(),
-    lockReason: z.string().nullable(),
-    warnings: z.array(z.string()),
-    fingerprint: z.string(),
-  }),
-});
-
-// Applies a previewed settings change (step 4). "apply-here" writes the
-// tuple in place (small cold contexts and no-ops only); "refresh" rewinds
-// the tab on a bound route (no silent fallback to a new agent), then
-// applies and verifies the settings, then delivers or stages the brief per
-// the Initialize new steer setting. The server rechecks quota, pending
-// permissions and busy state under the scope lock.
-export const factorySteerSettings = defineRpc({
-  name: "factory.steer.settings",
-  input: z.object({
-    workspaceId: z.string().min(1),
-    agentId: z.string().min(1),
-    fingerprint: z.string().min(1),
-    route: z.enum(["apply-here", "refresh"]),
-    /** Requested tuple (must match the preview fingerprint); omitted keeps current. */
-    model: z.string().min(1).optional(),
-    thinking: z.string().nullable().optional(),
-    speed: z.string().nullable().optional(),
-    /** "stage" applies without sending; the packet is staged for later delivery. */
-    deliver: z.enum(["send", "stage"]).optional(),
-  }),
-  output: z.looseObject({
-    workspaceId: z.string(),
-    agentId: z.string(),
-    applied: z.boolean(),
-    route: z.string(),
-    verified: z.boolean(),
-    current: settingsTuple,
-    noop: z.boolean().optional(),
-    delivered: z.boolean().optional(),
-    staged: z.boolean().optional(),
-    stagedTo: z.string().nullable().optional(),
-    stageId: z.string().optional(),
-    epoch: z.number().int().nonnegative().nullable().optional(),
-    packet: z.string().optional(),
-    packetChars: z.number().optional(),
-    deliveryError: z.unknown().optional(),
-    detail: z.string(),
-  }),
-});
-
-// Restores the turn-end baseline after an observed external change (step 4).
-// Refuses when the tab is busy, when nothing is staged to revert, or when
-// the live tuple no longer equals the observed change (a newer change
-// needs review first). Verifies the restored tuple after the write.
-export const factorySteerSettingsRevert = defineRpc({
-  name: "factory.steer.settings.revert",
-  input: z.object({
-    workspaceId: z.string().min(1),
-    agentId: z.string().min(1),
-    observed: z.looseObject({
-      provider: z.string().nullable().optional(),
-      model: z.string().nullable().optional(),
-      thinking: z.string().nullable().optional(),
-      speed: z.string().nullable().optional(),
-      sessionId: z.string().nullable().optional(),
-    }),
-  }),
-  output: z.looseObject({
-    agentId: z.string(),
-    applied: z.boolean(),
-    verified: z.boolean(),
-    restored: settingsTuple,
     detail: z.string(),
   }),
 });
@@ -1029,12 +897,6 @@ const steerStateRow = z.looseObject({
   sessionId: z.string().nullable().optional(),
   /** Turn-end settings baseline from wsf.agents (step 4), null when none. */
   baseline: settingsTupleRow.nullable().optional(),
-  /** Last Factory-confirmed settings tuple (step 4), null when none. */
-  confirmed: settingsTupleRow.nullable().optional(),
-  /** Maximum efficiency locks settings changes on this steer (step 4). */
-  settingsLocked: z.boolean().optional(),
-  /** Short reason when locked, null otherwise. */
-  settingsLockReason: z.string().nullable().optional(),
   /** Live continuation or current slot holder for a superseded tab. */
   successor: z.string().nullable().optional(),
   state: z.enum([

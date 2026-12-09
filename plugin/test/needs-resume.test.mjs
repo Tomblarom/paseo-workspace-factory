@@ -20,8 +20,6 @@ const {
   isLimitFailure,
   isNeedsResumeReason,
   needsResumeForFailedTurn,
-  countActiveResumeRows,
-  resumeReminderText,
 } = await import("../shared/idle-cleanup.ts");
 // Shared modules import each other through `.js` specifiers, so
 // they must load dynamically after the resolve hook is registered.
@@ -391,41 +389,6 @@ test("bootResumeReason marks active and non-active recent steers, advisors only 
   assert.equal(bootResumeReason({ openTurn: false, active: false, advisor: false, lastTurnEndedAt: null, daemonStartedAt, recentHours: 24 }), null);
   assert.equal(bootResumeReason({ openTurn: false, active: false, advisor: true, lastTurnEndedAt: recent, daemonStartedAt, recentHours: 24 }), null);
   assert.equal(bootResumeReason({ openTurn: true, active: false, advisor: true, lastTurnEndedAt: null, daemonStartedAt, recentHours: 24 }), "open-turn");
-});
-
-test("resumeReminderText: active keeps the short label, others name the last steer", () => {
-  assert.deepEqual(
-    resumeReminderText({ reasonLabel: "Paseo restarted", canFresh: true, advisor: false, activeSteer: "A" }),
-    { pill: "Resume required · Paseo restarted", title: "Resume required · Paseo restarted", body: "" },
-  );
-  assert.deepEqual(
-    resumeReminderText({ reasonLabel: "Usage limit reached", canFresh: false, advisor: false, activeSteer: "A" }),
-    {
-      pill: "Steer A coordinated last",
-      title: "Steer A coordinated last",
-      body: "Continuing here makes this the active steer.",
-    },
-  );
-  assert.deepEqual(
-    resumeReminderText({ reasonLabel: "Last reply failed", canFresh: false, advisor: true, activeSteer: "A" }).pill,
-    "Resume required · Last reply failed",
-  );
-  assert.equal(
-    resumeReminderText({ reasonLabel: "Paseo restarted", canFresh: false, advisor: false, activeSteer: null }).pill,
-    "Another steer coordinated last",
-  );
-});
-
-test("sidebar counter counts only resume rows of active steers", () => {
-  const rows = [
-    { reason: "daemon-restart", canFresh: true },
-    { reason: "daemon-restart", canFresh: false },
-    { reason: "limit", canFresh: true },
-    { reason: "cold", canFresh: true },
-    { canFresh: true },
-  ];
-  assert.equal(countActiveResumeRows(rows), 2);
-  assert.equal(countActiveResumeRows([]), 0);
 });
 
 test("runBootCheck keeps an existing needsResume reason", async () => {
