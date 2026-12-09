@@ -1200,7 +1200,7 @@ test('switch refuses changed state, busy steers, parented targets and no-ops', a
   await assert.rejects(switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'B', lock: testLock }), SwitchRefused);
   steers.A.status = 'idle';
   steers.B.labels[PARENT_LABEL] = 'x';
-  await assert.rejects(switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'B', lock: testLock }), /has parent/);
+  await assert.rejects(switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'B', lock: testLock }), /No live steer B/);
   await assert.rejects(switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'A', lock: testLock }), /already active/);
 });
 

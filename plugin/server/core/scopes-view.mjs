@@ -1,12 +1,12 @@
 // Hub overview, read-only: one row per live scope plus adoption candidates.
 // Pure functions over a Paseo state snapshot ({ workspaces, agents, projects }).
 import { basename } from 'node:path';
-import { listScopes } from './scope.mjs';
+import { listScopes, sameScopeId } from './scope.mjs';
 import { LABEL, METADATA_KEY, parentOf, restartMessage } from './paseo.mjs';
 import { AGENTS_KEY } from './agent-state.mjs';
 import { CHECKPOINT_KEY, agentUsage, isHeuristicRestart, restartInterruptions } from './steer.mjs';
 import { isAdvisorSteer, providerIsSensitive } from './config.mjs';
-import { MAIN_TITLE, applyContinuations, isWorktreeWorkspace, liveSlotHolders, resolveSteerHolders } from './discovery.mjs';
+import { MAIN_TITLE, applyContinuations, isWorktreeWorkspace, activeScopeHolder, resolveScopeHolders, scopeHolderAliases, scopeHolderWarnings } from './discovery.mjs';
 
 /** One row per live scope: id, kind, active steer, epoch, checkpoint, usage, hints. */
 export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, zerosubSwitches = [] } = {}) {
@@ -27,14 +27,9 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
     const state = meta && typeof meta === 'object' ? meta : null;
     const checkpoint = scope.workspace.metadata?.[CHECKPOINT_KEY] ?? null;
     const agentState = scope.workspace.metadata?.[AGENTS_KEY] ?? null;
-    // Slot holders follow the live continuation tab: origins in this workspace
-    // are replaced by their live tab (which inherits role/slot), so the active
-    // holder is the live tab and the origin never appears as a second holder.
-    // Two live tabs titled for the active slot are ambiguous: no active holder.
-    const labelledFound = agents.filter((a) => a.workspaceId === scope.workspaceId && a.labels?.[LABEL.role] === 'steer');
-    const live = resolveSteerHolders(labelledFound, agents, zerosubSwitches).filter((a) => a && !a.archivedAt);
-    const holders = liveSlotHolders(live, state?.activeSteer);
-    const active = holders.length === 1 ? holders[0] : null;
+    const membership = resolveScopeHolders({ agents: paseoState?.agents, workspaceId: scope.workspaceId,
+      scopeId: scope.id, aliases: scopeHolderAliases(scope), switches: zerosubSwitches });
+    const active = activeScopeHolder(membership.bySlot.get(state?.activeSteer) ?? [], state);
     const updatedAt = checkpoint?.updatedAt ?? null;
     const updatedMs = updatedAt ? Date.parse(updatedAt) : NaN;
     const ageMs = Number.isFinite(updatedMs) ? Math.max(0, now() - updatedMs) : null;
@@ -48,7 +43,7 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
         if (!a || a.archivedAt || markedIds.has(a.id)) continue;
         if (a.continuedFrom && markedIds.has(a.continuedFrom)) continue;
         const scopeId = a.labels?.[LABEL.scope];
-        if (scopeId !== scope.id) continue;
+        if (!sameScopeId(scopeId, scope.id)) continue;
         const role = a.labels?.[LABEL.role];
         if (role !== 'steer' && role !== 'worker') continue;
         if (isHeuristicRestart({ daemonStartedAt, checkpointAt, agentStatus: a.status, lastTurnHadCheckpoint: lastTurnCheckpoints[a.id] })) {
@@ -71,7 +66,7 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
       ? scopes.filter((s) => lower(s.id) !== lower(scope.id)).flatMap((s) => (blockersOf.get(s.id) ?? []).filter((b) => typeof b === 'string' && b.startsWith('hub:')).map((b) => `${s.id}: ${b}`))
       : children.flatMap((id) => (blockersOf.get(id) ?? []).filter((b) => typeof b === 'string' && b.startsWith('domain:')).map((b) => `${id}: ${b}`));
     const activeSlot = active?.labels?.[LABEL.slot] ?? null;
-    const warnings = [];
+    const warnings = scopeHolderWarnings(membership, state);
     if (config && active && activeSlot && isAdvisorSteer(config, active.labels, active.metadata)) {
       warnings.push(`Active steer ${activeSlot} is an advisor; advisors never coordinate`);
     }
@@ -82,7 +77,7 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
       domain,
       children,
       active: active ? { slot: active.labels[LABEL.slot], id: active.id, model: `${active.provider}/${active.model}`, status: active.status, ...(active.continuedFrom ? { continuedFrom: active.continuedFrom } : {}), ...(config ? { advisor: isAdvisorSteer(config, active.labels, active.metadata), sensitive: providerIsSensitive(config, active.provider) } : {}) } : null,
-      ...(config ? { warnings } : {}),
+      ...(config || warnings.length ? { warnings } : {}),
       epoch: state?.epoch ?? null,
       checkpoint: checkpoint?.task
         ? {

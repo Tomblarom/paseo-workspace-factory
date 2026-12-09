@@ -8,8 +8,7 @@ import { readStagedSteerBrief, readSteerAction } from "./core/steer-action.mjs";
 import { AGENTS_KEY, currentFreshHint } from "./core/agent-state.mjs";
 import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import { isAdvisorSteer } from "./core/config.mjs";
-import { liveSlotHolders, resolveSteerHolders, steerTitleSlot } from "./core/discovery.mjs";
-import { scopeHolder } from "./core/scope-guard.mjs";
+import { activeScopeHolder, resolveScopeHolders, scopeHolderAliases, scopeHolderWarnings, steerTitleSlot } from "./core/discovery.mjs";
 import { METADATA_KEY, parentOf, readPaseoState } from "./core/paseo.mjs";
 import { QUOTA_DEFAULTS } from "./core/quota.mjs";
 import { listScopes } from "./core/scope.mjs";
@@ -20,7 +19,6 @@ import { resolveZerosub, zerosubAccountAliases, type ZerosubState } from "./zero
 import { applySteerTitleLabels } from "./steer-title-labels.js";
 import {
   CLEANUP_DEFAULTS,
-  cleanupIdentity,
   isNeedsResumeReason,
   type CleanupSettings,
 } from "../shared/idle-cleanup.js";
@@ -87,6 +85,7 @@ export interface SteerFeedRow {
   headerFacts: string[];
   primaryAction: string;
   detail: string;
+  warnings?: string[];
   nextBoundaryAt: string | null;
   /** Live effective thinking option id (step 4), null for the provider default. */
   thinking: string | null;
@@ -116,6 +115,7 @@ interface ScopeReads {
   epoch: number | null;
   activeSteer: string | null;
   activeAgentId: string | null;
+  activeBindingEpoch: number | null;
   entries: Record<string, unknown>;
 }
 
@@ -129,6 +129,7 @@ function scopeReads(scope: any): ScopeReads | null {
     epoch: typeof wsf.epoch === "number" && Number.isInteger(wsf.epoch) && wsf.epoch >= 0 ? wsf.epoch : null,
     activeSteer: typeof wsf.activeSteer === "string" ? wsf.activeSteer : null,
     activeAgentId: typeof wsf.activeAgentId === "string" ? wsf.activeAgentId : null,
+    activeBindingEpoch: typeof wsf.activeBindingEpoch === "number" ? wsf.activeBindingEpoch : null,
     entries: asRecord(meta[AGENTS_KEY]) ?? {},
   };
 }
@@ -140,12 +141,13 @@ function scopeReads(scope: any): ScopeReads | null {
  * discovery rules; switches stay empty because the face never fetches timelines.
  */
 export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerFeedRow[] {
+  return collectSteerFeed(paseoState, deps).rows;
+}
+
+function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
   const nowMs = typeof deps.nowMs === "number" ? deps.nowMs : Date.now();
   const settings = deps.settings ?? CLEANUP_DEFAULTS;
   const agents: any[] = Array.isArray(paseoState?.agents) ? paseoState.agents : [];
-  const scopes = listScopes(paseoState);
-  const byId = new Map<string, any>();
-  for (const scope of scopes) byId.set(scope.id, scope);
   const quota = (deps.config as Record<string, any> | null)?.quota ?? {};
   const warnPct = finiteNumber(quota.warnPct) ?? QUOTA_DEFAULTS.warnPct;
   const exhaustedPct = finiteNumber(quota.exhaustedPct) ?? QUOTA_DEFAULTS.exhaustedPct;
@@ -153,150 +155,124 @@ export function collectSteerStates(paseoState: any, deps: SteerFeedDeps): SteerF
   const accountAliases = zerosubAccountAliases(deps.zerosub);
   const accounts = new Map(deps.zerosub?.accounts.map((account) => [account.id, account]) ?? []);
 
-  // Candidate tabs per scope: live resolved holders.
-  const rawByScope = new Map<string, any[]>();
-  for (const agent of agents) {
-    if (!agent || typeof agent.id !== "string" || !agent.id) continue;
-    const identity = cleanupIdentity(agent.labels ?? null);
-    if (!identity || identity.role !== "steer" || !byId.has(identity.scopeId)) continue;
-    if (!rawByScope.has(identity.scopeId)) rawByScope.set(identity.scopeId, []);
-    rawByScope.get(identity.scopeId)?.push(agent);
-  }
-  const candidates = new Map<string, any>();
-  const byScope = new Map<string, any[]>();
-  for (const [scopeId, list] of rawByScope) {
-    const group: any[] = [];
-    byScope.set(scopeId, group);
-    // Only live titled holders: archived tabs and superseded continuation
-    // origins are no steers any more and get no row.
-    for (const agent of resolveSteerHolders(list, agents, [])) {
-      if (!agent || typeof agent.id !== "string" || !agent.id || agent.archivedAt || candidates.has(agent.id)) continue;
-      candidates.set(agent.id, agent);
-      group.push(agent);
-    }
-  }
-
+  const warnings: { scopeId: string; workspaceId: string; detail: string }[] = [];
   const rows: SteerFeedRow[] = [];
-  for (const agent of candidates.values()) {
-    const identity = cleanupIdentity(agent.labels ?? null);
-    if (!identity) continue;
-    const reads = scopeReads(byId.get(identity.scopeId));
+  for (const scope of listScopes(paseoState)) {
+    const reads = scopeReads(scope);
     if (!reads) continue;
-    const slot = typeof identity.slot === "string" && identity.slot ? identity.slot : null;
-    const contenders = liveSlotHolders(byScope.get(identity.scopeId) ?? [], slot);
-    const ambiguous = contenders.length > 1;
-    const membership: SteerMembership = ambiguous ? "ambiguous" : "resolved";
-    const entry = asRecord(reads.entries[agent.id]);
-    const status = typeof agent.status === "string" ? agent.status : null;
-    const permissionNeeded =
-      Array.isArray(agent.pendingPermissions) && agent.pendingPermissions.length > 0;
-    const openTurn = liveOpenTurnOf(agent, entry, nowMs) !== null;
-    const context = agentContextInputs(agent, entry, settings, deps.zerosub ?? null, nowMs, paseoState.providers);
-    const { provider, model, lastTurnEndedAt, cleanedAfter, liveThinking, liveSpeed, liveSessionId, baseline } = context;
-    const needsResume = isNeedsResumeReason(asRecord(entry?.needsResume)?.reason)
-      ? ((asRecord(entry?.needsResume)?.reason as "daemon-restart" | "limit" | "auth" | "failed" | "cold"))
-      : null;
-    const refreshed = asRecord(actionFact(entry, "refreshed"));
-    const replacementReset = refreshed?.mode === "new-agent" &&
-      typeof refreshed.at === "string" &&
-      (lastTurnEndedAt === null || Date.parse(refreshed.at) >= Date.parse(lastTurnEndedAt));
-    const projection = projectSteer({
-      membership,
-      liveStatus: status,
-      openTurn,
-      permissionNeeded,
-      ...context,
-      freshHint: status === "idle" ? currentFreshHint(entry) : null,
-      queuedWake: queuedWakeFor(agent.id),
-      historyFree: lastTurnEndedAt === null && !openTurn && status === "idle",
-      resetAwaitingBrief: (cleanedAfter || replacementReset) && !context.pendingOperation && !openTurn && status === "idle",
-      needsResume,
-      needsResumeAt: typeof asRecord(entry?.needsResume)?.at === "string"
-        ? (asRecord(entry?.needsResume)?.at as string)
-        : null,
-      interruptedUnrecovered: entry?.interrupted !== null && entry?.interrupted !== undefined,
-      zerosub: deps.zerosub ?? null,
-      accountAliases,
-      pool: provider,
-      quotaSnapshot: deps.quotaSnapshot ?? null,
-      poolSampledAtMs: deps.poolSampledAtMs ?? null,
-      quotaSampleMinutes: deps.quotaSampleMinutes,
-      warnPct,
-      exhaustedPct,
-    });
-    let activeHolder: string | null = null;
-    if (slot === reads.activeSteer) {
-      try {
-        activeHolder = (scopeHolder as any)({ agents, workspaceId: reads.mainId, scopeId: identity.scopeId,
-          slot }).id;
-      } catch {
-        // Ambiguous or absent membership has no active tab.
+    const membership = resolveScopeHolders({ agents, workspaceId: reads.mainId, scopeId: scope.id, aliases: scopeHolderAliases(scope) });
+    const details = scopeHolderWarnings(membership, reads);
+    warnings.push(...details.map((detail) => ({ scopeId: scope.id, workspaceId: reads.mainId, detail })));
+    const holder = activeScopeHolder(membership.bySlot.get(reads.activeSteer) ?? [], reads);
+    for (const agent of membership.steers) {
+      const slot = agent.labels["wsf.slot"];
+      const contenders = membership.bySlot.get(slot) ?? [];
+      const ambiguous = contenders.length > 1 && holder?.id !== agent.id;
+      const membershipState: SteerMembership = ambiguous ? "ambiguous" : "resolved";
+      const entry = asRecord(reads.entries[agent.id]);
+      const status = typeof agent.status === "string" ? agent.status : null;
+      const permissionNeeded =
+        Array.isArray(agent.pendingPermissions) && agent.pendingPermissions.length > 0;
+      const openTurn = liveOpenTurnOf(agent, entry, nowMs) !== null;
+      const context = agentContextInputs(agent, entry, settings, deps.zerosub ?? null, nowMs, paseoState.providers);
+      const { provider, model, lastTurnEndedAt, cleanedAfter, liveThinking, liveSpeed, liveSessionId, baseline } = context;
+      const needsResume = isNeedsResumeReason(asRecord(entry?.needsResume)?.reason)
+        ? ((asRecord(entry?.needsResume)?.reason as "daemon-restart" | "limit" | "auth" | "failed" | "cold"))
+        : null;
+      const refreshed = asRecord(actionFact(entry, "refreshed"));
+      const replacementReset = refreshed?.mode === "new-agent" &&
+        typeof refreshed.at === "string" &&
+        (lastTurnEndedAt === null || Date.parse(refreshed.at) >= Date.parse(lastTurnEndedAt));
+      const projection = projectSteer({
+        membership: membershipState,
+        liveStatus: status,
+        openTurn,
+        permissionNeeded,
+        ...context,
+        freshHint: status === "idle" ? currentFreshHint(entry) : null,
+        queuedWake: queuedWakeFor(agent.id),
+        historyFree: lastTurnEndedAt === null && !openTurn && status === "idle",
+        resetAwaitingBrief: (cleanedAfter || replacementReset) && !context.pendingOperation && !openTurn && status === "idle",
+        needsResume,
+        needsResumeAt: typeof asRecord(entry?.needsResume)?.at === "string"
+          ? (asRecord(entry?.needsResume)?.at as string)
+          : null,
+        interruptedUnrecovered: entry?.interrupted !== null && entry?.interrupted !== undefined,
+        zerosub: deps.zerosub ?? null,
+        accountAliases,
+        pool: provider,
+        quotaSnapshot: deps.quotaSnapshot ?? null,
+        poolSampledAtMs: deps.poolSampledAtMs ?? null,
+        quotaSampleMinutes: deps.quotaSampleMinutes,
+        warnPct,
+        exhaustedPct,
+      });
+      const action = readSteerAction(entry);
+      const active = agent.id === holder?.id;
+      let activationEpoch: number | null = null;
+      const titleHasActiveMarker = typeof agent.title === "string" && agent.title.trimStart().startsWith("▷");
+      if (reads.epoch !== null && !agent.background && !parentOf(agent) && agent.workspaceId === reads.mainId) {
+        if ((active && (!titleHasActiveMarker || (reads.activeAgentId && reads.activeAgentId !== agent.id))) || (reads.activeSteer && slot !== reads.activeSteer)) activationEpoch = reads.epoch;
+        if (active && action?.kind === "activate" && action.epoch === reads.epoch && action.phase !== "done" && reads.epoch > 0) {
+          activationEpoch = reads.epoch - 1;
+        }
       }
+      const admission = quotaAdmission(agent, entry, {
+        config: deps.config, zerosub: deps.zerosub, nowMs, quota: deps.quotaSnapshot,
+        quotaSampledAt: deps.poolSampledAtMs ?? null, workspaces: paseoState.workspaces,
+      }, reads.entries);
+      const { accountId } = projection.quota;
+      const accountAlias = accountId ? accountAliases.get(accountId) : undefined;
+      const accountLabel = accountId ? accounts.get(accountId)?.label : undefined;
+      const accountName = typeof accountLabel === "string" ? accountLabel.trim().replace(/\s+/g, " ") : "";
+      const models = paseoState.providers?.find((entry: any) => entry.provider === provider)?.models;
+      const route = steerRouteNames(model, liveThinking, models);
+      rows.push({
+        scopeId: scope.id,
+        workspaceId: reads.mainId,
+        agentId: agent.id,
+        slot,
+        title: typeof agent.title === "string" ? agent.title : null,
+        provider,
+        model,
+        ...(accountAlias ? { accountAlias } : {}),
+        handoverRoute: `${route.modelName}, ${route.thinkingName}, ${accountName || (accountAlias ? `ZeroSub ${accountAlias}` : "ZeroSub account unknown")}`,
+        liveStatus: status,
+        advisor: slot !== null && isAdvisorSteer(deps.config, agent.labels, agent.metadata),
+        active,
+        activationEpoch,
+        activationMarkerOnly: active && activationEpoch === reads.epoch && (!reads.activeAgentId || reads.activeAgentId === agent.id),
+        permissionNeeded,
+        stagedBrief: readStagedSteerBrief(entry) !== null,
+        successor: null,
+        state: projection.state,
+        warmth: projection.warmth,
+        tokens: projection.tokens,
+        large: projection.large,
+        limited: admission.confirmation === "depleted",
+        quotaConfirmation: admission.confirmation,
+        resetAt: projection.quota.resetAt,
+        resetUnknown: projection.quota.resetUnknown,
+        awaitingUpdate: projection.quota.awaitingUpdate,
+        quotaRows: projection.quota.rows,
+        headerFacts: projection.headerFacts,
+        primaryAction: projection.primaryAction,
+        detail: [projection.detail, ...details].filter(Boolean).join(" · "),
+        ...(details.length ? { warnings: details } : {}),
+        nextBoundaryAt: projection.nextBoundaryAt,
+        thinking: liveThinking,
+        speed: liveSpeed,
+        sessionId: liveSessionId,
+        baseline,
+      });
     }
-    const action = readSteerAction(entry);
-    const active = agent.id === activeHolder;
-    let activationEpoch: number | null = null;
-    const titleHasActiveMarker = typeof agent.title === "string" && agent.title.trimStart().startsWith("▷");
-    if (reads.epoch !== null && !agent.background && !parentOf(agent) && agent.workspaceId === reads.mainId) {
-      if ((active && !titleHasActiveMarker) || (reads.activeSteer && slot !== reads.activeSteer)) activationEpoch = reads.epoch;
-      if (active && action?.kind === "activate" && action.epoch === reads.epoch && action.phase !== "done" && reads.epoch > 0) {
-        activationEpoch = reads.epoch - 1;
-      }
-    }
-    const admission = quotaAdmission(agent, entry, {
-      config: deps.config, zerosub: deps.zerosub, nowMs, quota: deps.quotaSnapshot,
-      quotaSampledAt: deps.poolSampledAtMs ?? null, workspaces: paseoState.workspaces,
-    }, reads.entries);
-    const { accountId } = projection.quota;
-    const accountAlias = accountId ? accountAliases.get(accountId) : undefined;
-    const accountLabel = accountId ? accounts.get(accountId)?.label : undefined;
-    const accountName = typeof accountLabel === "string" ? accountLabel.trim().replace(/\s+/g, " ") : "";
-    const models = paseoState.providers?.find((entry: any) => entry.provider === provider)?.models;
-    const route = steerRouteNames(model, liveThinking, models);
-    rows.push({
-      scopeId: identity.scopeId,
-      workspaceId: reads.mainId,
-      agentId: agent.id,
-      slot,
-      title: typeof agent.title === "string" ? agent.title : null,
-      provider,
-      model,
-      ...(accountAlias ? { accountAlias } : {}),
-      handoverRoute: `${route.modelName}, ${route.thinkingName}, ${accountName || (accountAlias ? `ZeroSub ${accountAlias}` : "ZeroSub account unknown")}`,
-      liveStatus: status,
-      advisor: slot !== null && isAdvisorSteer(deps.config, agent.labels, agent.metadata),
-      active,
-      activationEpoch,
-      activationMarkerOnly: active && activationEpoch === reads.epoch,
-      permissionNeeded,
-      stagedBrief: readStagedSteerBrief(entry) !== null,
-      successor: null,
-      state: projection.state,
-      warmth: projection.warmth,
-      tokens: projection.tokens,
-      large: projection.large,
-      limited: admission.confirmation === "depleted",
-      quotaConfirmation: admission.confirmation,
-      resetAt: projection.quota.resetAt,
-      resetUnknown: projection.quota.resetUnknown,
-      awaitingUpdate: projection.quota.awaitingUpdate,
-      quotaRows: projection.quota.rows,
-      headerFacts: projection.headerFacts,
-      primaryAction: projection.primaryAction,
-      detail: projection.detail,
-      nextBoundaryAt: projection.nextBoundaryAt,
-      thinking: liveThinking,
-      speed: liveSpeed,
-      sessionId: liveSessionId,
-      baseline,
-    });
   }
   rows.sort((a, b) =>
     a.scopeId.localeCompare(b.scopeId) ||
     (a.slot ?? "~").localeCompare(b.slot ?? "~") ||
     a.agentId.localeCompare(b.agentId)
   );
-  return rows;
+  return { rows, warnings };
 }
 
 export interface SteerServeDeps {
@@ -375,7 +351,7 @@ async function pushSteerFeed(): Promise<void> {
     const paseoState = await readPaseoState(paseo);
     if (config) await applySteerTitleLabels(paseoState, { config });
     const nowMs = Date.now();
-    const rows = collectSteerStates(paseoState, {
+    const { rows, warnings } = collectSteerFeed(paseoState, {
       nowMs,
       settings,
       config,
@@ -385,7 +361,7 @@ async function pushSteerFeed(): Promise<void> {
       quotaSampleMinutes,
     });
     const attention = settings ? collectWorkerAttention(paseoState, settings, nowMs, zerosub) : [];
-    const event = { steers: rows, attention, updatedAt: new Date(nowMs).toISOString() };
+    const event = { steers: rows, attention, warnings, updatedAt: new Date(nowMs).toISOString() };
     await Promise.allSettled([...steerPushes].map((push) => push(event)));
   } catch {
     // A failed push surfaces through the subscription lifecycle; retry next tick.

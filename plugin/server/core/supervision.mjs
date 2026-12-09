@@ -3,7 +3,7 @@
 // have no IO so the plugin (S-B) reuses them by importing this module; register
 // writes go through the workspace lock like checkpoints (see agent-state.mjs).
 import { isDeepStrictEqual } from 'node:util';
-import { liveSlotHolders } from './discovery.mjs';
+import { activeScopeHolder, liveSlotHolders } from './discovery.mjs';
 import { LABEL, METADATA_KEY } from './paseo.mjs';
 import { QUOTA_DEFAULTS, allAccountsExhausted, earliestFamilyReset, earliestReset, familyExhausted } from './quota.mjs';
 import { withLock, workspaceLockName } from './lock.mjs';
@@ -347,7 +347,7 @@ export function exhaustedWakeDecision({ zerosub = null, family = null, now = Dat
  */
 export function resolveWakeTarget(scopeState, steers) {
   const holders = liveSlotHolders(steers, scopeState?.activeSteer);
-  return holders.length === 1 ? (holders[0].id ?? null) : null;
+  return activeScopeHolder(holders, scopeState)?.id ?? null;
 }
 
 export function checkpointNextStep(checkpoint) {

@@ -1,29 +1,31 @@
 // Preview and receipt-backed creation for a standby steer in an enrolled workspace.
 import { LABEL, parentOf } from './paseo.mjs';
-import { steerTitleSlot } from './discovery.mjs';
+import { resolveScopeHolders, steerTitleSlot } from './discovery.mjs';
 import { buildCandidate, parseProviderModel, resolveSteerAdd, usedProfilesByLiveSteers } from './models.mjs';
 import { buildSteerCreate, checkedCreationReceipt, confirmCreationReceipt, lookupCreation, requestDigest, SteerPlacementError, verifySteerPlacement } from './steer-create.mjs';
 
 const inWorkspace = (agent, workspaceId) => agent?.id && agent.workspaceId === workspaceId && !parentOf(agent);
 
-function membersBySlot(agents, { workspaceId, resolvedSteers = [] }) {
-  const continuations = resolvedSteers.filter((agent) => agent.continuedFrom && inWorkspace(agent, workspaceId) && !agent.archivedAt);
-  const superseded = new Set(continuations.map((agent) => agent.continuedFrom));
-  const members = new Map();
-  for (const agent of [...continuations, ...agents]) {
-    if (!inWorkspace(agent, workspaceId) || agent.archivedAt || agent.superseded || superseded.has(agent.id)) continue;
+function membersBySlot(agents, { workspaceId, scopeId, repo, aliases = [], resolvedSteers = [] }) {
+  const switches = resolvedSteers.filter((agent) => agent.continuedFrom)
+    .map((agent) => ({ agentId: agent.continuedFrom, continuedIn: agent.id }));
+  const { steers, bySlot } = resolveScopeHolders({ agents, workspaceId, scopeId: scopeId ?? repo, aliases, switches });
+  const resolvedIds = new Set(steers.flatMap((agent) => [agent.id, agent.continuedFrom]));
+  // Unenrolled titled tabs reserve their names so steer add does not create a title collision.
+  for (const agent of agents) {
+    if (!inWorkspace(agent, workspaceId) || agent.archivedAt || agent.superseded || resolvedIds.has(agent.id)) continue;
     if (agent.labels?.[LABEL.role] && agent.labels[LABEL.role] !== 'steer') continue;
-    const slot = steerTitleSlot(agent.title) ?? (agent.continuedFrom ? agent.labels?.[LABEL.slot] : null);
+    const slot = steerTitleSlot(agent.title);
     if (!slot) continue;
-    if (!members.has(slot)) members.set(slot, new Map());
-    members.get(slot).set(agent.id, agent);
+    if (!bySlot.has(slot)) bySlot.set(slot, []);
+    bySlot.get(slot).push(agent);
   }
-  for (const [slot, holders] of members) {
-    if (holders.size > 1) {
-      throw new SteerAddConflict(`Several live agents are titled Steer ${slot}: ${[...holders.keys()].join(', ')}; resolve the ambiguity in Paseo`);
+  for (const [slot, holders] of bySlot) {
+    if (holders.length > 1) {
+      throw new SteerAddConflict(`Several live agents are titled Steer ${slot}: ${holders.map(({ id }) => id).join(', ')}; resolve the ambiguity in Paseo`);
     }
   }
-  return new Map([...members].map(([slot, holders]) => [slot, holders.values().next().value]));
+  return new Map([...bySlot].map(([slot, [holder]]) => [slot, holder]));
 }
 
 function requestedSlot(input) {

@@ -120,11 +120,11 @@ test('resolveTargetEntry passes unknown addresses through and maps known ones', 
   assert.equal(unknown.entry, 'Example/unknown');
   assert.equal(unknown.scope, null);
   const github = resolveTargetEntry('Example/demo', s);
-  assert.equal(github.entry, 'Example/demo', 'github maps back verbatim');
+  assert.deepEqual(github.entry, { repo: 'Example/demo', workspaceId: gh.id });
   assert.equal(github.deprecatedAlias, false);
   const wrongCase = resolveTargetEntry('example/demo', s);
   assert.equal(wrongCase.scope?.id, 'Example/demo', 'id match is case-insensitive; the stored id is the canonical form');
-  assert.equal(wrongCase.entry, 'Example/demo');
+  assert.deepEqual(wrongCase.entry, github.entry);
   assert.equal(wrongCase.deprecatedAlias, false);
   const alias = resolveTargetEntry('local/feat', s);
   assert.deepEqual(alias.entry, { workspace: wt.id });
@@ -132,5 +132,5 @@ test('resolveTargetEntry passes unknown addresses through and maps known ones', 
   const obj = resolveTargetEntry({ local: '/wt/feat' }, s);
   assert.deepEqual(obj.entry, { workspace: wt.id });
   const idObj = resolveTargetEntry({ workspace: gh.id }, s);
-  assert.equal(idObj.entry, 'Example/demo');
+  assert.deepEqual(idObj.entry, github.entry);
 });

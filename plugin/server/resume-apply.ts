@@ -305,7 +305,7 @@ export async function applyResume(
       );
     }
   }
-  const activeHolder = (scopeHolder as any)({ agents: state.agents, workspaceId: mainId, scopeId: identity.scopeId, slot: wsf.activeSteer });
+  const activeHolder = (scopeHolder as any)({ agents: state.agents, workspaceId: mainId, scopeId: identity.scopeId, slot: wsf.activeSteer, state: wsf });
   const checkScope = () => lock(workspaceLockName(mainId), (held: { verify: () => void }) =>
     (guardScope as any)({ client: paseo, held, workspaceId: mainId, scopeId: identity.scopeId, epoch: wsf.epoch, agentId: activeHolder.id, config }));
   const { metadata: guardedMeta } = await checkScope();

@@ -6,7 +6,7 @@
 import { homedir } from 'node:os';
 import { basename, join, resolve } from 'node:path';
 import { realpathSync } from 'node:fs';
-import { LABEL, METADATA_KEY } from './paseo.mjs';
+import { LABEL, METADATA_KEY, parentOf } from './paseo.mjs';
 import { isWorktreeWorkspace } from './discovery.mjs';
 
 export const SCOPE_KINDS = ['github', 'dir', 'workspace', 'hub'];
@@ -103,10 +103,10 @@ export function listScopes(paseoState) {
     }
     const labels = new Set();
     for (const a of paseoState?.agents ?? []) {
-      if (a.archivedAt || a.workspaceId !== w.id) continue;
+      if (a.archivedAt || a.workspaceId !== w.id || parentOf(a)) continue;
       if (a.labels?.[LABEL.role] !== 'steer') continue;
       const repo = a.labels?.[LABEL.scope] ?? a.labels?.[LABEL.repo];
-      if (typeof repo === 'string' && repo) labels.add(repo);
+      if (typeof repo === 'string' && repo && ![...labels].some((id) => sameScopeId(repo, id))) labels.add(repo);
     }
     const folder = folderOf(w.workspaceDirectory) ?? w.id;
     if (isWorktreeWorkspace(w)) {
@@ -139,8 +139,8 @@ function looksLikePath(raw) {
 export function keyOfAddress(address) {
   if (typeof address === 'string') return address;
   if (address && typeof address === 'object') {
-    if (typeof address.workspace === 'string') return `workspace:${address.workspace}`;
     if (typeof address.workspaceId === 'string') return `workspace:${address.workspaceId}`;
+    if (typeof address.workspace === 'string') return `workspace:${address.workspace}`;
     if (typeof address.local === 'string') return address.local;
     if (typeof address.repo === 'string') return address.repo;
   }
@@ -159,7 +159,7 @@ export function resolveScope(address, paseoState) {
   const raw = (keyOfAddress(address) ?? '').trim();
   if (!raw) return null;
 
-  const byId = scopes.filter((s) => s.id.toLowerCase() === raw.toLowerCase());
+  const byId = scopes.filter((s) => sameScopeId(s.id, raw));
   if (byId.length === 1) return { ...byId[0] };
   if (byId.length > 1) {
     const candidates = byId.map(candidateOf);
@@ -214,10 +214,14 @@ export function resolveScope(address, paseoState) {
  * for stable identity) must not misroute discovery to a missing workspace.
  */
 export function scopeToEntry(scope) {
-  if (scope.kind === 'github') return scope.locator;
+  if (scope.kind === 'github') return scope.workspaceId ? { repo: scope.locator ?? scope.id, workspaceId: scope.workspaceId } : scope.locator;
   if (scope.kind === 'dir') return { local: scope.directory ?? scope.locator, ...(scope.workspaceId ? { workspaceId: scope.workspaceId } : {}) };
   if (scope.kind === 'workspace') return { workspace: scope.workspaceId ?? scope.locator };
-  const locator = scope.directory ?? scope.locator ?? scope.workspaceId;
+  if (scope.workspaceId) {
+    if (scope.directory && !isWorktreeWorkspace(scope.workspace)) return { local: scope.directory, workspaceId: scope.workspaceId };
+    return { workspaceId: scope.workspaceId };
+  }
+  const locator = scope.directory ?? scope.locator;
   return /^wks_[A-Za-z0-9]+$/.test(String(locator ?? '')) ? { workspace: locator } : { local: locator };
 }
 

@@ -44,6 +44,7 @@ export interface SwitchPreviewIdentity {
   epoch: number;
   checkpointAt: string | null;
   requestingTurn?: string;
+  explicitTarget?: true;
 }
 
 export function switchFingerprint(identity: SwitchPreviewIdentity): string {

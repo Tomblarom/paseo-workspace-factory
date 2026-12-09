@@ -182,16 +182,16 @@ test('missing state, steer, ambiguity, parent and foreign workspace refuse', asy
   await assert.rejects(assign(nosteer, discoveryOf(nosteer)), /No live Steer A/);
   const ambiguous = makeWorld();
   const { ws } = provisioned(ambiguous);
-  addAgent(ambiguous, { provider: 'codex', model: 'm', title: 'Steer A again', workspaceId: ws.id, labels: { [LABEL.repo]: REPO, [LABEL.role]: 'steer', [LABEL.slot]: 'A' } });
+  addAgent(ambiguous, { provider: 'codex', model: 'm', title: 'Steer A · again', workspaceId: ws.id, labels: { [LABEL.repo]: REPO, [LABEL.role]: 'steer', [LABEL.slot]: 'A' } });
   await assert.rejects(assign(ambiguous, discoveryOf(ambiguous)), /several live agents/);
   const parented = makeWorld();
   const held = provisioned(parented);
   held.steers.A.labels[PARENT_LABEL] = 'coordinator';
-  await assert.rejects(assign(parented, discoveryOf(parented)), /has parent/);
+  await assert.rejects(assign(parented, discoveryOf(parented)), /No live Steer A/);
   const foreign = makeWorld();
   const out = provisioned(foreign);
   out.steers.A.workspaceId = 'wks_elsewhere';
-  await assert.rejects(assign(foreign, discoveryOf(foreign)), /not in the main workspace/);
+  await assert.rejects(assign(foreign, discoveryOf(foreign)), /No live Steer A/);
 });
 
 

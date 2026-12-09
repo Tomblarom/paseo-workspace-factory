@@ -61,7 +61,7 @@ import {
   withApplyLock,
 } from "./core/apply.mjs";
 import { assignmentCheckpointHash, assignScope, saveAssignmentPreview, withAssignmentConfirmation } from "./core/assign.mjs";
-import { activeMarker, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords } from "./core/discovery.mjs";
+import { activeMarker, activeScopeHolder, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords } from "./core/discovery.mjs";
 import { collectCleanupCandidates } from "./core/cleanup.mjs";
 import { isAdvisorSteer, isSensitiveProfile, workerPriority } from "./core/config.mjs";
 import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs";
@@ -95,7 +95,7 @@ import { applyResume } from "./resume-apply.js";
 import { deliverSteer, finishSteerDelivery, type SteerDeliveryDeps } from "./steer-delivery.js";
 import { activationQuotaAdmission, readAdmissionSnapshot, readPrivacyAdmission, scopePublic, steerQuotaAdmission } from "./steer-admission.js";
 import { hasActiveAgentWork } from "./agent-context.js";
-import { defaultPickAddress, listScopes, scopeToEntry } from "./core/scope.mjs";
+import { defaultPickAddress, listScopes, sameScopeId, scopeToEntry } from "./core/scope.mjs";
 import { AGENTS_KEY } from "./core/agent-state.mjs";
 import {
   applyActiveMarker,
@@ -709,7 +709,7 @@ export async function openHistory(
   if (!agent) throw new Error(`Unknown agent ${JSON.stringify(agentId)}`);
   const scopeId = agent.labels?.[LABEL.scope] ?? agent.labels?.[LABEL.repo] ?? null;
   const scope: any = typeof scopeId === "string" && scopeId
-    ? (listScopes(state) as any[]).find((s: any) => s.id === scopeId) ?? null
+    ? (listScopes(state) as any[]).find((s: any) => sameScopeId(s.id, scopeId)) ?? null
     : null;
   if (!scope) throw new Error(`Agent ${agentId} has no live factory scope`);
   const entries = scope.workspace?.metadata?.[AGENTS_KEY] ?? {};
@@ -762,7 +762,7 @@ export async function getPlan(
   const repos = input.repos ?? [];
   const localFlags = input.local ?? [];
   const hubFlags = input.hub ?? [];
-  if (repos.length + localFlags.length + hubFlags.length > 1) {
+  if (repos.length + localFlags.length + hubFlags.length + (input.workspaceId ? 1 : 0) > 1) {
     throw new Error("plan takes at most one workspace address; enroll one existing workspace at a time");
   }
   for (const flag of localFlags) {
@@ -796,7 +796,7 @@ export async function getPlan(
   });
   // No address: plan the scope of the current workspace (one shared snapshot).
   const snapshot: any = repos.length || localFlags.length || hubEntries.length ? null : await readPaseoState(paseo);
-  let entries: any[] = registration ? [{ workspace: input.workspaceId }]
+  let entries: any[] = input.workspaceId ? [{ workspaceId: input.workspaceId }]
     : snapshot
     ? [(await resolveEntryForAddress(paseo, undefined, input.workspaceId, snapshot)).target]
     : [...repos, ...localFlags.map((p) => ({ local: resolve(p) })), ...hubEntries];
@@ -867,7 +867,7 @@ async function discoverOne(
   };
 }
 
-function switchIdentityOf(dry: any): {
+function switchIdentityOf(dry: any, toAgentId: string | null): {
   repo: string;
   workspaceId: string | null;
   from: string;
@@ -877,6 +877,7 @@ function switchIdentityOf(dry: any): {
   epoch: number;
   checkpointAt: string | null;
   requestingTurn?: string;
+  explicitTarget?: true;
 } {
   return {
     repo: dry.repo,
@@ -887,6 +888,7 @@ function switchIdentityOf(dry: any): {
     toId: typeof dry.toId === "string" ? dry.toId : null,
     epoch: dry.epoch,
     checkpointAt: typeof dry.checkpointAt === "string" ? dry.checkpointAt : null,
+    ...(toAgentId ? { explicitTarget: true } : {}),
     ...(dry.requestingTurn ? { requestingTurn: dry.requestingTurn } : {}),
   };
 }
@@ -925,7 +927,7 @@ async function applySteerActivation(
     throw new Error("This tab is no longer a live steer in this Factory workspace.");
   }
   const live = (scopeHolder as any)({ agents: snapshot.agents, workspaceId, scopeId: scope.scope?.id ?? status.repo,
-    slot: target.slot, aliases: discoveryScopeAliases(discovery) });
+    slot: target.slot, aliases: discoveryScopeAliases(discovery), state: scope });
   if (live.id !== agentId || live.background || isAdvisorSteer(config, live.labels, live.metadata)) {
     throw new Error("Only a live coordinator steer can be activated in its own tab.");
   }
@@ -953,6 +955,7 @@ async function applySteerActivation(
   }
   const switched = await switchSteer({
     client: paseo, discovery, config, toSlot: target.slot, apply: true,
+    ...(scope.activeSteer === target.slot ? { toAgentId: agentId } : {}),
     ...(deps.lock ? { lock: deps.lock } : {}),
     paseoCli: deps.workerHandoverCli ?? createPaseoCli(),
     admitTarget: (agent: any) => readPrivacyAdmission(agent, { ...deps, paseo }, workspaceId),
@@ -979,18 +982,26 @@ async function applySteerActivation(
   };
 }
 
+function switchTargetAgent(input: { to?: string; toAgentId?: string }): string | null {
+  const agentId = input.toAgentId?.trim();
+  if ((input.to !== undefined) === Boolean(agentId)) throw new Error("switch needs exactly one of --to <slot> or --to-agent <id>");
+  return agentId || null;
+}
+
 export async function previewSwitch(
   input: RpcInput<typeof factorySwitchPreview>,
   { paseo }: PluginHandlerContext,
   loader: ConfigLoader,
 ): Promise<any> {
   const { config, discovery, scope, deprecatedAlias } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
-  const to = checkedSlot(input.to, "--to");
+  const to = input.to === undefined ? null : checkedSlot(input.to, "--to");
+  const toAgentId = switchTargetAgent(input);
   const switchOptions: any = {
     client: paseo,
     discovery,
     promptOptions: await loader.loadPromptOptions(paseo),
     toSlot: to,
+    toAgentId,
     apply: false,
     git: createGit(),
     config,
@@ -1012,7 +1023,7 @@ export async function previewSwitch(
     checkpoint: dry.checkpoint,
     checkpointAt: dry.checkpointAt ?? null,
     ...(dry.requestingTurn ? { requestingTurn: dry.requestingTurn } : {}),
-    fingerprint: switchFingerprint(switchIdentityOf(dry)),
+    fingerprint: switchFingerprint(switchIdentityOf(dry, toAgentId)),
     scope,
     deprecatedAlias,
   };
@@ -1026,15 +1037,16 @@ export async function applySwitch(
   queuedSwitch?: QueuedSwitch,
 ): Promise<any> {
   const { config, discovery } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
-  const to = checkedSlot(input.to, "--to");
+  const to = input.to === undefined ? null : checkedSlot(input.to, "--to");
+  const toAgentId = switchTargetAgent(input);
   const git = createGit();
   const promptOptions = await loader.loadPromptOptions(paseo);
   const language = input.language ?? runtime().handoffLanguage;
   const workerModel = (workerModelLine as any)(config, discovery);
   const callerId = input.callerId ?? null;
-  const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, apply: false, git, config, workerModel, callerId, language, queuedSwitch };
+  const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, toAgentId, apply: false, git, config, workerModel, callerId, language, queuedSwitch };
   const dry: any = await switchSteer(dryOptions);
-  if (!queuedSwitch && switchFingerprint(switchIdentityOf(dry)) !== input.fingerprint) {
+  if (!queuedSwitch && switchFingerprint(switchIdentityOf(dry, toAgentId)) !== input.fingerprint) {
     throw new Error(
       "Something changed since the switch preview (for example another switch or checkpoint). Run /factory switch again and confirm the new preview.",
     );
@@ -1045,6 +1057,7 @@ export async function applySwitch(
     promptOptions,
     config,
     toSlot: to,
+    toAgentId,
     apply: true,
     send: input.deliver !== "stage" && input.deliver !== "none",
     stage: input.deliver === "stage",
@@ -1095,6 +1108,7 @@ type QueuedSwitch = {
   fromId: string;
   toSlot: string;
   toId: string;
+  explicitTarget?: boolean;
   turnId: string;
   language: "en" | "de";
   send: boolean;
@@ -1129,7 +1143,7 @@ export async function finishQueuedSwitch(
       console.log(`[factory] queued handoff for ${workspaceId} canceled (${reason})`);
     });
   };
-  if (!holder || holder.archivedAt || state.epoch !== request.epoch || (state.activeAgentId && state.activeAgentId !== request.fromId) || (turn && turn !== request.turnId) || laterTurnEnded) {
+  if (!holder || holder.archivedAt || state.epoch !== request.epoch || (turn && turn !== request.turnId) || laterTurnEnded) {
     await discard("the active steer, epoch or turn changed");
     return false;
   }
@@ -1146,7 +1160,7 @@ export async function finishQueuedSwitch(
     return false;
   }
   try {
-    const switched = await applySwitch({ workspaceId, to: request.toSlot, callerId: request.fromId,
+    const switched = await applySwitch({ workspaceId, ...(request.explicitTarget ? { toAgentId: request.toId } : { to: request.toSlot }), callerId: request.fromId,
       fingerprint: "", language: request.language, deliver: request.send ? "send" : "none", notifyPrevious: request.notifyPrevious,
     }, { paseo } as PluginHandlerContext, loader, delivery, request);
     console.log(`[factory] queued handoff for ${workspaceId} switched to Steer ${switched.to} (epoch ${switched.epoch})`);
@@ -1184,8 +1198,8 @@ async function resolveCheckpointFields(
     if (hasSteer) {
       const slot = (input.fromSteer as string).trim().toUpperCase();
       const matches = (liveSlotHolders as any)(status.steers, slot);
-      if (matches.length > 1) throw new Error(`Steer ${slot} has several live agents`);
-      steer = matches[0];
+      steer = slot === status.state?.activeSteer ? activeScopeHolder(matches, status.state) : matches.length === 1 ? matches[0] : null;
+      if (!steer && matches.length > 1) throw new Error(`Steer ${slot} has several live agents (${matches.map((s: any) => s.id).join(", ")})`);
       if (!steer) throw new Error(`Steer ${slot} is not a live steer of ${discovery.forkName}`);
     } else {
       const ref = (input.fromAgent as string).trim();
@@ -1900,6 +1914,7 @@ export async function previewSteerAdd(
     repo,
     repoPublic: discoveredRepoPublic(discovery),
     creationId,
+    aliases: discoveryScopeAliases(discovery),
     resolvedSteers: discovery.steers?.labelled ?? [],
     epoch: status.state.epoch,
     activeSlot: status.state.activeSteer,
@@ -1999,7 +2014,8 @@ export async function applySteerAddRpc(
       fingerprint: input.fingerprint,
       fingerprintOf: steerAddFingerprint,
       creationId: input.creationId,
-      resolvedSteers: discovery.steers?.labelled ?? [],
+      aliases: discoveryScopeAliases(discovery),
+    resolvedSteers: discovery.steers?.labelled ?? [],
       epoch: status.state.epoch,
       activeSlot: status.state.activeSteer,
       settingsRevision: state?.revision ?? "",

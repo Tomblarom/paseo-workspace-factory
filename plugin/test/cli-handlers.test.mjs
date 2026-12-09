@@ -12,7 +12,7 @@ register("./ts-resolve-hooks.mjs", import.meta.url);
 const handlers = await import("../server/handlers.ts");
 const { createConfigLoader } = await import("../server/config.ts");
 const { collectSteerStates } = await import("../server/steer-feed.ts");
-const { factoryAssign, factoryAssignConfirm, factoryAssignPreview, factoryWorkspaceResources } = await import("../shared/factory.ts");
+const { factoryAssign, factoryAssignConfirm, factoryAssignPreview, factorySwitch, factorySwitchPreview, factoryWorkspaceResources } = await import("../shared/factory.ts");
 import { runCli } from "../cli.mjs";
 import { ASSIGNMENT_KEY } from "../server/core/assign.mjs";
 import { CHECKPOINT_KEY } from "../server/core/steer.mjs";
@@ -21,7 +21,7 @@ import { AGENTS_KEY } from "../server/core/agent-state.mjs";
 import { acquireLock, LockBusy, withLock, workspaceLockName } from "../server/core/lock.mjs";
 import { PROFILE_HEALTH_KEY } from "../server/core/quota.mjs";
 import { configureRuntime, runtime } from "../server/core/runtime.mjs";
-import { formatStatus, scopeCandidates } from "../server/core/scopes-view.mjs";
+import { formatStatus, scopeCandidates, scopeRows } from "../server/core/scopes-view.mjs";
 import { resolveWorkerPick, workerListRows } from "../server/core/models.mjs";
 import { formatWorkersPruneText, formatWorkersText, workersReport, WORKERS_KEY } from "../server/core/supervision.mjs";
 
@@ -1375,7 +1375,7 @@ test("checkpoint, self-takeover switch, and assign preserve caller guards", asyn
   const previewCp = await handlers.previewCheckpoint({ repo: SCOPE, fromAgent: "steer-a" }, { paseo }, loader);
   await assert.rejects(
     handlers.writeCheckpointRpc({ repo: SCOPE, fromAgent: "steer-a", fingerprint: previewCp.fingerprint, callerId: "steer-b" }, { paseo }, loader),
-    /Only the active steer/,
+    /unique active steer/,
   );
   const cp = await handlers.writeCheckpointRpc({ repo: SCOPE, fromAgent: "steer-a", fingerprint: previewCp.fingerprint, callerId: "steer-a" }, { paseo }, loader);
   assert.equal(cp.checkpoint.task, "From steer A");
@@ -1761,4 +1761,102 @@ test("Fresh RPC confirms Worker replacement and carries the requested provider a
   assert.equal(created[0].config.provider, "claude/claude-sonnet");
   assert.equal(created[0].labels[LABEL.owner], "A");
   assert.equal(created[0].parent, "steer-a");
+});
+
+test("plan by workspace ID enrolls the exact unmanaged workspace even when a sibling shares its directory", async () => {
+  const world = makeWorld();
+  const [workspace] = world.workspaces;
+  workspace.metadata = {};
+  workspace.title = "Scratch";
+  world.agents = [];
+  world.workspaces.push({ ...workspace, id: "wks_sibling", title: "Main" });
+  const { plans: [plan] } = await handlers.getPlan({ workspaceId: workspace.id }, { paseo: fakePaseo(world) },
+    loader, { getZerosub: async () => null });
+  assert.equal(plan.status, "pending", JSON.stringify(plan.conflicts));
+  assert.equal(plan.ops.find((op) => op.key === "workspace.main.adopt").params.workspaceId, workspace.id);
+  assert.equal(plan.ops.find((op) => op.key === "steer.A").params.workspaceId, workspace.id);
+});
+
+test("status, scopes, plan, feed and CLI switch agree on mixed-case duplicate membership", async () => {
+  const world = makeWorld();
+  const [workspace] = world.workspaces;
+  const [active, target] = world.agents;
+  workspace.metadata[METADATA_KEY].scope.id = "APP";
+  target.status = "idle";
+  const duplicate = { ...target, id: "steer-b-copy", title: "Steer B · second tab" };
+  world.agents.push(duplicate, { ...target, id: "other-workspace-b", workspaceId: "wks_elsewhere" },
+    { ...target, id: "child-b", labels: { ...target.labels, [PARENT_LABEL]: active.id } });
+  // Keep the worker register out of this switch so the test exercises authority only.
+  world.agents = world.agents.filter((agent) => agent.labels[LABEL.role] === "steer");
+  const context = { paseo: fakePaseo(world) };
+  const duplicateWarning = /Steer B has several live agents \(steer-b, steer-b-copy\)/;
+  const status = await handlers.getStatus({ workspaceId: workspace.id }, context, loader);
+  assert.match(status.text, duplicateWarning);
+  assert.match(scopeRows(world)[0].warnings.join("\n"), duplicateWarning);
+  const feed = collectSteerStates(world, {});
+  assert.deepEqual(feed.map((row) => row.agentId), [active.id, target.id, duplicate.id]);
+  assert.ok(feed.every((row) => row.scopeId === "APP"));
+  assert.match(feed.find((row) => row.agentId === duplicate.id).detail, duplicateWarning);
+  const { plans: [plan] } = await handlers.getPlan({ workspaceId: workspace.id }, context, loader, { getZerosub: async () => null });
+  assert.match(plan.notes.join("\n"), duplicateWarning);
+  await assert.rejects(handlers.previewSwitch({ workspaceId: workspace.id, to: "B" }, context, loader), duplicateWarning);
+
+  const switchById = async (id) => {
+    await runCli(["switch", "APP", "--to-agent", id, "--apply", "--no-send"], {
+      env: {}, out() {},
+      connectRpc: async () => ({
+        async invokePluginRpc(_pluginId, method, input) {
+          if (method === factorySwitchPreview.name) {
+            return factorySwitchPreview.output.parse(await handlers.previewSwitch(factorySwitchPreview.input.parse(input), context, loader));
+          }
+          assert.equal(method, factorySwitch.name);
+          return factorySwitch.output.parse(await handlers.applySwitch(factorySwitch.input.parse(input), context, loader,
+            { workerHandoverCli: () => {}, getZerosub: async () => null }));
+        },
+        async close() {},
+      }),
+    });
+  };
+  await switchById(duplicate.id);
+  assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, duplicate.id);
+  assert.equal(collectSteerStates(world, {}).find((row) => row.active).agentId, duplicate.id);
+  delete workspace.metadata[METADATA_KEY].activeBindingEpoch;
+  assert.equal(collectSteerStates(world, {}).some((row) => row.active), false);
+  await switchById(target.id);
+  assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, target.id);
+  assert.equal(workspace.metadata[METADATA_KEY].epoch, 5);
+  assert.equal((await handlers.previewAssign({ workspaceId: workspace.id, task: "Continue" }, context, loader)).steerId, target.id);
+  const checkpoint = { workspaceId: workspace.id, task: "Continue" };
+  const preview = await handlers.previewCheckpoint(checkpoint, context, loader);
+  assert.equal((await handlers.writeCheckpointRpc({ ...checkpoint, callerId: target.id, fingerprint: preview.fingerprint }, context, loader)).checkpoint.task, checkpoint.task);
+});
+
+test("a vacant active slot accepts a manual checkpoint and a slot switch, with contextual drift warnings", async () => {
+  const world = makeWorld();
+  const [workspace] = world.workspaces;
+  const [active, target] = world.agents;
+  workspace.metadata[METADATA_KEY].activeAgentId = active.id;
+  const context = { paseo: fakePaseo(world) };
+  const checkpoint = { workspaceId: workspace.id, task: "Record progress" };
+  // A stale recorded id does not revoke the current live holder's authority.
+  workspace.metadata[METADATA_KEY].activeAgentId = "former-a";
+  let preview = await handlers.previewCheckpoint(checkpoint, context, loader);
+  await handlers.writeCheckpointRpc({ ...checkpoint, callerId: active.id, fingerprint: preview.fingerprint }, context, loader);
+
+  workspace.metadata[METADATA_KEY].activeAgentId = active.id;
+  active.title = "Discussion";
+  target.status = "idle";
+  assert.match((await handlers.getStatus({ workspaceId: workspace.id }, context, loader)).text, /holder drift: recorded steer-a, live vacant/);
+  assert.match(collectSteerStates(world, {})[0].detail, /holder drift: recorded steer-a, live vacant/);
+  preview = await handlers.previewCheckpoint(checkpoint, context, loader);
+  await assert.rejects(handlers.writeCheckpointRpc({ ...checkpoint, callerId: active.id, fingerprint: preview.fingerprint }, context, loader),
+    /expected vacant, found steer-a/);
+  assert.equal((await handlers.writeCheckpointRpc({ ...checkpoint, fingerprint: preview.fingerprint }, context, loader)).checkpoint.task, checkpoint.task);
+  const input = { workspaceId: workspace.id, to: "B" };
+  const dry = await handlers.previewSwitch(input, context, loader);
+  assert.equal(dry.fromId, null);
+  const switched = await handlers.applySwitch({ ...input, fingerprint: dry.fingerprint, deliver: "none" }, context, loader,
+    { workerHandoverCli: () => {}, getZerosub: async () => null });
+  assert.equal(switched.applied, true);
+  assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, target.id);
 });

@@ -11,7 +11,7 @@ const USAGE = `Usage: paseo-factory <command> [options]
   resume [scope] --agent <worker> --apply [--json]   continue an interrupted or partial worker via the plugin
   checkpoint [scope] --task <text> [--test <text>]... [--blocker <text>]... [--next <text>]
   checkpoint [scope] --from-agent <steer-id> [--next <text>]   take the CHECKPOINT block of its last answer
-  switch [scope] --to <slot> [--apply] [--no-send] [--wait] [--notify-previous] [--language en|de]
+  switch [scope] (--to <slot> | --to-agent <id>) [--apply] [--no-send] [--wait] [--notify-previous] [--language en|de]
   assign <scope> --task <text> [--test <text>]... [--blocker <text>]... [--next <text>] [--report-to <agent-id>] [--expect-epoch <n>] [--apply] [--no-send] [--json]   (report-to defaults to the calling agent)
   assign --confirm <hash> [--json]   apply the saved assignment
   workers [scope] [--prune] [--apply] [--json]   print the worker register (task, state, resumes); --prune removes entries whose agent is gone
@@ -28,7 +28,7 @@ const BOOL = { type: 'boolean' };
 const STR = { type: 'string' };
 const OPTIONS = {
   json: BOOL, help: { type: 'boolean', short: 'h' }, to: STR, apply: BOOL, 'no-send': BOOL,
-  wait: BOOL, 'notify-previous': BOOL, language: STR, task: STR,
+  'to-agent': STR, wait: BOOL, 'notify-previous': BOOL, language: STR, task: STR,
   test: { type: 'string', multiple: true }, blocker: { type: 'string', multiple: true }, next: STR,
   'from-agent': STR, 'from-steer': STR, 'report-to': STR, 'expect-epoch': STR,
   agent: STR, prune: BOOL, title: STR, failed: STR, reason: STR, confirm: STR,
@@ -157,7 +157,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
   const base = targetInput(scope, env);
 
   if (command === 'switch') {
-    if (!values.to) throw new Error('switch needs --to <slot>');
+    if (Boolean(values.to) === Boolean(values['to-agent'])) throw new Error('switch needs exactly one of --to <slot> or --to-agent <id>');
     if (values.language && !['en', 'de'].includes(values.language)) throw new Error('--language must be en or de');
   } else if (command === 'checkpoint') {
     if (values['from-agent'] && values.task) throw new Error('use either --task or --from-agent');
@@ -237,7 +237,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       return out(JSON.stringify(need(written, 'factory.checkpoint', 'checkpoint'), null, 2));
     }
     if (command === 'switch') {
-      const common = { ...base, to: values.to, ...(agentId ? { callerId: agentId } : {}), ...(values.language ? { language: values.language } : {}) };
+      const common = { ...base, ...(values['to-agent'] ? { toAgentId: values['to-agent'] } : { to: values.to }), ...(agentId ? { callerId: agentId } : {}), ...(values.language ? { language: values.language } : {}) };
       const preview = await client.call('factory.switch.preview', common);
       noteAlias(preview, scope, err);
       const result = values.apply

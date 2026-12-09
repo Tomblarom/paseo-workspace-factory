@@ -10,14 +10,14 @@ import { listScopes, resolveScope, scopeToEntry } from './scope.mjs';
 
 /**
  * Plans existing scopes by id: before discovery, an address that hits a live
- * scope (scope id or workspace:<id>) is rewritten to that scope's own entry,
- * keeping per-entry options (--domain, --name, ...). A workspace:<id> on a
- * non-worktree workspace with a live scope thus plans that scope instead of
- * failing as "not a worktree workspace". Legacy local/<folder> aliases keep
+ * scope is rewritten to that scope's discovery entry with its live workspace
+ * id and per-entry options. A workspace id without a scope passes through for
+ * direct discovery. Legacy local/<folder> aliases keep
  * their own lookup (ambiguity checks unchanged). Ambiguous addresses throw
  * ScopeConflict like status/resolveTargetEntry.
  */
 function resolvePlanEntry(entry, paseoState) {
+  if (entry?.workspaceId && (entry.local || (entry.repo && !/^workspace:/i.test(entry.repo)))) return entry;
   const scope = resolveScope(entry, paseoState);
   if (!scope || scope.deprecatedAlias === true) return entry;
   const base = scopeToEntry(scope);

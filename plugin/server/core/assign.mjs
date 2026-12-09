@@ -7,7 +7,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHECKPOINT_KEY, checkpointRules, formatCheckpointBlock, steerStatus } from './steer.mjs';
-import { discoveredRepoPublic, liveSlotHolders } from './discovery.mjs';
+import { activeScopeHolder, discoveredRepoPublic, liveSlotHolders } from './discovery.mjs';
 import { steerPrivacyAdmission } from './config.mjs';
 import { METADATA_KEY } from './paseo.mjs';
 import { withLock, workspaceLockName } from './lock.mjs';
@@ -16,6 +16,7 @@ import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
 import { findingsPassage } from './findings.mjs';
 import { fileProgress, storeImmutableAuthorization } from './apply.mjs';
 import { runtime } from './runtime.mjs';
+import { sameScopeId } from './scope.mjs';
 
 export class AssignRefused extends Error {}
 
@@ -102,15 +103,15 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
   const status = steerStatus(discovery);
   if (!status.workspace || !status.state) throw new AssignRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
-  if (confirmation && (confirmation.workspaceId !== status.workspace.id || confirmation.preview.scope !== status.repo ||
+  if (confirmation && (confirmation.workspaceId !== status.workspace.id || !sameScopeId(confirmation.preview.scope, status.repo) ||
       confirmation.preview.epoch !== expected.epoch || confirmation.preview.slot !== expected.activeSteer)) {
     throw new AssignRefused('Assignment target changed since the preview; run a new preview');
   }
   if (typeof task !== 'string' || !task.trim()) throw new AssignRefused('An assignment needs a task');
   const holders = liveSlotHolders(status.steers, expected.activeSteer);
   if (!holders.length) throw new AssignRefused(`No live Steer ${expected.activeSteer} to assign to for ${status.repo}; plan and apply one first`);
-  if (holders.length > 1) throw new AssignRefused(`Steer ${expected.activeSteer} has several live agents (${holders.map((s) => s.id).join(', ')}); resolve the duplicate titles in Paseo, then rerun`);
-  const target = holders[0];
+  const target = activeScopeHolder(holders, expected);
+  if (!target) throw new AssignRefused(`Steer ${expected.activeSteer} has several live agents (${holders.map((s) => s.id).join(', ')}); resolve the duplicate titles in Paseo, then rerun`);
   if (confirmation && confirmation.preview.steerId !== target.id) {
     throw new AssignRefused('Assignment target changed since the preview; run a new preview');
   }

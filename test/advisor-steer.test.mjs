@@ -109,7 +109,7 @@ function steerDiscovery(config, { activeSteer = 'A' } = {}) {
   const agent = (slot, id) => ({
     id, title: `Steer ${slot}`, provider: config.profiles[config.steers.slots[slot]].provider,
     model: config.profiles[config.steers.slots[slot]].model, status: 'idle',
-    workspaceId: 'wks_1', labels: { [LABEL.slot]: slot },
+    workspaceId: 'wks_1', labels: { [LABEL.slot]: slot, [LABEL.role]: 'steer', [LABEL.scope]: 'example/repo' },
   });
   return {
     forkName: 'example/repo',
@@ -154,7 +154,7 @@ test('fresh keeps the advisor status when an alternative is selected explicitly'
   config.profiles.opusGood = { provider: 'antigravity', model: 'gemini-3.8-flash-high', thinking: null, mode: null, advisor: true };
   config.steers = { slots: { A: 'sol', E: 'opusBad', F: 'opusGood' }, prepare: ['A', 'E', 'F'], initialActive: 'A' };
   const mkAgent = (slot, id, provider, model) => ({
-    id, title: `Steer ${slot}`, provider, model, status: 'idle', workspaceId: 'wks_1', labels: { [LABEL.slot]: slot },
+    id, title: `Steer ${slot}`, provider, model, status: 'idle', workspaceId: 'wks_1', labels: { [LABEL.slot]: slot, [LABEL.role]: 'steer', [LABEL.scope]: 'example/repo' },
   });
   const twoAdvisors = {
     forkName: 'example/repo', providers: PROVIDERS,

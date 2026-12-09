@@ -5,8 +5,8 @@ import { realpathSync, statSync } from 'node:fs';
 import { resolveGitHub, parseRepoInput } from './github.mjs';
 import { classifyCheckouts } from './local.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL, parentOf } from './paseo.mjs';
-import { validScope } from './scope.mjs';
-import { continuedFromId, continuationOrigin, inheritContinuationLabels, resolveContinuations } from './zerosub.mjs';
+import { sameScopeId, validScope } from './scope.mjs';
+import { continuedFromId, continuationOrigin, inheritContinuationLabels, resolveContinuations, resolveFactoryLabels } from './zerosub.mjs';
 import { isAdvisorSteer } from './config.mjs';
 
 /** GitHub's explicit visibility is the evidence for sensitive route admission. */
@@ -178,7 +178,15 @@ export function normalizeEntry(entry, config) {
   const raw = typeof entry === 'object' && entry !== null ? entry : null;
   if (raw && raw.checkout !== undefined) throw new Error(`Entry "checkout" (--checkout) was retired; address the existing workspace directly (workspace:<id> or --local <path>): ${JSON.stringify(entry)}`);
   if (raw && raw.subject !== undefined) throw new Error(`Entry "subject" (--subject) was retired with the title templates; workspace titles stay as they are: ${JSON.stringify(entry)}`);
-  if (typeof entry === 'object' && entry !== null && typeof entry.local === 'string') {
+  const explicitWorkspace = raw?.workspaceId ?? raw?.workspace;
+  if (explicitWorkspace !== undefined && (typeof explicitWorkspace !== 'string' || !explicitWorkspace.trim())) {
+    throw new Error('Repository entry needs a non-empty "workspace" id');
+  }
+  if (raw?.workspaceId !== undefined && raw.workspace !== undefined && raw.workspaceId !== raw.workspace) {
+    throw new Error('Repository entry specifies conflicting workspace ids');
+  }
+  const exactWorkspace = explicitWorkspace ? { workspaceId: explicitWorkspace.trim() } : {};
+  if (typeof raw?.local === 'string') {
     if (entry.main !== undefined) throw new Error(`Entry "main" (--main) is only supported for github entries: ${JSON.stringify(entry)}`);
     const rawPath = entry.local.trim();
     if (!rawPath) throw new Error(`Repository entry needs a non-empty "local" path: ${JSON.stringify(entry)}`);
@@ -189,11 +197,11 @@ export function normalizeEntry(entry, config) {
     if (entry.hub !== undefined && typeof entry.hub !== 'boolean') throw new Error(`Entry "hub" must be a boolean: ${JSON.stringify(entry)}`);
     const domain = normalizeDomain(entry.domain, entry);
     if (domain !== undefined && entry.hub === true) throw new Error(`Entry must not combine "hub" with "domain" (hubs carry no domain): ${JSON.stringify(entry)}`);
-    return { repo: `local/${base}`, local, parentDir: resolve(entry.parentDir ?? config.checkoutRoot), ...(name !== null ? { name } : {}), ...(entry.hub === true ? { hub: true } : {}), ...(domain !== undefined ? { domain } : {}) };
+    return { repo: `local/${base}`, ...exactWorkspace, local, parentDir: resolve(entry.parentDir ?? config.checkoutRoot), ...(name !== null ? { name } : {}), ...(entry.hub === true ? { hub: true } : {}), ...(domain !== undefined ? { domain } : {}) };
   }
-  if (typeof entry === 'object' && entry !== null && (typeof entry.workspace === 'string' || typeof entry.workspaceId === 'string')) {
+  if (explicitWorkspace && (raw.workspace !== undefined || typeof raw.repo !== 'string')) {
     if (entry.main !== undefined) throw new Error(`Entry "main" (--main) is only supported for github entries: ${JSON.stringify(entry)}`);
-    const rawId = (entry.workspace ?? entry.workspaceId).trim();
+    const rawId = exactWorkspace.workspaceId;
     if (!rawId) throw new Error(`Repository entry needs a non-empty "workspace" id: ${JSON.stringify(entry)}`);
     const name = normalizeScopeName(entry.name, entry);
     if (entry.hub !== undefined && typeof entry.hub !== 'boolean') throw new Error(`Entry "hub" must be a boolean: ${JSON.stringify(entry)}`);
@@ -210,6 +218,9 @@ export function normalizeEntry(entry, config) {
   const domain = normalizeDomain(value.domain, entry);
   if (domain !== undefined && value.hub === true) throw new Error(`Entry must not combine "hub" with "domain" (hubs carry no domain): ${JSON.stringify(entry)}`);
   const workspaceId = workspaceIdFromRepo(value.repo);
+  if (workspaceId && explicitWorkspace && workspaceId !== exactWorkspace.workspaceId) {
+    throw new Error('Repository entry specifies conflicting workspace ids');
+  }
   if (workspaceId) {
     if (mainWorkspaceId) throw new Error(`Entry "main" (--main) is only supported for github entries: ${JSON.stringify(entry)}`);
     return { repo: `workspace:${workspaceId}`, workspaceId, parentDir: resolve(value.parentDir ?? config.checkoutRoot), ...withName, ...(domain !== undefined ? { domain } : {}) };
@@ -217,9 +228,9 @@ export function normalizeEntry(entry, config) {
   const localName = localNameFromRepo(value.repo);
   if (localName) {
     if (mainWorkspaceId) throw new Error(`Entry "main" (--main) is only supported for github entries: ${JSON.stringify(entry)}`);
-    return { repo: `local/${localName}`, localName, parentDir: resolve(value.parentDir ?? config.checkoutRoot), ...withName, ...(domain !== undefined ? { domain } : {}) };
+    return { repo: `local/${localName}`, ...exactWorkspace, localName, parentDir: resolve(value.parentDir ?? config.checkoutRoot), ...withName, ...(domain !== undefined ? { domain } : {}) };
   }
-  return { repo: value.repo, parentDir: resolve(value.parentDir ?? config.checkoutRoot), ...withName, ...(mainWorkspaceId ? { mainWorkspaceId } : {}), ...(domain !== undefined ? { domain } : {}) };
+  return { repo: value.repo, ...exactWorkspace, parentDir: resolve(value.parentDir ?? config.checkoutRoot), ...withName, ...(mainWorkspaceId ? { mainWorkspaceId } : {}), ...(domain !== undefined ? { domain } : {}) };
 }
 
 function worktreesAt(paseo, wantedReal, realpath) {
@@ -229,9 +240,8 @@ function worktreesAt(paseo, wantedReal, realpath) {
 /** Live agents explicitly labelled as workers of a scope (any workspace, S7). */
 function labelledWorkers(paseo, scopeId) {
   if (!scopeId) return [];
-  const want = scopeId.toLowerCase();
   return paseo.agents.filter((a) => !a.archivedAt && a.labels?.[LABEL.role] === 'worker'
-    && typeof a.labels?.[LABEL.scope] === 'string' && a.labels[LABEL.scope].toLowerCase() === want);
+    && sameScopeId(a.labels[LABEL.scope], scopeId));
 }
 
 /** Parent-linked workers plus labelled scope workers (deduped by id). */
@@ -324,6 +334,72 @@ export function resolveSteerHolders(labelled, agents, switches = []) {
   });
 }
 
+/** Canonical live steer membership and all contenders, indexed by slot. */
+export function resolveScopeHolders({ agents, workspaceId = /** @type {string | null} */ (null), scopeId,
+  aliases = /** @type {string[]} */ ([]), switches = [], excludeIds = [] }) {
+  const excluded = new Set(excludeIds);
+  const scopeIds = [scopeId, ...aliases];
+  const matches = (labels) => labels?.[LABEL.role] === 'steer' &&
+    scopeIds.some((id) => sameScopeId(labels[LABEL.scope] ?? labels[LABEL.repo], id));
+  const eligible = (agent) => agent?.id && !excluded.has(agent.id) &&
+    (!workspaceId || (agent.workspaceId === workspaceId && !parentOf(agent)));
+  // Keep archived origins for inheritance, but never return them as holders.
+  const source = (agents ?? []).filter((agent) => {
+    if (!eligible(agent)) return false;
+    const labels = agent.labels ?? {};
+    const identity = labels[LABEL.scope] ?? labels[LABEL.repo];
+    return (!labels[LABEL.role] || labels[LABEL.role] === 'steer') &&
+      (!identity || scopeIds.some((id) => sameScopeId(identity, id)));
+  });
+  const origins = source.filter((agent) => matches(agent.labels));
+  const byId = new Map(source.map((agent) => [agent.id, agent]));
+  const steers = resolveSteerHolders(origins, source, switches).flatMap((agent) => {
+    if (!eligible(agent) || agent.archivedAt || agent.superseded) return [];
+    const labels = resolveFactoryLabels(byId.get(agent.id), source) ?? agent.labels;
+    return matches(labels) && labels[LABEL.slot] === agent.labels[LABEL.slot] && /^[A-Z]$/.test(labels[LABEL.slot])
+      ? [{ ...agent, labels }] : [];
+  });
+  const bySlot = Map.groupBy(steers, (agent) => agent.labels[LABEL.slot]);
+  const duplicates = [...bySlot].filter(([, contenders]) => contenders.length > 1)
+    .map(([slot, contenders]) => ({ slot, agentIds: contenders.map(({ id }) => id).sort() }));
+  return { steers, bySlot, duplicates };
+}
+
+/** Scope aliases that can be derived from a live workspace without GitHub or git. */
+export function scopeHolderAliases(scope) {
+  const aliases = [];
+  if (scope?.kind === 'github' && scope.locator) aliases.push(scope.locator);
+  if (scope?.directory && (scope.kind === 'dir' || scope.kind === 'hub' || (scope.kind === 'workspace' && isWorktreeWorkspace(scope.workspace)))) {
+    aliases.push(`local/${basename(scope.directory)}`);
+  }
+  return aliases;
+}
+
+export function duplicateSlotWarning({ slot, agentIds }) {
+  return `Steer ${slot} has several live agents (${agentIds.join(', ')}); use switch --to-agent <id> to select a holder`;
+}
+
+/** An explicit switch binds a contender for its epoch. Legacy recorded ids alone do not resolve duplicates. */
+export function activeScopeHolder(contenders, state) {
+  if (contenders.length === 1) return contenders[0];
+  if (Number.isInteger(state?.epoch) && state.activeBindingEpoch === state.epoch) {
+    return contenders.find(({ id }) => id === state.activeAgentId) ?? null;
+  }
+  return null;
+}
+
+export function scopeHolderWarnings({ bySlot, duplicates }, state) {
+  const warnings = /** @type {string[]} */ (duplicates.map(duplicateSlotWarning));
+  if (!state?.activeAgentId) return warnings;
+  const contenders = bySlot.get(state.activeSteer) ?? [];
+  const holder = activeScopeHolder(contenders, state);
+  if (holder?.id !== state.activeAgentId && !contenders.some(({ id }) => id === state.activeAgentId)) {
+    const found = contenders.map(({ id }) => id).join(', ') || 'vacant';
+    warnings.push(`Active ${state.activeSteer ? `Steer ${state.activeSteer}` : 'slot'} holder drift: recorded ${state.activeAgentId}, live ${found}`);
+  }
+  return warnings;
+}
+
 /**
  * Factory labels each live, parentless tab of a scope's main workspace needs
  * so its title stays authoritative: "Steer X" titles become steer X of that
@@ -336,6 +412,8 @@ export function steerTitleLabelPatches(paseoState, config = null) {
     const state = workspace?.metadata?.[METADATA_KEY];
     const scopeId = state?.scope?.id;
     if (state?.main !== true || typeof scopeId !== 'string' || !scopeId) continue;
+    const scopeIds = [scopeId, ...scopeHolderAliases({ ...state.scope, workspace, directory: workspace.workspaceDirectory })];
+    const matches = (labels) => scopeIds.some((id) => sameScopeId(labels[LABEL.scope] ?? labels[LABEL.repo], id));
     for (const agent of paseoState?.agents ?? []) {
       if (!agent || agent.workspaceId !== workspace.id || agent.archivedAt || agent.background === true || parentOf(agent)) continue;
       const slot = steerTitleSlot(agent.title);
@@ -343,10 +421,8 @@ export function steerTitleLabelPatches(paseoState, config = null) {
       const labels = agent.labels ?? {};
       if (labels[LABEL.role] && labels[LABEL.role] !== 'steer') continue;
       const origin = continuationOrigin(agent, paseoState.agents);
-      if (origin && (origin.labels[LABEL.role] !== 'steer' ||
-          ![origin.labels[LABEL.repo], origin.labels[LABEL.scope]].includes(scopeId))) continue;
-      const foreign = labels[LABEL.scope] ?? labels[LABEL.repo];
-      if (foreign && foreign !== scopeId && labels[LABEL.repo] !== scopeId) continue;
+      if (origin && (origin.labels[LABEL.role] !== 'steer' || !matches(origin.labels))) continue;
+      if ((labels[LABEL.scope] ?? labels[LABEL.repo]) && !matches(labels)) continue;
       const want = { [LABEL.role]: 'steer', [LABEL.slot]: slot, [LABEL.scope]: scopeId };
       // Capture the previous holder role in the same native label update as a rename.
       // Continuations take the origin's classification even when their own title differs.
@@ -472,21 +548,13 @@ function splitCandidates(candidates, matchKeys, agentsById) {
  * True when a steer agent belongs to this scope by its authoritative `wsf.scope`
  * label, or by legacy `wsf.repo` when `wsf.scope` is absent.
  */
-function matchesSteerScope(agent, matchKeys) {
-  if (agent?.labels?.[LABEL.role] !== 'steer') return false;
-  const scope = agent.labels?.[LABEL.scope];
-  if (typeof scope === 'string' && scope) return matchKeys.has(scope.toLowerCase());
-  const repo = agent.labels?.[LABEL.repo];
-  return typeof repo === 'string' && repo ? matchKeys.has(repo.toLowerCase()) : false;
-}
-
 /**
  * Half-labelled steers: live agents in the main workspace with role=steer but
  * without a scope identity (role/slot present, no scope/repo). Labelled
  * steers (scope or repo present) and foreign-labelled agents are not
  * half-labelled. Archived and closed scope-less agents are ignored.
  */
-function halfLabelledSteers(paseo, mainWorkspace, matchKeys) {
+function halfLabelledSteers(paseo, mainWorkspace) {
   if (!mainWorkspace) return [];
   return (paseo.agents ?? []).filter((a) => {
     if (a.workspaceId !== mainWorkspace.id || a.archivedAt) return false;
@@ -503,12 +571,15 @@ function halfLabelledSteers(paseo, mainWorkspace, matchKeys) {
 /**
  * Steer membership of one discovery pass, shared by the worktree, local and
  * github builders: resolved holders, candidates, workers and parent ids.
- * `labelledFound` stays per builder; `scopeName` attributes workers.
+ * `scopeName` also attributes workers.
  */
-export function resolveScopeMembers(paseo, { mainWorkspace, matchKeys, labelledFound, scopeName, projectIds, zerosubSwitches = [] }) {
+export function resolveScopeMembers(paseo, { mainWorkspace, matchKeys, scopeName, projectIds, zerosubSwitches = [] }) {
   const agentsById = new Map((paseo.agents ?? []).map((a) => [a.id, a]));
   const continuations = resolveContinuations(paseo.agents, zerosubSwitches);
-  const labelledEnds = new Set((labelledFound ?? []).map((a) => continuations.liveFor[a.id]).filter(Boolean));
+  const aliases = [...matchKeys];
+  const holders = resolveScopeHolders({ agents: paseo.agents, workspaceId: mainWorkspace?.id, scopeId: scopeName, aliases, switches: zerosubSwitches });
+  const labelled = holders.steers;
+  const labelledEnds = new Set(labelled.map((agent) => agent.id));
   const legacyAll = mainWorkspace
     ? paseo.agents.filter((a) => a.workspaceId === mainWorkspace.id && !a.archivedAt && !labelledEnds.has(a.id) && !a.labels?.[LABEL.role] && STEER_TITLE.test((a.title ?? '').trim()))
     : [];
@@ -517,8 +588,7 @@ export function resolveScopeMembers(paseo, { mainWorkspace, matchKeys, labelledF
   const legacy = splitLegacy.kept;
   const digitCandidates = splitDigit.kept;
   const foreignWorkers = [...splitLegacy.foreignWorkers, ...splitDigit.foreignWorkers];
-  const halfLabelled = halfLabelledSteers(paseo, mainWorkspace, matchKeys);
-  const labelled = resolveSteerHolders(labelledFound, paseo.agents, zerosubSwitches);
+  const halfLabelled = halfLabelledSteers(paseo, mainWorkspace);
   // Worker parent ids: mapped steers plus the superseded origins they stand
   // in for (workers still point at the origin).
   const steerIds = new Set([...labelled, ...legacy].map((a) => a?.id).filter((id) => typeof id === 'string' && id));
@@ -527,7 +597,7 @@ export function resolveScopeMembers(paseo, { mainWorkspace, matchKeys, labelledF
   }
   const projectWorkspaceIds = [...new Set(paseo.workspaces.filter((w) => projectIds.has(w.projectId)).map((w) => w.id))];
   const workers = remapWorkerParents(applyContinuations(allWorkers(paseo, steerIds, scopeName), paseo.agents, zerosubSwitches), paseo.agents, zerosubSwitches);
-  return { labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds };
+  return { holders, aliases, labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds };
 }
 
 /** Current branch of a worktree directory; null when unreadable or detached (HEAD). Never throws. */
@@ -577,12 +647,14 @@ function workspaceScopeId(workspace, { folder, liveScopes, agents = [] }) {
   const title = (workspace.title ?? workspace.name ?? '').trim();
   const slug = title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '-').replace(/^-+|-+$/g, '');
   const taken = new Set((liveScopes ?? []).filter((s) => s.workspaceId !== workspace.id).map((s) => s.id.toLowerCase()));
-  const labelledScopes = [...new Set(
-    agents
-      .filter((a) => !a.archivedAt && a.workspaceId === workspace.id && a.labels?.[LABEL.role] === 'steer')
-      .map((a) => a.labels?.[LABEL.scope] ?? a.labels?.[LABEL.repo])
-      .filter((id) => typeof id === 'string' && id && !taken.has(id.toLowerCase())),
-  )];
+  const labelledScopes = [];
+  for (const agent of agents) {
+    if (agent.archivedAt || agent.workspaceId !== workspace.id || parentOf(agent) || agent.labels?.[LABEL.role] !== 'steer') continue;
+    const id = agent.labels[LABEL.scope] ?? agent.labels[LABEL.repo];
+    if (typeof id === 'string' && id && !taken.has(id.toLowerCase()) && !labelledScopes.some((existing) => sameScopeId(existing, id))) {
+      labelledScopes.push(id);
+    }
+  }
   if (labelledScopes.length === 1) return labelledScopes[0];
   const base = (!title || MAIN_TITLE.test(title)) && folder && !taken.has(folder.toLowerCase())
     ? folder
@@ -647,7 +719,7 @@ function buildWorktreeDiscovery(matched, { normalized, parentDir, checkouts, pas
   const repoKey = forkName.toLowerCase();
   const legacyKey = folder ? `local/${folder}`.toLowerCase() : null;
   const matchKeys = new Set([repoKey]);
-  if (legacyKey && isWorktree) matchKeys.add(legacyKey);
+  if (legacyKey && (isWorktree || scope?.kind === 'dir' || scope?.kind === 'hub')) matchKeys.add(legacyKey);
   if (stored && stored.id.toLowerCase() !== repoKey) matchKeys.add(stored.id.toLowerCase());
   const issues = [...checkoutIssues];
 
@@ -665,8 +737,7 @@ function buildWorktreeDiscovery(matched, { normalized, parentDir, checkouts, pas
   const projects = paseo.projects.filter((p) => projectIds.has(p.projectId));
   const mainCandidates = matched;
 
-  const labelledFound = paseo.agents.filter((a) => matchesSteerScope(a, matchKeys));
-  const { labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds } = resolveScopeMembers(paseo, { mainWorkspace, matchKeys, labelledFound, scopeName: forkName, projectIds, zerosubSwitches });
+  const { holders, aliases, labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds } = resolveScopeMembers(paseo, { mainWorkspace, matchKeys, scopeName: forkName, projectIds, zerosubSwitches });
   const worktreeAgents = mainWorkspace
     ? paseo.agents.filter((a) => a.workspaceId === mainWorkspace.id && !a.archivedAt && !steerIds.has(a.id) && a.labels?.[LABEL.role] !== 'steer')
     : [];
@@ -691,11 +762,11 @@ function buildWorktreeDiscovery(matched, { normalized, parentDir, checkouts, pas
     otherLocalWorkspaces: [],
     mainWorkspace,
     assignmentRecords: outgoingAssignmentRecords(paseo.workspaces, mainWorkspace?.id, labelled.map((agent) => agent.id)),
-    steers: { labelled, legacy, digitCandidates, foreignWorkers, halfLabelled },
+    steers: { holders, aliases, labelled, legacy, digitCandidates, foreignWorkers, halfLabelled },
     workers,
     agents: paseo.agents,
     worktreeAgents,
-    worktree: first ? { workspaceId: mainWorkspace?.id ?? null, workspaceIds: matched.map((w) => w.id), projectId: first.projectId ?? null, directory: first.workspaceDirectory } : null,
+    worktree: first && isWorktree ? { workspaceId: mainWorkspace?.id ?? null, workspaceIds: matched.map((w) => w.id), projectId: first.projectId ?? null, directory: first.workspaceDirectory } : null,
     projectWorkspaceIds,
     providers: paseo.providers,
   };
@@ -728,7 +799,8 @@ function discoverLocal(normalized, { config, checkouts, paseo, realpath, existsD
   // An explicit local path that is a worktree directory adopts that worktree
   // workspace instead of planning a duplicate project/workspace.
   if (normalized.local) {
-    const matched = worktreesAt(paseo, real(normalized.local, realpath), realpath);
+    const matched = worktreesAt(paseo, real(normalized.local, realpath), realpath)
+      .filter((workspace) => !normalized.workspaceId || workspace.id === normalized.workspaceId);
     if (matched.length === 1) {
       return buildWorktreeDiscovery(matched, { normalized, parentDir: normalized.parentDir, checkouts, paseo, realpath, git, liveScopes, zerosubSwitches, checkoutIssues: [] });
     }
@@ -741,11 +813,17 @@ function discoverLocal(normalized, { config, checkouts, paseo, realpath, existsD
   }
   const input = normalized.local ?? normalized.repo;
   const parentDir = normalized.parentDir;
-  const workspaceAt = (path) => paseo.workspaces.filter((w) => !isWorktreeWorkspace(w) && w.metadata?.[METADATA_KEY]?.scope?.kind !== 'workspace' && real(w.workspaceDirectory, realpath) === path);
+  const workspaceAt = (path) => paseo.workspaces.filter((w) => !w.archivedAt &&
+    (normalized.workspaceId ? w.id === normalized.workspaceId :
+      !isWorktreeWorkspace(w) && w.metadata?.[METADATA_KEY]?.scope?.kind !== 'workspace') &&
+    real(w.workspaceDirectory, realpath) === path);
   const isMain = (w) => w.metadata?.[METADATA_KEY]?.main === true || MAIN_TITLE.test((w.title ?? w.name ?? '').trim());
 
   let localPath = normalized.local ?? null;
   const checkoutIssues = [];
+  if (normalized.workspaceId && !workspaceAt(real(localPath, realpath)).length) {
+    checkoutIssues.push(`Workspace ${normalized.workspaceId} is unavailable at ${localPath}`);
+  }
   if (!localPath && normalized.localName) {
     const wanted = normalized.localName;
     const candidates = new Map();
@@ -765,8 +843,8 @@ function discoverLocal(normalized, { config, checkouts, paseo, realpath, existsD
       if (!isWorktreeWorkspace(w) && basename(w.workspaceDirectory) === wanted) addCandidate(w.workspaceDirectory);
     }
     for (const a of paseo.agents) {
-      const label = (a.labels?.[LABEL.scope] ?? a.labels?.[LABEL.repo])?.toLowerCase();
-      if (a.labels?.[LABEL.role] === 'steer' && (label === `local/${wanted}`.toLowerCase() || label === wanted.toLowerCase())) {
+      const label = a.labels?.[LABEL.scope] ?? a.labels?.[LABEL.repo];
+      if (a.labels?.[LABEL.role] === 'steer' && (sameScopeId(label, `local/${wanted}`) || sameScopeId(label, wanted))) {
         const ws = paseo.workspaces.find((w) => w.id === a.workspaceId);
         if (ws && !isWorktreeWorkspace(ws)) addCandidate(ws.workspaceDirectory);
       }
@@ -837,7 +915,7 @@ function discoverLocal(normalized, { config, checkouts, paseo, realpath, existsD
 
   const marked = mainCandidates.filter((w) => w.metadata?.[METADATA_KEY]?.main === true);
   const titled = mainCandidates.filter(isMain);
-  const mainMatches = marked.length ? marked : titled;
+  const mainMatches = normalized.workspaceId ? mainCandidates : marked.length ? marked : titled;
   const mainWorkspace = mainMatches.length === 1 ? mainMatches[0] : null;
 
   // The scope id names the plan (`--name`, else the folder); a stored scope
@@ -865,8 +943,7 @@ function discoverLocal(normalized, { config, checkouts, paseo, realpath, existsD
   const legacyKey = `local/${folder}`.toLowerCase();
   const matchKeys = new Set([repoKey, legacyKey]);
   if (stored && stored.id.toLowerCase() !== repoKey) matchKeys.add(stored.id.toLowerCase());
-  const labelledFound = paseo.agents.filter((a) => matchesSteerScope(a, matchKeys));
-  const { labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds } = resolveScopeMembers(paseo, { mainWorkspace, matchKeys, labelledFound, scopeName: forkName, projectIds, zerosubSwitches });
+  const { holders, aliases, labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds } = resolveScopeMembers(paseo, { mainWorkspace, matchKeys, scopeName: forkName, projectIds, zerosubSwitches });
 
   return {
     input,
@@ -887,7 +964,7 @@ function discoverLocal(normalized, { config, checkouts, paseo, realpath, existsD
     mainCandidates: mainMatches,
     otherLocalWorkspaces: mainCandidates.filter((w) => !mainMatches.includes(w)),
     mainWorkspace,
-    steers: { labelled, legacy, digitCandidates, foreignWorkers, halfLabelled },
+    steers: { holders, aliases, labelled, legacy, digitCandidates, foreignWorkers, halfLabelled },
     workers,
     agents: paseo.agents,
     projectWorkspaceIds,
@@ -897,7 +974,9 @@ function discoverLocal(normalized, { config, checkouts, paseo, realpath, existsD
 
 export function discoverRepository(entry, { config, gh, git, checkouts, paseo, realpath = realpathSync, existsDir = defaultExistsDir, liveScopes = null, zerosubSwitches = [] }) {
   const normalized = normalizeEntry(entry, config);
-  if (normalized.workspaceId) {
+  const exactGithub = normalized.workspaceId && !normalized.local && !normalized.localName &&
+    !workspaceIdFromRepo(normalized.repo);
+  if (normalized.workspaceId && !exactGithub && !normalized.local) {
     return discoverWorktreeById(normalized, { checkouts, paseo, realpath, git, liveScopes, zerosubSwitches });
   }
   if (normalized.local || normalized.localName) {
@@ -917,14 +996,14 @@ export function discoverRepository(entry, { config, gh, git, checkouts, paseo, r
   // --main workspace:<id>: that worktree workspace becomes this github scope's
   // main workspace (same existence/worktree validation as worktree adoption).
   // The scope id stays the resolved fork; no new project or workspace is used.
-  const requestedMainId = normalized.mainWorkspaceId ?? null;
+  const requestedMainId = normalized.mainWorkspaceId ?? normalized.workspaceId ?? null;
   let mainOverride = null;
   const checkoutIssues = [];
   if (requestedMainId) {
     const found = paseo.workspaces.find((w) => w.id === requestedMainId) ?? null;
-    if (!found) {
+    if (!found || found.archivedAt) {
       checkoutIssues.push(`Workspace ${requestedMainId} not found; pass an existing worktree workspace id (see "workspace:<id>" in docs/configuration.md)`);
-    } else if (!isWorktreeWorkspace(found)) {
+    } else if (normalized.mainWorkspaceId && !isWorktreeWorkspace(found)) {
       checkoutIssues.push(`Workspace ${requestedMainId} ("${found.title ?? found.name}") is not a worktree workspace; --main needs a worktree of ${forkName ?? input}`);
     } else {
       mainOverride = found;
@@ -958,7 +1037,7 @@ export function discoverRepository(entry, { config, gh, git, checkouts, paseo, r
           origin = null;
         }
       }
-      if (origin && forkName && origin !== forkName.toLowerCase()) {
+      if (origin && forkName && !sameScopeId(origin, forkName)) {
         checkoutIssues.push(`Workspace ${requestedMainId} ("${mainOverride.title ?? mainOverride.name}") is a worktree of ${origin}, not of ${forkName}; --main needs a worktree of this repository`);
       } else {
         checkout = { ...atDir, ...(overrideIsWorktree ? { worktree: true } : {}) };
@@ -1006,8 +1085,7 @@ export function discoverRepository(entry, { config, gh, git, checkouts, paseo, r
   // workspace is a legacy steer that can be adopted.
   const repoKey = forkName?.toLowerCase();
   const matchKeys = new Set(repoKey ? [repoKey] : []);
-  const labelledFound = paseo.agents.filter((a) => matchesSteerScope(a, matchKeys));
-  const { labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds } = resolveScopeMembers(paseo, { mainWorkspace, matchKeys, labelledFound, scopeName: forkName, projectIds, zerosubSwitches });
+  const { holders, aliases, labelled, legacy, digitCandidates, foreignWorkers, halfLabelled, steerIds, workers, projectWorkspaceIds } = resolveScopeMembers(paseo, { mainWorkspace, matchKeys, scopeName: forkName, projectIds, zerosubSwitches });
   // The github scope id is the resolved fork; the network-verified identity
   // always wins over a stored field (a mismatch is a planner conflict).
   // --main keeps that identity: the worktree is only the main workspace, never
@@ -1032,7 +1110,7 @@ export function discoverRepository(entry, { config, gh, git, checkouts, paseo, r
     scope,
     requestedName: normalized.name ?? null,
     requestedHub: normalized.hub === true,
-    requestedMain: requestedMainId,
+    requestedMain: normalized.mainWorkspaceId ?? null,
     requestedDomain,
     liveScopes: liveScopeRefs(liveScopes),
     expectedPath,
@@ -1043,10 +1121,10 @@ export function discoverRepository(entry, { config, gh, git, checkouts, paseo, r
     mainCandidates: mainMatches,
     otherLocalWorkspaces: mainCandidates.filter((w) => !mainMatches.includes(w)),
     mainWorkspace,
-    steers: { labelled, legacy, digitCandidates, foreignWorkers, halfLabelled },
+    steers: { holders, aliases, labelled, legacy, digitCandidates, foreignWorkers, halfLabelled },
     workers,
     agents: paseo.agents,
-    ...(mainOverride ? { worktree: { workspaceId: mainOverride.id, workspaceIds: [mainOverride.id], projectId: mainOverride.projectId ?? null, directory: mainOverride.workspaceDirectory } } : {}),
+    ...(mainOverride && isWorktreeWorkspace(mainOverride) ? { worktree: { workspaceId: mainOverride.id, workspaceIds: [mainOverride.id], projectId: mainOverride.projectId ?? null, directory: mainOverride.workspaceDirectory } } : {}),
     projectWorkspaceIds,
     providers: paseo.providers,
   };

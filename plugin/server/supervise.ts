@@ -14,7 +14,7 @@ import { deliverSteer, dispatchAssignmentReport, finishSteerDelivery, isAutomati
 import { ASSIGNMENT_KEY } from "./core/assign.mjs";
 import { scopeHolder } from "./core/scope-guard.mjs";
 import { isAdvisorSteer } from "./core/config.mjs";
-import { liveSlotHolders, resolveSteerHolders, steerTitleSlot } from "./core/discovery.mjs";
+import { liveSlotHolders, resolveScopeHolders, scopeHolderAliases, steerTitleSlot } from "./core/discovery.mjs";
 import * as managedSteerCore from "./core/managed-steer.mjs";
 import { resolveSteerAdd } from "./core/models.mjs";
 import { requestDigest } from "./core/steer-create.mjs";
@@ -321,7 +321,7 @@ export async function requestQuotaFailover(
   const wsf = scope?.workspace?.metadata?.[METADATA_KEY];
   if (!scope || !wsf) return;
   try {
-    const holder = scopeHolder({ agents: state.agents, workspaceId, scopeId: scope.id, slot: wsf.activeSteer });
+    const holder = scopeHolder({ agents: state.agents, workspaceId, scopeId: scope.id, slot: wsf.activeSteer, aliases: scopeHolderAliases(scope), state: wsf });
     if (holder.id !== agentId) return;
   } catch {
     return;
@@ -333,26 +333,22 @@ export async function requestQuotaFailover(
 /**
  * Live steer rows for failover, with their runtime and interruption markers.
  */
-function scopeSteers(state: any, scopeId: string) {
-  const labelled = (state.agents ?? []).filter((agent: any) => {
-    const identity = factoryIdentity(agent?.labels);
-    return identity?.role === "steer" && sameScopeId(identity.scopeId, scopeId);
-  });
-  return resolveSteerHolders(labelled, state.agents ?? []);
+function scopeSteers(state: any, scope: any) {
+  return resolveScopeHolders({ agents: state.agents, workspaceId: scope.workspaceId,
+    scopeId: scope.id, aliases: scopeHolderAliases(scope) }).steers;
 }
 
 function steerRows(
   paseoState: any,
-  scopeId: string,
+  scope: any,
   agentState: Record<string, unknown>,
   config: any = null,
 ): { slot: string | null; id: string; archivedAt: unknown; superseded: boolean; status: unknown; background: unknown; interrupted: unknown; pool?: string | null; advisor?: boolean }[] {
   const rows: { slot: string | null; id: string; archivedAt: unknown; superseded: boolean; status: unknown; background: unknown; interrupted: unknown; pool?: string | null; advisor?: boolean }[] = [];
-  for (const agent of scopeSteers(paseoState, scopeId)) {
+  for (const agent of scopeSteers(paseoState, scope)) {
     const identity = factoryIdentity(agent?.labels ?? null);
-    if (!identity || identity.role !== "steer" || !sameScopeId(identity.scopeId, scopeId)) continue;
     rows.push({
-      slot: identity.slot,
+      slot: identity?.slot ?? null,
       id: agent.id,
       archivedAt: agent.archivedAt ?? null,
       superseded: agent.superseded === true,
@@ -369,7 +365,7 @@ function steerRows(
 function activeHolder(state: any, scope: any, wsf: any): string | null {
   try {
     return scopeHolder({ agents: state.agents, workspaceId: scope.workspaceId, scopeId: scope.id,
-      slot: wsf.activeSteer }).id;
+      slot: wsf.activeSteer, aliases: scopeHolderAliases(scope), state: wsf }).id;
   } catch {
     return null;
   }
@@ -403,12 +399,13 @@ function domainHubSteers(
     const targetWsf = wsfOf(target.workspace?.metadata ?? {});
     if (!targetWsf) return [];
     const entries = asRecord(target.workspace?.metadata?.[AGENTS_KEY]) ?? {};
-    const rows = steerRows(paseoState, target.id, entries, config)
-      .filter((row) => row && !row.archivedAt && !row.superseded && !row.advisor && row.status !== "error" && !row.interrupted);
+    const rows = steerRows(paseoState, target, entries, config);
     const activeId = resolveWakeTarget(targetWsf, rows);
+    const eligible = rows.filter((row) => !row.advisor && row.status !== "error" && !row.interrupted);
     const ordered = [
-      ...rows.filter((row) => row.id === activeId),
-      ...rows.filter((row) => row.id !== activeId).sort((a, b) => String(a.slot).localeCompare(String(b.slot))),
+      ...eligible.filter((row) => row.id === activeId),
+      ...eligible.filter((row) => row.slot !== targetWsf.activeSteer && liveSlotHolders(rows, row.slot).length === 1)
+        .sort((a, b) => String(a.slot).localeCompare(String(b.slot))),
     ];
     return ordered.map((row) => ({ steerId: row.id, scopeId: target.id }));
   };
@@ -600,7 +597,7 @@ async function deliverScopeWake(paseo: any, args: ScopeWakeInput, deps: Supervis
   const paseoState = args.state ?? ((await readPaseoState(paseo)) as any);
   const settings = await resolveSettings(deps);
   const config = deps.getConfig ? await deps.getConfig().catch(() => null) : null;
-  const rows = steerRows(paseoState, scope.id, agentState, config);
+  const rows = steerRows(paseoState, scope, agentState, config);
   const target = activeHolder(paseoState, scope, freshWsf);
   if (!target) {
     const takeover = await runFailoverCheck(paseo, scope, {
@@ -1483,7 +1480,7 @@ async function prepareManagedFailover(
     const workspaces = listedWorkspaces.map((ws: any) => ws.id === mainId ? { ...ws, metadata } : ws);
     let holder: any;
     try {
-      holder = scopeHolder({ agents, workspaceId: mainId, scopeId: scope.id, slot: expected.slot, allowVacant: !expected.holder });
+      holder = scopeHolder({ agents, workspaceId: mainId, scopeId: scope.id, slot: expected.slot, allowVacant: !expected.holder, aliases: scopeHolderAliases(scope), state: live });
     } catch {
       return { action: "wait", reason: "holder-unresolved" };
     }
@@ -1524,8 +1521,8 @@ async function prepareManagedFailover(
       if (move.decision === "wait-zerosub") return { action: "wait", reason: "wait-zerosub" };
     }
     const fresh = { agents, workspaces };
-    const steers = scopeSteers(fresh, scope.id);
-    const rows = steerRows(fresh, scope.id, entries, config);
+    const steers = scopeSteers(fresh, scope);
+    const rows = steerRows(fresh, scope, entries, config);
     const chain = S.failoverChain({ steers: rows, activeSlot: expected.slot, failingPool: deps.failingPool });
     const local = failoverRouteCandidates(chain, fresh, routing, rows, mainId, holder, holderQuota);
     const eligibleLiveSteerIds = local.filter((route) => route.eligible).map((route) => route.agentId);
@@ -1651,12 +1648,12 @@ export async function runFailoverCheck(
   const routing = await readRoutingSnapshot({ ...deliveryDeps(deps), ...deps, paseo,
     now: () => nowIso }, routingState.workspaces, routingState.agents);
   const config = routing.config;
-  const rows = steerRows(paseoState, scope.id, agentState, config);
+  const rows = steerRows(paseoState, scope, agentState, config);
   const holder = activeHolder(paseoState, scope, wsf);
   if (deps.failingAgentId !== undefined && holder !== deps.failingAgentId) return { action: "clear", reason: "holder-changed" };
   if (deps.failingAgentId === null) {
     try {
-      scopeHolder({ agents: paseoState.agents, workspaceId: mainId, scopeId: scope.id, slot: activeSlot, allowVacant: true });
+      scopeHolder({ agents: paseoState.agents, workspaceId: mainId, scopeId: scope.id, slot: activeSlot, allowVacant: true, aliases: scopeHolderAliases(scope), state: wsf });
     } catch {
       return { action: "wait", reason: "holder-unresolved" };
     }
@@ -1815,7 +1812,7 @@ export async function runFailoverCheck(
     const workspace = routingState.workspaces.find((ws: any) => ws.id === mainId);
     if (!workspace) return { action: "abort", reason: "scope-unavailable" };
     const discovery = { forkName: scope.id, scope, mainWorkspace: workspace,
-      steers: { labelled: scopeSteers(paseoState, scope.id) }, workers: workerAgents(paseoState, scope.id) };
+      steers: { labelled: scopeSteers(paseoState, scope), aliases: scopeHolderAliases(scope) }, workers: workerAgents(paseoState, scope.id) };
     const selected = byId.get(next.steerId);
     try {
       const switched = await ST.switchSteer({

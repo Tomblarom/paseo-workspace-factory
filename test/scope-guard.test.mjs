@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { resolveScopeHolders } from '../plugin/server/core/discovery.mjs';
 import { guardScope, scopeHolder } from '../plugin/server/core/scope-guard.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
 import { CONTINUED_FROM_LABEL } from '../plugin/server/core/zerosub.mjs';
@@ -108,4 +109,30 @@ test('an archived continuation cannot displace its live origin', async () => {
   args.agents[0].status = 'error';
   args.agents.push({ id: 'continued', workspaceId, archivedAt: '2026-01-01', labels: { [CONTINUED_FROM_LABEL]: 'a' } });
   assert.equal((await guardScope(args)).holder.id, 'a');
+});
+
+test('canonical holders match case and aliases, follow continuations and report live contenders', () => {
+  const origin = agent('origin', 'A', { archivedAt: '2026-01-01' });
+  const a = agent('a', 'A', { labels: { ...origin.labels, [LABEL.scope]: 'eXample/rEpo' } });
+  const alias = agent('alias', 'B', { labels: { ...origin.labels, [LABEL.slot]: 'B', [LABEL.scope]: 'Local/Repo' } });
+  const continuation = { id: 'continued', workspaceId, title: 'Continuation', labels: { [CONTINUED_FROM_LABEL]: origin.id } };
+  const outside = { id: 'outside', workspaceId: 'outside', title: 'Steer A', labels: { [CONTINUED_FROM_LABEL]: a.id } };
+  const child = agent('child', 'A', { labels: { ...origin.labels, [PARENT_LABEL]: a.id } });
+  const foreign = agent('foreign', 'A', { labels: { ...origin.labels, [LABEL.scope]: 'foreign/repo' } });
+  const options = { agents: [origin, a, alias, continuation, outside, child, foreign], workspaceId,
+    scopeId: 'Example/Repo', aliases: ['local/repo'] };
+  const { bySlot, duplicates } = resolveScopeHolders(options);
+  assert.deepEqual(bySlot.get('A').map(({ id }) => id).sort(), ['a', 'continued']);
+  assert.deepEqual(bySlot.get('B').map(({ id }) => id), ['alias']);
+  assert.deepEqual(duplicates, [{ slot: 'A', agentIds: ['a', 'continued'] }]);
+  assert.equal(scopeHolder({ ...options, slot: 'A', excludeIds: ['a'] }).id, 'continued');
+});
+
+test('vacant authority uses a null expectation and names a holder that appears before write', async () => {
+  const args = fixture();
+  args.agents[0].title = 'Discussion A';
+  const expected = { ...args, agentId: null, slot: 'A', expectVacant: true };
+  assert.equal((await guardScope(expected)).holder, null);
+  args.agents[0].title = 'Steer A';
+  await assert.rejects(guardScope(expected), /expected vacant, found a/);
 });

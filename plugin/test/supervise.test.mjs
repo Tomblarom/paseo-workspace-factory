@@ -1175,14 +1175,14 @@ test("unanswered wake transfers local authority and sends one continuation", asy
   assert.equal(sendsTo(world, steers.B.id).length, 1);
 });
 
-test("a due worker wake activates a standby when the active slot is vacant", async () => {
+test("a due worker wake activates a standby in a mixed-case scope when the active slot is vacant", async () => {
   const { world, ws, steers, worker } = unansweredWorld();
   steers.A.archivedAt = at(NOW - MIN);
   ws.metadata[METADATA_KEY].activeAgentId = steers.A.id;
   worker.labels[PARENT_LABEL] = steers.A.id;
   const pendingWake = { state: "done", queuedAt: at(NOW) };
   ws.metadata[WORKERS_KEY][worker.id] = entry("done", "deliver result", { pendingWake });
-  const scope = { id: REPO, workspaceId: ws.id };
+  const scope = { id: REPO.toUpperCase(), workspaceId: ws.id };
   const paseo = fakeClient(world);
   const deps = failoverDeps(world);
   const first = await supervise.sendScopeWake(paseo, { scope }, deps);

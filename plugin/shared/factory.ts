@@ -127,10 +127,11 @@ export const factorySwitchPreview = defineRpc({
   input: z.object({
     repo: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
-    to: z.string().min(1),
+    to: z.string().min(1).optional(),
+    toAgentId: z.string().trim().min(1).optional(),
     callerId: z.string().min(1).optional(),
     language: z.enum(["en", "de"]).optional(),
-  }),
+  }).refine(({ to, toAgentId }) => Boolean(to) !== Boolean(toAgentId), "Specify --to or --to-agent"),
   output: z.looseObject({
     repo: z.string(),
     workspaceId: z.string(),
@@ -154,7 +155,8 @@ export const factorySwitch = defineRpc({
   input: z.object({
     repo: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
-    to: z.string().min(1),
+    to: z.string().min(1).optional(),
+    toAgentId: z.string().trim().min(1).optional(),
     fingerprint: z.string().min(1),
     /** "stage" applies without sending; "none" applies without sending or staging. */
     deliver: z.enum(["send", "stage", "none"]).optional(),
@@ -163,7 +165,7 @@ export const factorySwitch = defineRpc({
     callerId: z.string().min(1).optional(),
     language: z.enum(["en", "de"]).optional(),
     wait: z.boolean().optional(),
-  }),
+  }).refine(({ to, toAgentId }) => Boolean(to) !== Boolean(toAgentId), "Specify --to or --to-agent"),
   output: z.looseObject({
     repo: z.string(),
     from: z.string(),
@@ -881,6 +883,7 @@ const steerStateRow = z.looseObject({
   headerFacts: z.array(z.string()),
   primaryAction: z.string(),
   detail: z.string(),
+  warnings: z.array(z.string()).optional(),
   nextBoundaryAt: z.string().nullable(),
 });
 
@@ -903,6 +906,7 @@ export const factorySteers = defineSubscription({
   event: z.looseObject({
     steers: z.array(steerStateRow),
     attention: z.array(workerAttentionRow).default([]),
+    warnings: z.array(z.object({ scopeId: z.string(), workspaceId: z.string(), detail: z.string() })).optional(),
     updatedAt: z.string(),
   }),
 });

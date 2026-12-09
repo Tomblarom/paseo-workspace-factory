@@ -287,7 +287,7 @@ function assignmentTarget(assignment: any, state: any): AssignmentTarget {
   const requesterState = requester?.metadata?.[METADATA_KEY];
   if (requester && !requester.archivedAt && requesterState && requesterState.scope?.id && requesterState.activeSteer) {
     recipient = scopeHolder({ agents, workspaceId: requester.id, scopeId: requesterState.scope.id,
-      slot: requesterState.activeSteer }).id;
+      slot: requesterState.activeSteer, state: requesterState }).id;
   }
   const agent = agents.find((entry) => entry.id === recipient);
   const workspace = state.workspaces?.find((entry: any) => entry.id === agent?.workspaceId);

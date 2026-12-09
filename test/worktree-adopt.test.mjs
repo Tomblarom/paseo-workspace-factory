@@ -220,6 +220,9 @@ const keys = (p) => p.ops.map((op) => op.key);
 const ghCalls = (world) => world.calls.filter((c) => c[0] === 'gh');
 
 test('normalizeEntry accepts workspace ids as object, prefixed and bare strings', () => {
+  assert.equal(normalizeEntry({ local: '/p/hello', workspaceId: 'wks_exact' }, CONFIG).workspaceId, 'wks_exact');
+  assert.equal(normalizeEntry({ repo: 'Example/hello', workspaceId: 'wks_exact' }, CONFIG).workspaceId, 'wks_exact');
+  assert.equal(normalizeEntry({ workspaceId: 'wks_exact' }, CONFIG).workspaceId, 'wks_exact');
   assert.deepEqual(normalizeEntry({ workspace: 'wks_abc123' }, CONFIG).workspaceId, 'wks_abc123');
   assert.deepEqual(normalizeEntry({ workspaceId: 'wks_abc123' }, CONFIG).workspaceId, 'wks_abc123');
   assert.deepEqual(normalizeEntry('workspace:wks_abc123', CONFIG).workspaceId, 'wks_abc123');

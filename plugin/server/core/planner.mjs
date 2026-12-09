@@ -6,7 +6,7 @@ import { createHash } from 'node:crypto';
 import { providerIsSensitive, slotOrder, configWarnings } from './config.mjs';
 import { resolveProfile } from './models.mjs';
 import { LABEL, METADATA_KEY, describeParent, parentOf, agentUsage } from './paseo.mjs';
-import { STEER_DIGIT_TITLE, discoveredRepoPublic, resolveSteerHolders, steerTitleSlot } from './discovery.mjs';
+import { STEER_DIGIT_TITLE, discoveredRepoPublic, resolveScopeHolders, scopeHolderWarnings, steerTitleSlot } from './discovery.mjs';
 import { sameScopeId, validScope } from './scope.mjs';
 import { buildSteerCreate, idempotencyKey, requestDigest, steerCreateLabels } from './steer-create.mjs';
 import { resolveContinuations, resolveFactoryLabels } from './zerosub.mjs';
@@ -19,6 +19,9 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
   const ops = [];
   const conflicts = [];
   const notes = [...(discovery.github?.notes ?? [])];
+  if (discovery.steers.holders) {
+    notes.push(...scopeHolderWarnings(discovery.steers.holders, discovery.mainWorkspace?.metadata?.[METADATA_KEY]));
+  }
   const registration = enrollmentVersion === WORKSPACE_REGISTRATION;
   const complete = () => finish(discovery, config, ops, conflicts, notes, registration ? WORKSPACE_REGISTRATION : 'live-v2');
   const previewAdoptions = registration && adopt === undefined;
@@ -280,8 +283,7 @@ const matchesScope = (agent, scopeId, aliases) => [scopeId, ...aliases].some((id
 /** Index titled tabs and valid continuations of this exact workspace. */
 export function enrollmentTabs(agents, workspaceId, scopeId, aliases = []) {
   const local = agents.filter((a) => a.workspaceId === workspaceId);
-  const origins = local.filter((a) => a.labels?.[LABEL.role] === 'steer' && matchesScope(a, scopeId, aliases));
-  const resolved = resolveSteerHolders(origins, local).filter((a) => !a.archivedAt);
+  const { steers } = resolveScopeHolders({ agents, workspaceId, scopeId, aliases });
   const superseded = new Set(resolveContinuations(local).superseded);
   const tabs = new Map();
   for (const agent of local) {
@@ -292,10 +294,8 @@ export function enrollmentTabs(agents, workspaceId, scopeId, aliases = []) {
     const slot = steerTitleSlot(agent.title);
     if (slot) tabs.set(agent.id, { slot, agent, registered: false });
   }
-  for (const agent of resolved) {
-    if (agent.background === true || agent.superseded || superseded.has(agent.id)) continue;
-    const labels = resolveFactoryLabels(local.find((a) => a.id === agent.id), local);
-    if (labels?.[LABEL.role] !== 'steer' || !matchesScope({ labels }, scopeId, aliases)) continue;
+  for (const agent of steers) {
+    if (agent.background === true) continue;
     tabs.set(agent.id, { slot: agent.labels[LABEL.slot], agent, registered: true });
   }
   return Map.groupBy(tabs.values(), ({ slot }) => slot);
@@ -353,8 +353,7 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
   scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate }) {
   const workspaceId = discovery.mainWorkspace.id;
   const agents = discovery.agents ?? discovery.steers.labelled;
-  const aliases = [...new Set(discovery.steers.labelled.filter((a) => a.workspaceId === workspaceId && sameScopeId(labelledScope(a), a.labels?.[LABEL.repo]))
-    .map(labelledScope).filter((id) => !sameScopeId(id, scopeId)))].sort();
+  const aliases = discovery.steers.aliases ?? [];
   const tabs = enrollmentTabs(agents, workspaceId, scopeId, aliases);
   if (previewAdoptions && !stateNow) {
     adopt = Object.fromEntries([...tabs].sort(([a], [b]) => a.localeCompare(b))
@@ -415,7 +414,12 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
           `Steer ${slot} is a child agent. Detach it in Paseo, then select Register workspace again.`);
         continue;
       }
-      if (agent.labels?.[LABEL.role] || enrollmentForeignParent(agent, agents, scopeId, aliases)) continue;
+      if (agent.labels?.[LABEL.role] || enrollmentForeignParent(agent, agents, scopeId, aliases)) {
+        if (parent && agent.labels?.[LABEL.role] === 'steer' && matchesScope(agent, scopeId, aliases)) {
+          conflict(key, `Steer ${slot} (${agent.id}) must be top-level; it has ${describeParent(agent)}`);
+        }
+        continue;
+      }
       const hint = `Unlabelled candidate "${agent.title}" ${agent.id}${parent ? ` has ${describeParent(agent)}` : ''}; confirm with --adopt ${slot}=${agent.id}${parent ? ' --detach' : ''} or rename/archive it`;
       if (!stateNow || stateNow.activeSteer === slot) conflict(key, hint,
         `The tab named Steer ${slot} changed since setup was reviewed. Select Register workspace again.`);
