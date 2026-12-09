@@ -78,6 +78,36 @@ test('status calls factory.status and preserves text and json output formats', a
   assert.equal('deprecatedAlias' in parsed, false);
 });
 
+test('scopes and domain status display the live hierarchy', async () => {
+  const rows = [
+    { id: 'hub', kind: 'hub', workspaceId: 'wks_hub', active: { slot: 'A', id: 'hub-a' }, epoch: 2, openWorkers: 0 },
+    { id: 'domain', kind: 'dir', workspaceId: 'wks_domain', active: { slot: 'B', id: 'domain-b' }, epoch: 4, openWorkers: 1 },
+    { id: 'child', kind: 'dir', workspaceId: 'wks_child', domain: 'domain', active: null, epoch: 1, openWorkers: 2 },
+  ];
+  const responses = { 'factory.scopes': { rows } };
+  const scopes = await invoke(['scopes'], { responses });
+  assert.match(scopes.stdout, /child \(dir · domain domain\).*2 open workers/);
+  assert.match(scopes.stdout, /hub \(hub\).*Steer A \(hub-a\).*epoch 2/);
+  const domain = await invoke(['status', '--domain', 'domain', '--json'], { responses });
+  assert.deepEqual(JSON.parse(domain.stdout).rows.map((r) => r.id), ['domain', 'child']);
+  const implicit = await invoke(['status', '--domain'], { responses, env: { PASEO_WORKSPACE_ID: 'wks_domain' } });
+  assert.match(implicit.stdout, /child/);
+  assert.doesNotMatch(implicit.stdout, /hub/);
+  await assert.rejects(invoke(['status', '--domain', 'missing'], { responses }), /Unknown domain/);
+});
+
+test('steer add applies only the previewed creation', async () => {
+  const responses = {
+    'factory.steer.add.preview': { text: 'preview', fingerprint: 'fp', revision: 'r', creationId: 'id' },
+    'factory.steer.add': { text: 'created', agentId: 's-c' },
+  };
+  const result = await invoke(['steer', 'add', 'app', '--slot', 'C', '--profile', 'sol', '--apply'], { responses });
+  assert.deepEqual(result.calls.map((c) => c.method), ['factory.steer.add.preview', 'factory.steer.add']);
+  assert.deepEqual(result.calls[1].input, { repo: 'app', slot: 'C', profile: 'sol', fingerprint: 'fp', revision: 'r', creationId: 'id' });
+  assert.equal(result.stdout, 'created');
+  await assert.rejects(invoke(['steer', 'add', '--slot', 'C', '--spec', 'x/y', '--profile', 'sol']), /either/);
+});
+
 test('resume read-only and --apply call factory.resume and factory.resume.apply', async () => {
   const briefRes = await invoke(['resume', '--json'], {
     responses: { 'factory.resume': { scope: 'o/r', kind: 'github', epoch: 3, agentId: 's1', brief: 'Brief text', openWorkers: [], interrupted: null } },
@@ -138,12 +168,13 @@ test('worker pick, list, start call the matching RPCs with env and cwd', async (
   assert.equal(list.calls[0].method, 'factory.worker.list');
   assert.equal('text' in JSON.parse(list.stdout), false);
 
-  const start = await invoke(['worker', 'start', 'o/r', '--task', 'Check tests', '--title', 'Tests', '--apply'], {
+  const start = await invoke(['worker', 'start', 'o/r', '--task', 'Check tests', '--profile', 'sol', '--title', 'Tests', '--apply'], {
     responses: { 'factory.worker.start': { scope: 'o/r', agentId: 'w-9', provider: 'codex', text: 'Started worker w-9 (codex) in o/r' } },
     env: { PASEO_AGENT_ID: 'steer-a' },
   });
   assert.equal(start.calls[0].method, 'factory.worker.start');
   assert.equal(start.calls[0].input.callerId, 'steer-a');
+  assert.equal(start.calls[0].input.profile, 'sol');
   assert.equal(start.calls[0].input.apply, true);
   assert.equal(start.stdout, 'Started worker w-9 (codex) in o/r');
 });
@@ -216,7 +247,7 @@ test('assign dry-run and --apply call factory.assign.preview and factory.assign'
 test('removed and unknown commands point to /factory without connecting', async () => {
   let connected = false;
   const connectRpc = async () => { connected = true; throw new Error('should not connect'); };
-  for (const cmd of ['plan', 'apply', 'fresh', 'steer', 'model', 'models', 'scopes', 'cleanup', 'drain']) {
+  for (const cmd of ['plan', 'apply', 'fresh', 'model', 'models', 'cleanup', 'drain']) {
     await assert.rejects(runCli([cmd], { connectRpc }), new RegExp(`/factory ${cmd}`));
   }
   await assert.rejects(runCli(['worker', 'set', '1', 'sol'], { connectRpc }), /\/factory worker set/);

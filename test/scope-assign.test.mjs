@@ -150,7 +150,7 @@ test('epoch or steer drift between discovery and apply refuses without writes', 
   provisioned(world);
   const stale = discoveryOf(world);
   world.workspaces[0].metadata[METADATA_KEY].epoch = 4; // someone switched meanwhile
-  await assert.rejects(assign(world, stale, { apply: true }), /Scope state changed.*A@3.*A@4/);
+  await assert.rejects(assign(world, stale, { apply: true }), /Scope state changed.*Steer A agent .* epoch 3.*Steer A agent .* epoch 4/);
   world.workspaces[0].metadata[METADATA_KEY].epoch = 3;
   world.workspaces[0].metadata[METADATA_KEY].activeSteer = 'B';
   await assert.rejects(assign(world, stale, { apply: true }), /Scope state changed/);

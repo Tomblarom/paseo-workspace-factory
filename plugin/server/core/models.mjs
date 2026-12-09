@@ -263,11 +263,15 @@ export function resolveSteerAdd(config, providerEntries, {
 }
 
 /** `paseo run` flags for a resolved profile. */
-export function paseoRunFlags(profile) {
+export function paseoRunFlags(profile, { scope = null, slot = null } = {}) {
   const quote = (v) => (/[\s"']/.test(v) ? JSON.stringify(v) : v);
   const flags = ['--provider', quote(profile.provider), '--model', quote(profile.model)];
   if (profile.thinking) flags.push('--thinking', quote(profile.thinking));
   if (profile.mode) flags.push('--mode', quote(profile.mode));
+  if (scope && slot) {
+    const labels = `wsf.role=worker,wsf.scope=${scope},wsf.owner=${slot}`;
+    flags.push('--label', `'${labels.replaceAll("'", "'\\''")}'`);
+  }
   return flags.join(' ');
 }
 

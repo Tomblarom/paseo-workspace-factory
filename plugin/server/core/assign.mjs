@@ -11,7 +11,7 @@ import { activeScopeHolder, discoveredRepoPublic, liveSlotHolders } from './disc
 import { steerPrivacyAdmission } from './config.mjs';
 import { METADATA_KEY } from './paseo.mjs';
 import { withLock, workspaceLockName } from './lock.mjs';
-import { discoveryScopeAliases, guardScope } from './scope-guard.mjs';
+import { discoveryScopeAliases, guardScope, ScopeGuardError } from './scope-guard.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
 import { findingsPassage } from './findings.mjs';
 import { fileProgress, storeImmutableAuthorization } from './apply.mjs';
@@ -147,7 +147,12 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
   };
   if (requester && requester.workspaceId !== status.workspace.id) {
     await lock(workspaceLockName(requester.workspaceId), async (held) => {
-      await guardScope({ client, held, ...requester, config });
+      try {
+        await guardScope({ client, held, ...requester, config });
+      } catch (error) {
+        if (!(error instanceof ScopeGuardError)) throw error;
+        throw new AssignRefused(`Requester ${requester.agentId} in scope ${requester.scopeId} cannot assign target scope ${status.repo}: ${error.message}`, { cause: error });
+      }
       await lock(workspaceLockName(status.workspace.id), write);
     });
   } else {

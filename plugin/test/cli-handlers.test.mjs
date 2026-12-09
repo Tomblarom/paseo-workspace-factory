@@ -674,7 +674,7 @@ test("activation refuses stale epochs, other workspaces, and non-steer or ambigu
   assert.equal((await activate(alternative.id)).status, "sent");
   await assert.rejects(activate(target.id, 3), /authority changed/);
   world.agents.push({ ...target, id: "duplicate-b" });
-  await assert.rejects(activate(target.id, 4), /Expected one .* Steer B, found 2/);
+  await assert.rejects(activate(target.id, 4), /Target scope app Steer B: expected agent one active holder, found 2/);
   assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, alternative.id);
   assert.equal(workspace.metadata[METADATA_KEY].epoch, 4);
   assert.deepEqual(world.sent.map(([id]) => id), [alternative.id]);
@@ -1251,6 +1251,11 @@ test("pickWorker, listWorkersModels and startWorkerRpc agree and record --failed
   // No live ZeroSub state: worker selection must be deterministic in tests.
   const noZerosub = { getZerosub: async () => null, lookupReceipt: async () => null };
   const listBefore = await handlers.listWorkersModels({ cwd: world.workspaces[0].workspaceDirectory }, { paseo }, loader, noZerosub);
+  const initialPick = await handlers.pickWorker({ repo: SCOPE }, { paseo }, loader, noZerosub);
+  assert.match(initialPick.text, /--label 'wsf\.role=worker,wsf\.scope=app,wsf\.owner=A'/);
+  const explicit = await handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "sonnet" }, { paseo }, loader, noZerosub);
+  assert.equal(explicit.profile, "sonnet");
+  await assert.rejects(handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "unknown" }, { paseo }, loader, noZerosub), /unknown profile/);
   const sel = resolveWorkerPick(CONFIG, world.providers, { repoPublic: listBefore.repoPublic, zerosub: null });
   assert.equal(listBefore.chosen, sel.profile.name);
   assert.deepEqual(listBefore.entries, workerListRows(CONFIG, world.providers, sel));
@@ -1260,12 +1265,28 @@ test("pickWorker, listWorkersModels and startWorkerRpc agree and record --failed
   }, { paseo }, loader, noZerosub);
   assert.equal(pickAfterFail.profile, "sonnet");
   assert.match(pickAfterFail.text, /skipped "sol": recently failed/);
+  await assert.rejects(handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "sol" }, { paseo }, loader, noZerosub), /recently failed/);
 
   const started = await handlers.startWorkerRpc({
     repo: SCOPE, callerId: "steer-a", task: "Check docs", title: "Docs", apply: true,
   }, { paseo }, loader, noZerosub);
   assert.equal(started.profile, "sonnet");
   assert.match(started.text, /^Started worker w-created-4 \(claude\/claude-sonnet\) in app$/);
+});
+
+test("an explicitly requested worker profile still obeys role, privacy and catalog restrictions", async () => {
+  for (const reason of ["advisor", "sensitive", "catalog"]) {
+    const world = makeWorld();
+    const config = structuredClone(CONFIG);
+    if (reason === "advisor") config.profiles.sonnet.advisor = true;
+    if (reason === "sensitive") config.profiles.sonnet.sensitive = true;
+    if (reason === "catalog") world.providers[1].enabled = false;
+    const customLoader = { ...loader, loadEffectiveConfig: async () => config };
+    await assert.rejects(handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Work", profile: "sonnet", apply: true },
+      { paseo: fakePaseo(world) }, customLoader, { getZerosub: async () => null, lookupReceipt: async () => null }),
+    /No startable worker profile/, reason);
+    assert.equal(world.agents.length, 3, reason);
+  }
 });
 
 test("workspace Resources binds an exact enrolled workspace even with shared paths and scope IDs", async () => {
@@ -1401,6 +1422,61 @@ test("checkpoint, self-takeover switch, and assign preserve caller guards", asyn
   assert.equal(assigned.applied, true);
   assert.equal(assigned.delivered, false);
   assert.deepEqual(world.sent, []);
+});
+
+test("assign rejects a non-Factory requester before preview", async () => {
+  const world = makeWorld();
+  await assert.rejects(handlers.previewAssign({ repo: SCOPE, task: "Work", callerId: "unknown" },
+    { paseo: fakePaseo(world) }, loader, { getZerosub: async () => null }),
+  /Requester unknown is not a registered Factory steer.*active steer/);
+  await assert.rejects(handlers.previewAssign({ repo: SCOPE, task: "Work", callerId: "w-live" },
+    { paseo: fakePaseo(world) }, loader, { getZerosub: async () => null }),
+  /Requester w-live is not the active Factory steer/);
+});
+
+test("active domain and hub steers may switch children but unrelated or stale callers cannot", async () => {
+  for (const kind of ["domain", "hub", "unrelated", "inactive", "stale"]) {
+    const world = makeWorld();
+    const [target] = world.workspaces;
+    target.metadata[METADATA_KEY].scope.domain = "domain";
+    world.agents[1].status = "idle";
+    world.agents = world.agents.filter((agent) => agent.labels[LABEL.role] === "steer");
+    const id = kind === "hub" ? "hub" : kind === "unrelated" ? "other" : "domain";
+    const workspaceId = `wks_${kind}`;
+    world.workspaces.push({
+      ...structuredClone(target), id: workspaceId, title: id, name: id,
+      workspaceDirectory: join(ROOT, id),
+      metadata: { [METADATA_KEY]: { main: true, activeSteer: "A", epoch: 1,
+        scope: { id, kind: kind === "hub" ? "hub" : "dir", locator: join(ROOT, id) } } },
+    });
+    const parent = { ...world.agents[0], id: `${kind}-steer`, title: "Steer A", workspaceId,
+      labels: { [LABEL.role]: "steer", [LABEL.slot]: "A", [LABEL.scope]: id } };
+    world.agents.push(parent);
+    if (kind === "inactive") parent.labels[LABEL.slot] = "B";
+    const context = { paseo: fakePaseo(world) };
+    const input = { repo: SCOPE, to: "B", callerId: parent.id };
+    const preview = await handlers.previewSwitch(input, context, loader, { getZerosub: async () => null });
+    if (kind === "stale") {
+      const ref = context.paseo.workspaces.ref;
+      context.paseo.workspaces.ref = (id) => {
+        const handle = ref(id);
+        if (id !== workspaceId) return handle;
+        return { ...handle, refresh: async () => {
+          world.workspaces.find((entry) => entry.id === workspaceId).metadata[METADATA_KEY].epoch = 2;
+          return handle.refresh();
+        } };
+      };
+    }
+    const apply = () => handlers.applySwitch({ ...input, fingerprint: preview.fingerprint, deliver: "none" },
+      context, loader, { workerHandoverCli: () => {}, getZerosub: async () => null });
+    if (kind === "domain" || kind === "hub") {
+      assert.equal((await apply()).applied, true, kind);
+      assert.equal(target.metadata[METADATA_KEY].activeSteer, "B");
+    } else {
+      await assert.rejects(apply(), /not authorized|not the active Factory steer|Requester stale-steer in scope domain.*Scope state changed/, kind);
+      assert.equal(target.metadata[METADATA_KEY].activeSteer, "A");
+    }
+  }
 });
 
 test("an outgoing steer can queue its own handoff until the exact checkpoint and idle are both observed", async () => {

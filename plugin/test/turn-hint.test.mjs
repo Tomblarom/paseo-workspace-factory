@@ -1091,6 +1091,29 @@ test("a worker with no report due does not invoke the scope guard", async () => 
   assert.equal(ws.metadata[ASSIGNMENT_KEY].reportedAt, null);
 });
 
+test("scope-write guard failures are logged for steers but not workers", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  ws.metadata[CHECKPOINT_KEY] = { task: "Current", epoch: 3 };
+  const worker = addAgent(world, { workspaceId: ws.id, labels: {
+    [LABEL.role]: "worker", [LABEL.scope]: REPO, [LABEL.owner]: "A", [PARENT_LABEL]: steers.A.id,
+  } });
+  const logs = [];
+  const original = console.log;
+  console.log = (...args) => logs.push(args.join(" "));
+  try {
+    for (const agent of [worker, steers.B]) {
+      setTurn(world, agent.id, "Interrupted.");
+      await handleTurnAfter({ agent: { id: agent.id }, turnId: "t1", outcome: { kind: "failed", error: { message: "stopped" } } },
+        { paseo: fakeClient(world) }, turnDeps(world));
+    }
+  } finally {
+    console.log = original;
+  }
+  assert.ok(logs.some((line) => line.includes(`skip scope write for ${steers.B.id}`)));
+  assert.ok(!logs.some((line) => line.includes(`skip scope write for ${worker.id}`)));
+});
+
 test("a superseded same-slot steer cannot save a scope checkpoint", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);

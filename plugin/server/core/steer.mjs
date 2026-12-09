@@ -122,6 +122,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
     main: rawState.main, activeSteer: rawState.activeSteer,
     ...(liveIds.has(rawState.activeAgentId) ? { activeAgentId: rawState.activeAgentId } : {}),
     epoch: rawState.epoch, scope: rawState.scope, switchedAt: rawState.switchedAt,
+    ...(typeof rawState.knowledgeFile === 'string' && rawState.knowledgeFile.trim() ? { knowledgeFile: rawState.knowledgeFile.trim() } : {}),
     ...(rawState.activeBindingEpoch === rawState.epoch && Number.isInteger(rawState.epoch) ? { activeBindingEpoch: rawState.epoch } : {}),
     ...(rawState.queuedSwitch ? { queuedSwitch: { to: rawState.queuedSwitch.toSlot, checkpointReady: Boolean(rawState.queuedSwitch.checkpointAt) } } : {}),
     ...(/^[A-Z]$/.test(rawState.previousSteer ?? '') ? { previousSteer: rawState.previousSteer } : {}),
@@ -177,6 +178,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
       parentCandidate: parent && !steerById.has(parent) ? (candidateById.get(parent) ?? null) : null,
       workspaceId: w.workspaceId ?? null, owner: w.labels?.[LABEL.owner] ?? null,
       hasAssignment: Boolean(clipTask(workerRegister[w.id]?.task)),
+      ...(workerRegister[w.id] ? { supervisedState: workerRegister[w.id].state, reportExcerpt: workerRegister[w.id].reportExcerpt ?? null } : {}),
       ...(w.continuedFrom ? { continuedFrom: w.continuedFrom } : {}),
       ...(w.parentContinuedFrom ? { parentContinuedFrom: w.parentContinuedFrom } : {}),
       ...withInterruption(w.id),
@@ -381,6 +383,7 @@ export function composeBrief(status, {
     return clipped;
   };
   const lines = [...header, `Workspace ${workspace?.id ?? '?'} · ${workspace?.directory ?? '(directory unavailable)'}`];
+  if (status.state?.knowledgeFile) lines.push(`Knowledge: ${status.state.knowledgeFile}`);
   for (const dir of new Set([cwd, agentCwd].filter(Boolean))) {
     if (workspace?.directory && resolve(dir) !== resolve(workspace.directory)) {
       lines.push(`! CWD/workspace mismatch: ${dir} · workspace directory ${workspace.directory}`);
@@ -841,9 +844,11 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       const e = supervised.get(w.id);
       const task = clipTask(e?.task);
       const missing = !task && w.hasAssignment !== true;
-      const details = [firstLine, missing ? 'missing assignment' : firstLine ? null : 'no note',
+      const state = w.status === 'running' ? 'running' : (w.supervisedState ?? e?.state);
+      const report = state === 'done' ? (w.reportExcerpt ? `report: ${clip(w.reportExcerpt.replace(/\s+/g, ' '), 160)}` : 'report: see worker register') : null;
+      const details = [firstLine, report, missing ? 'missing assignment' : firstLine || report ? null : 'no note',
         e ? `supervised: ${[e.state, clip(task, 120)].filter(Boolean).join(' ')}` : null];
-      lines.push([`- ${w.id} "${w.title}" ${w.status}`, ...details.filter(Boolean)].join(' · '));
+      lines.push([`- ${w.id} "${w.title}" ${state ?? w.status}`, ...details.filter(Boolean)].join(' · '));
     }
     if (workers.length > BRIEF_WORKERS_SHOWN) lines.push(`- … +${workers.length - BRIEF_WORKERS_SHOWN} more workers`);
     for (const e of registerOnly) lines.push(`- ${e.id} (agent not live) · supervised: ${e.state} ${clip(clipTask(e.task) || 'missing assignment', 120)}`);
@@ -1037,7 +1042,7 @@ async function waitForSwitchDelivery(workspace, agentId, deliveryId, epoch, dead
  * re-read, check the expected epoch and active steer, write, read back, release;
  * the handoff is delivered after the lock is released.
  */
-export async function switchSteer({ client, discovery, toSlot = null, toAgentId = null, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, paseoCli = null, cwd, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null, queuedSwitch = null }) {
+export async function switchSteer({ client, discovery, toSlot = null, toAgentId = null, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, parentAuthority = null, paseoCli = null, cwd, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null, queuedSwitch = null }) {
   const status = steerStatus(discovery, { config });
   if (!status.workspace || !status.state) throw new SwitchRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
@@ -1094,7 +1099,8 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
 
   const workspace = client.workspaces.ref(status.workspace.id);
   let switchAction = null;
-  await lock(workspaceLockName(status.workspace.id), async (held) => {
+  let parentHeld = null;
+  const writeSwitch = async () => lock(workspaceLockName(status.workspace.id), async (held) => {
     const { metadata, state: fresh, holder, agents } = await guardSteerScope({
       client, held, workspaceId: status.workspace.id, scopeId: expected.scope?.id ?? status.repo,
       epoch: expected.epoch, slot: expected.activeSteer, agentId: from?.id ?? null, expectVacant: !from && !repairFromIds, repairFromIds,
@@ -1138,7 +1144,10 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
     const admission = admitTarget ? await admitTarget(liveTarget) : steerPrivacyAdmission(config, liveTarget, discoveredRepoPublic(discovery));
     if (!admission.allowed) throw new SwitchRefused(`Steer ${toSlot} cannot receive a handoff: ${admission.reason}.`);
     if (callerId && !selfTakeover) {
-      if (callerId !== from?.id) throw new SwitchRefused('Only the active steer or the takeover target may request this switch');
+      const parentAllowed = parentAuthority && callerId === parentAuthority.agentId &&
+        parentAuthority.workspaceId !== status.workspace.id &&
+        (parentAuthority.kind === 'hub' || sameScopeId(fresh.scope?.domain, parentAuthority.scopeId));
+      if (callerId !== from?.id && !parentAllowed) throw new SwitchRefused(`Requester ${callerId} is not the active steer or an authorized domain/hub steer for target scope ${status.repo}`);
     }
     if (requestingTurn) {
       await checkSelfTakeover?.();
@@ -1221,6 +1230,7 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
         throw new SwitchRefused('A steer changed or started work before the queued handoff');
       }
     }
+    parentHeld?.verify();
     held.verify(); // commit authority and delivery intent together
     await workspace.setMetadata({ [METADATA_KEY]: next,
       ...(switchAction ? { [AGENTS_KEY]: { ...entries, [to.id]: actionEntry(targetEntry, switchAction) } } : {}),
@@ -1240,6 +1250,22 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
       }
     }
   });
+  if (parentAuthority) {
+    await lock(workspaceLockName(parentAuthority.workspaceId), async (held) => {
+      let parentState;
+      try {
+        ({ state: parentState } = await guardSteerScope({ client, held, ...parentAuthority, config }));
+      } catch (error) {
+        if (!(error instanceof SwitchRefused)) throw error;
+        throw new SwitchRefused(`Requester ${callerId} in scope ${parentAuthority.scopeId} cannot switch target scope ${status.repo}: ${error.message}`, { cause: error });
+      }
+      if (parentState.scope?.kind !== parentAuthority.kind) throw new SwitchRefused('Requester scope kind changed; preview the switch again');
+      parentHeld = held;
+      await writeSwitch();
+    });
+  } else {
+    await writeSwitch();
+  }
   if (result.queued) return result;
   result.applied = true;
   result.renameError = applyActiveMarker({

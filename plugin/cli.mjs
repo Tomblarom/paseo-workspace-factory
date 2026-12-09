@@ -8,6 +8,8 @@ import { FACTORY_PLUGIN_ID } from './server/core/findings.mjs';
 const USAGE = `Usage: paseo-factory <command> [options]
   plan [scope] --adopt <slot>=<agent-id> --detach [--source-checkpoint <scope>] [--json]
   status [scope] [--json]
+  status --domain [<domain>] [--json]   domain and its child scopes
+  scopes [--json]                       overview of all scopes
   resume [scope] [--agent <id>] [--json]   cold-start brief: task, next step, git, workers
   resume [scope] --agent <worker> --apply [--json]   continue an interrupted or partial worker via the plugin
   checkpoint [scope] --task <text> [--test <text>]... [--blocker <text>]... [--next <text>]
@@ -17,13 +19,14 @@ const USAGE = `Usage: paseo-factory <command> [options]
   assign --confirm <hash> [--json]   apply the saved assignment
   workers [scope] [--prune] [--apply] [--json]   print the worker register (task, state, resumes); --prune removes entries whose agent is gone
   worker pick [scope] [--failed <profile> --reason <text>] [--json]   chosen worker profile plus paseo run flags
-  worker start [scope] --task <text> [--title <title>] [--apply] [--json]   start a worker from the active steer
+  worker start [scope] --task <text> [--profile <name>] [--title <title>] [--apply] [--json]   start a worker from the active steer
   worker list [scope] [--json]         worker priority with availability; → marks what worker pick returns
+  steer add [scope] --slot <slot> [--spec <spec>|--profile <name>] [--apply] [--json]
   help
 
-Requires the running workspace-factory Paseo plugin. Setup and management commands (apply, fresh, steer, model, models, scopes, cleanup, drain) live in /factory in the Paseo composer.`;
+Requires the running workspace-factory Paseo plugin. Setup and management commands not listed here live in /factory in the Paseo composer.`;
 
-const REMOVED_COMMANDS = new Set(['plan', 'apply', 'fresh', 'steer', 'model', 'models', 'scopes', 'cleanup', 'drain']);
+const REMOVED_COMMANDS = new Set(['plan', 'apply', 'fresh', 'model', 'models', 'cleanup', 'drain']);
 
 const BOOL = { type: 'boolean' };
 const STR = { type: 'string' };
@@ -34,6 +37,7 @@ const OPTIONS = {
   'from-agent': STR, 'from-steer': STR, 'report-to': STR, 'expect-epoch': STR,
   adopt: { type: 'string', multiple: true }, detach: BOOL, 'source-checkpoint': STR,
   agent: STR, prune: BOOL, title: STR, failed: STR, reason: STR, confirm: STR,
+  domain: BOOL, slot: STR, spec: STR, profile: STR,
 };
 
 function omit(obj, keys) {
@@ -98,6 +102,13 @@ function oneScope(command, args) {
   return args[0] ?? null;
 }
 
+function formatScopes(rows) {
+  if (!rows.length) return 'No scopes.';
+  const sorted = [...rows].sort((a, b) => String(a.domain ?? a.id).localeCompare(String(b.domain ?? b.id)) ||
+    Number(Boolean(a.domain)) - Number(Boolean(b.domain)) || a.id.localeCompare(b.id));
+  return sorted.map((row) => `${row.id} (${row.kind}${row.domain ? ` · domain ${row.domain}` : ''}) · ${row.active ? `Steer ${row.active.slot} (${row.active.id})` : 'no active steer'} · epoch ${row.epoch ?? '-'} · ${row.openWorkers ?? 0} open workers`).join('\n');
+}
+
 export async function runCli(argv = process.argv.slice(2), { connectRpc = connectPluginRpc, env = process.env,
   cwd = process.cwd(), out = console.log, err = console.error,
   setExitCode = (code) => { process.exitCode = code; } } = {}) {
@@ -112,6 +123,49 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
   if (!command || command === 'help' || values.help) return out(USAGE);
   if (values.prune && command !== 'workers') throw new Error('--prune is only accepted with workers');
   if (values.confirm !== undefined && command !== 'assign') throw new Error('--confirm is only accepted with assign');
+  if (values.domain && command !== 'status') throw new Error('--domain is only accepted with status');
+  if (values.profile !== undefined && !values.profile.trim()) throw new Error('--profile needs a non-empty name');
+
+  if (command === 'scopes' || (command === 'status' && values.domain)) {
+    const domain = command === 'status' ? oneScope('status --domain', args) : null;
+    if (command === 'scopes' && args.length) throw new Error('scopes takes no arguments');
+    const client = await openRpc(connectRpc);
+    try {
+      const res = await client.call('factory.scopes', {});
+      if (!Array.isArray(res.rows)) throw new Error('factory.scopes returned no scope rows');
+      let rows = res.rows;
+      if (command === 'status') {
+        const selected = domain ?? rows.find((row) => row.workspaceId === env.PASEO_WORKSPACE_ID)?.id;
+        if (!selected) throw new Error('status --domain needs a domain or a Factory workspace');
+        if (!rows.some((row) => row.id.toLowerCase() === selected.toLowerCase())) throw new Error(`Unknown domain ${JSON.stringify(selected)}`);
+        rows = rows.filter((row) => row.id.toLowerCase() === selected.toLowerCase() || row.domain?.toLowerCase() === selected.toLowerCase());
+      }
+      return out(values.json ? JSON.stringify({ rows }, null, 2) : formatScopes(rows));
+    } finally {
+      await client.close();
+    }
+  }
+
+  if (command === 'steer') {
+    const [sub, ...rest] = args;
+    if (sub !== 'add') throw new Error('Use `paseo-factory steer add` or /factory for other steer commands');
+    const scope = oneScope('steer add', rest);
+    if (!values.slot) throw new Error('steer add needs --slot <slot>');
+    if (values.spec !== undefined && !values.spec.trim()) throw new Error('--spec needs a non-empty value');
+    if (values.spec && values.profile) throw new Error('Use either --spec or --profile');
+    const input = { ...targetInput(scope, env), slot: values.slot,
+      ...(values.spec ? { spec: values.spec } : {}), ...(values.profile ? { profile: values.profile } : {}) };
+    const client = await openRpc(connectRpc);
+    try {
+      const preview = await client.call('factory.steer.add.preview', input);
+      if (!values.apply) return out(values.json ? JSON.stringify(omit(preview, ['text', 'values']), null, 2) : need(preview, 'factory.steer.add.preview'));
+      if (!preview.fingerprint) throw new Error('Steer creation preview cannot be applied; review its warnings');
+      const result = await client.call('factory.steer.add', { ...input, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId });
+      return out(values.json ? JSON.stringify(omit(result, ['text']), null, 2) : need(result, 'factory.steer.add'));
+    } finally {
+      await client.close();
+    }
+  }
 
   if (command === 'worker') {
     const [sub, ...rest] = args;
@@ -123,6 +177,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
     }
     if (rest.length > 1) throw new Error(`worker ${sub} takes at most one scope`);
     if (sub !== 'pick' && values.failed !== undefined) throw new Error('--failed is only accepted with worker pick');
+    if (sub !== 'start' && values.profile !== undefined) throw new Error('--profile is only accepted with worker start');
     if (values.failed !== undefined && !values.reason) throw new Error('worker pick --failed needs --reason <text>');
     if (values.reason !== undefined && values.failed === undefined) throw new Error('worker pick --reason needs --failed <profile>');
     if (sub === 'start') {
@@ -142,6 +197,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
           ? await client.call('factory.worker.list', base)
           : await client.call('factory.worker.start', {
             ...base, callerId: env.PASEO_AGENT_ID, task: values.task,
+            ...(values.profile ? { profile: values.profile } : {}),
             ...(values.title ? { title: values.title } : {}), ...(values.apply ? { apply: true } : {}),
           });
       return out(values.json ? JSON.stringify(omit(res, ['text']), null, 2) : need(res, `factory.worker.${sub}`));

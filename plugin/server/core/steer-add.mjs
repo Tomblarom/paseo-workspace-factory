@@ -83,8 +83,9 @@ function buildPlan(config, providerEntries, agents, members, target, {
   const effectiveScope = scopeId ?? repo;
   const effectiveRepo = repo ?? scopeId;
   const specText = String(spec ?? '').trim();
+  if (profileOption !== undefined && profileOption !== null && !String(profileOption).trim()) throw new Error('--profile must be a non-empty name');
   let selectionConfig = config;
-  let name = specText || null;
+  let name = specText || (profileOption ? String(profileOption).trim() : null);
   let liveProviderPrivacy = false;
 
   if (specText.includes('/')) {

@@ -34,6 +34,8 @@ test('guard checks exact holder, scope and lock identity', async () => {
   const args = fixture();
   await assert.rejects(guardScope({ ...args, agentId: 'b' }), /Active steer changed/);
   await assert.rejects(guardScope({ ...args, scopeId: 'other/repo' }), /Scope state changed/);
+  await assert.rejects(guardScope({ ...args, scopeId: 'other/repo', slot: 'A' }),
+    /target other\/repo: expected Steer A agent a at epoch 1, found scope example\/repo Steer A/);
   await assert.rejects(guardScope({ ...args, held: { verify() { throw Error('lock replaced'); } } }), /lock replaced/);
 });
 

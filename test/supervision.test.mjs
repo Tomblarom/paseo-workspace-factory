@@ -19,6 +19,7 @@ import {
 } from '../plugin/server/core/supervision.mjs';
 import { CHECKPOINT_KEY, SwitchRefused, buildHandoff, buildResumeBrief, steerStatus, switchSteer, writeCheckpoint } from '../plugin/server/core/steer.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
+import { formatStatus } from '../plugin/server/core/scopes-view.mjs';
 import { LockBusy, withLock } from '../plugin/server/core/lock.mjs';
 
 const REPO = 'example-owner/example-repo';
@@ -453,7 +454,7 @@ test('resume brief lists open supervised workers; silent without a register', ()
   const world = makeWorld();
   const d = supervisedDiscovery(world);
   const brief = buildResumeBrief(steerStatus(d), { scope: d.scope, now: () => NOW });
-  assert.match(brief, /w-live "PWM" idle · no note · supervised: blocked fix pwm/);
+  assert.match(brief, /w-live "PWM" blocked · no note · supervised: blocked fix pwm/);
   assert.doesNotMatch(brief, /w-ghost \(agent not live\) · supervised: interrupted lost task/);
   assert.ok(!brief.includes('old task'), 'done entries stay out of the brief');
   const plain = makeWorld();
@@ -462,6 +463,18 @@ test('resume brief lists open supervised workers; silent without a register', ()
   assert.match(buildResumeBrief(steerStatus(pd), { scope: pd.scope, now: () => NOW }), /Workers: none\./);
 });
 
+test('status and resume show a done live worker report and knowledge pointer', () => {
+  const world = makeWorld();
+  const d = supervisedDiscovery(world);
+  d.mainWorkspace.metadata[METADATA_KEY].knowledgeFile = 'docs/knowledge.md';
+  d.mainWorkspace.metadata[WORKERS_KEY]['w-live'] = { ...entry('done', 'fix pwm'), reportExcerpt: 'Fixed pwm.\nSee commit abc.' };
+  const status = steerStatus(d);
+  assert.equal(status.workers[0].supervisedState, 'done');
+  const brief = buildResumeBrief(status, { scope: d.scope, now: () => NOW });
+  assert.match(brief, /Knowledge: docs\/knowledge\.md/);
+  assert.match(brief, /w-live "PWM" done.*report: Fixed pwm/);
+  assert.match(formatStatus(status), /worker w-live "PWM" codex\/m done.*report: Fixed pwm/);
+});
 test('switch handoff lists open supervised workers with task and state', () => {
   const world = makeWorld();
   const d = supervisedDiscovery(world);

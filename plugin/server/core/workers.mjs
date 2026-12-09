@@ -2,7 +2,7 @@
 // Accepted workers are archived natively in Paseo (`paseo archive`); there is
 // Paseo owns agent archiving.
 import { createPaseoCli, LABEL, METADATA_KEY, PARENT_LABEL, parentOf } from './paseo.mjs';
-import { liveSlotHolders } from './discovery.mjs';
+import { liveSlotHolders, steerTitleSlot } from './discovery.mjs';
 import { idempotencyKey, profileAgentConfig, requestDigest } from './steer-create.mjs';
 import { findingsPassage } from './findings.mjs';
 import { WORKER_ROLE_PROMPT, withFactoryCli } from './role-prompts.mjs';
@@ -14,15 +14,18 @@ import { sameScopeId } from './scope.mjs';
 export function planWorkerHandover({ agents, scopeId, workspaceId, fromId, fromSlot, aliases }) {
   if (!fromId) return [];
   return agents.flatMap((agent) => {
-    if (agent.archivedAt || agent.background || !agent.workspaceId) return [];
+    if (agent.archivedAt || agent.background || !agent.workspaceId || steerTitleSlot(agent.title)) return [];
     const labels = agent.labels ?? {};
     const scope = labels[LABEL.scope] ?? labels[LABEL.repo];
+    const parent = parentOf(agent);
+    if (agent.workspaceId === workspaceId && !labels[LABEL.role] && !scope && parent === fromId) {
+      return [{ id: agent.id, parent, workspaceId: agent.workspaceId, unlabelledChild: true }];
+    }
     if (labels[LABEL.role] !== 'worker' ||
         !scope || ![scopeId, ...aliases].some((id) => sameScopeId(id, scope))) return [];
-    const parent = parentOf(agent);
     const detachedWorker = !parent && agent.workspaceId === workspaceId && scope &&
       labels[LABEL.role] === 'worker' && labels[LABEL.owner] === fromSlot;
-    return parent === fromId || detachedWorker ? [{ id: agent.id, parent, workspaceId: agent.workspaceId }] : [];
+    return parent === fromId || detachedWorker ? [{ id: agent.id, parent, workspaceId: agent.workspaceId, unlabelledChild: false, expectedScope: scope }] : [];
   });
 }
 
@@ -37,13 +40,17 @@ export async function finishWorkerHandover({ client, workspaceId, state, held, p
   if (!target || target.archivedAt || parentOf(target) || target.workspaceId !== workspaceId) {
     throw new Error('The new steer is no longer available for worker handover');
   }
-  for (const { id, parent, workspaceId: workerWorkspaceId } of pending.workers) {
+  for (const { id, parent, workspaceId: workerWorkspaceId, unlabelledChild = false, expectedScope = scopeId } of pending.workers) {
     const handle = client.agents.ref(id);
     const current = (await handle.refresh())?.agent;
     if (!current || current.archivedAt) continue;
-    if (current.workspaceId !== workerWorkspaceId || current.background ||
+    if (current.workspaceId !== workerWorkspaceId || (unlabelledChild && workerWorkspaceId !== workspaceId) || current.background ||
         ![parent, toId].includes(parentOf(current))) continue; // a newer native placement wins
-    const labels = {
+    if (steerTitleSlot(current.title)) continue;
+    if (unlabelledChild && (current.labels?.[LABEL.role] || current.labels?.[LABEL.scope] || current.labels?.[LABEL.repo])) continue;
+    if (!unlabelledChild && (current.labels?.[LABEL.role] !== 'worker' ||
+        !sameScopeId(current.labels?.[LABEL.scope] ?? current.labels?.[LABEL.repo], expectedScope))) continue;
+    const labels = unlabelledChild ? { [PARENT_LABEL]: toId } : {
       [PARENT_LABEL]: toId, [LABEL.scope]: scopeId, [LABEL.role]: 'worker', [LABEL.owner]: state.activeSteer,
     };
     const matches = (agent) => agent && Object.entries(labels).every(([key, value]) => agent.labels?.[key] === value);

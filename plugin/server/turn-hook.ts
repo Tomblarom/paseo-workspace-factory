@@ -602,7 +602,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
         if (config === false) throw new Error("scope configuration unavailable");
         await (guardScope as any)({ client: paseo, held, workspaceId: mainId, scopeId: identity.scopeId, epoch: turnEpoch, agentId, config });
       } catch (error) {
-        console.log(`[factory] turn hook: skip scope write for ${agentId}: ${String(error)}`);
+        if (identity.role === "steer") console.log(`[factory] turn hook: skip scope write for ${agentId}: ${String(error)}`);
         checkpointWrite = null;
         patchInterrupted = null;
       }

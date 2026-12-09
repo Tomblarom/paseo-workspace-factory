@@ -4,6 +4,7 @@ import { basename } from 'node:path';
 import { listScopes, sameScopeId } from './scope.mjs';
 import { LABEL, METADATA_KEY, parentOf, restartMessage } from './paseo.mjs';
 import { AGENTS_KEY } from './agent-state.mjs';
+import { openWorkers, readWorkers } from './supervision.mjs';
 import { CHECKPOINT_KEY, agentUsage, isHeuristicRestart, restartInterruptions } from './steer.mjs';
 import { isAdvisorSteer, providerIsSensitive } from './config.mjs';
 import { MAIN_TITLE, applyContinuations, isWorktreeWorkspace, activeScopeHolder, resolveScopeHolders, scopeHolderAliases, scopeHolderWarnings } from './discovery.mjs';
@@ -79,6 +80,7 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
       active: active ? { slot: active.labels[LABEL.slot], id: active.id, model: `${active.provider}/${active.model}`, status: active.status, ...(active.continuedFrom ? { continuedFrom: active.continuedFrom } : {}), ...(config ? { advisor: isAdvisorSteer(config, active.labels, active.metadata), sensitive: providerIsSensitive(config, active.provider) } : {}) } : null,
       ...(config || warnings.length ? { warnings } : {}),
       epoch: state?.epoch ?? null,
+      openWorkers: openWorkers(readWorkers(scope.workspace.metadata)).length,
       checkpoint: checkpoint?.task
         ? {
           updatedAt, ageMs, next: checkpoint.next ?? null,
@@ -260,7 +262,11 @@ export function formatStatus(status, warnContextTokens) {
   }
   for (const c of status.candidates ?? []) lines.push(`  candidate "${c.title}" ${c.id} ${c.provider}/${c.model} ${c.status}  ${formatStatusUsage(c.usage)} → adopt with --adopt ${c.slot ?? '<slot>'}=${c.id}${c.parent ? ` (has parent ${c.parent}; needs --detach)` : ''}`);
   const supervised = new Map((status.openWorkers ?? []).map((e) => [e.id, e]));
-  for (const w of status.workers) lines.push(`  worker ${w.id} "${w.title}" ${w.provider}/${w.model} ${w.status}  ${formatStatusUsage(w.usage)}${(w.parentSlot ?? w.owner) ? ` ← Steer ${w.parentSlot ?? w.owner}` : w.parentCandidate ? ` ← candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ' ← Steer ?'}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${w.continuedFrom ? ` · continued-from ${w.continuedFrom}` : ''}${supervised.has(w.id) ? ` · supervised ${supervised.get(w.id).state}` : ''}`);
+  for (const w of status.workers) {
+    const displayState = w.status === 'running' ? 'running' : (w.supervisedState ?? w.status);
+    const sup = supervised.get(w.id);
+    lines.push(`  worker ${w.id} "${w.title}" ${w.provider}/${w.model} ${displayState}  ${formatStatusUsage(w.usage)}${(w.parentSlot ?? w.owner) ? ` ← Steer ${w.parentSlot ?? w.owner}` : w.parentCandidate ? ` ← candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ' ← Steer ?'}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${w.continuedFrom ? ` · continued-from ${w.continuedFrom}` : ''}${sup && sup.state !== displayState ? ` · supervised ${sup.state}` : ''}${displayState === 'done' ? ` · report: ${w.reportExcerpt ? w.reportExcerpt.replace(/\s+/g, ' ').slice(0, 160) : 'see worker register'}` : ''}`);
+  }
   for (const e of (status.openWorkers ?? []).filter((entry) => !status.workers.some((w) => w.id === entry.id))) lines.push(`  worker ${e.id} (agent not live) · supervised ${e.state} "${(e.task ?? '').slice(0, 120)}"`);
   for (const warn of status.usageWarnings ?? []) {
     lines.push(warn.kind === 'steer'

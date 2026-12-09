@@ -149,8 +149,8 @@ test('checkpoint instructions apply only to the final reply of a turn', () => {
 });
 
 test('steer and advisor texts end with the stable role-rules identifier', () => {
-  assert.equal(ROLE_RULES_ID, 'wsf-role-10');
-  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-10'));
+  assert.equal(ROLE_RULES_ID, 'wsf-role-11');
+  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-11'));
   assert.doesNotMatch(STEER_ROLE_PROMPT, /status <owner>\/<repo>/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory status`/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);

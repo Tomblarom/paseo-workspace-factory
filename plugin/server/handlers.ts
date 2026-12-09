@@ -60,8 +60,8 @@ import {
   storeAuthorization,
   withApplyLock,
 } from "./core/apply.mjs";
-import { assignmentCheckpointHash, assignScope, saveAssignmentPreview, withAssignmentConfirmation } from "./core/assign.mjs";
-import { activeMarker, activeScopeHolder, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords } from "./core/discovery.mjs";
+import { AssignRefused, assignmentCheckpointHash, assignScope, saveAssignmentPreview, withAssignmentConfirmation } from "./core/assign.mjs";
+import { activeMarker, activeScopeHolder, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords, scopeHolderAliases } from "./core/discovery.mjs";
 import { collectCleanupCandidates } from "./core/cleanup.mjs";
 import { isAdvisorSteer, providerIsSensitive, workerPriority } from "./core/config.mjs";
 import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs";
@@ -1057,7 +1057,7 @@ export async function applySwitch(
   delivery?: SteerDeliveryDeps,
   queuedSwitch?: QueuedSwitch,
 ): Promise<any> {
-  const { config, discovery } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
+  const { config, discovery, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
   const to = input.to === undefined ? null : checkedSlot(input.to, "--to");
   const toAgentId = switchTargetAgent(input);
   const git = createGit();
@@ -1072,6 +1072,16 @@ export async function applySwitch(
       "Something changed since the switch preview (for example another switch or checkpoint). Run /factory switch again and confirm the new preview.",
     );
   }
+  let parentAuthority: any = null;
+  if (callerId && callerId !== dry.fromId && callerId !== dry.toId) {
+    const requester = activeCallerAuthority(snapshot, callerId, "switch");
+    const source = (listScopes(snapshot) as any[]).find((item: any) => item.workspaceId === requester?.workspaceId);
+    if (!requester || !source || source.workspaceId === dry.workspaceId ||
+        (source.kind !== "hub" && !sameScopeId(discovery.scope?.domain, source.id))) {
+      throw new Error(`Requester ${callerId} is not authorized to switch target scope ${discovery.scope?.id ?? discovery.forkName}`);
+    }
+    parentAuthority = { ...requester, kind: source.kind };
+  }
   const applyOptions: any = {
     client: paseo,
     discovery,
@@ -1085,6 +1095,7 @@ export async function applySwitch(
     notifyPrevious: input.notifyPrevious === true,
     wait: input.wait === true,
     callerId,
+    parentAuthority,
     cwd: input.cwd,
     queuedSwitch,
     checkSelfTakeover: async () => {
@@ -1590,7 +1601,7 @@ export async function pickWorker(
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
-  const { config, repoPublic, selection } = await resolveWorkerSelection(paseo, loader, input, extra);
+  const { config, repoPublic, selection, discovery, scope } = await resolveWorkerSelection(paseo, loader, input, extra);
   const { profile, skipped, zerosubAccount } = selection;
   if (!profile) {
     const tried = skipped.length
@@ -1599,9 +1610,13 @@ export async function pickWorker(
     throw new Error(`No startable worker profile (tried ${tried})`);
   }
   const sensitive = providerIsSensitive(config, profile.provider);
+  const status = discovery ? (steerStatus as any)(discovery, { config }) : null;
+  const state = status?.state;
+  const active = activeScopeHolder(liveSlotHolders(status?.steers ?? [], state?.activeSteer), state);
+  const flags = (paseoRunFlags as any)(profile, active && scope?.id ? { scope: scope.id, slot: state.activeSteer } : {});
   const text = [
     `Worker pick: "${profile.name}" (${profile.provider}/${profile.model})${sensitive ? " [sensitive: give only sanitized technical tasks]" : ""}${zerosubAccount ? ` [quota candidate ${zerosubAccount}]` : ""}`,
-    `paseo run ${(paseoRunFlags as any)(profile)}`,
+    `paseo run ${flags}`,
     ...skipped.map((s: any) => `skipped "${s.name}": ${s.reason}`),
   ].join("\n");
   return {
@@ -1612,7 +1627,7 @@ export async function pickWorker(
     mode: profile.mode ?? null,
     sensitive,
     zerosubAccount: zerosubAccount ?? null,
-    flags: (paseoRunFlags as any)(profile),
+    flags,
     skipped,
     repoPublic,
     text,
@@ -1652,8 +1667,11 @@ export async function startWorkerRpc(
 ): Promise<any> {
   if (!input.task?.trim()) throw new Error("worker start needs --task <text>");
   if (!input.callerId?.trim()) throw new Error("Run worker start from the active steer");
-  const { config, discovery, selection } = await resolveWorkerSelection(paseo, loader, input, extra);
+  const { config, discovery, selection: defaultSelection, entries, options } = await resolveWorkerSelection(paseo, loader, input, extra);
   if (!discovery) throw new Error("worker start needs a Factory scope");
+  const selection = input.profile
+    ? (resolveProfile as any)(config, entries, [input.profile], { ...options, role: "worker" })
+    : defaultSelection;
   const { profile, skipped, zerosubAccount } = selection;
   if (!profile) {
     const tried = skipped.length
@@ -1710,21 +1728,36 @@ function formatDrainText(result: any): string {
   return lines.join("\n");
 }
 
-function assignmentRequester(snapshot: any, callerId: string | null | undefined) {
+function activeCallerAuthority(snapshot: any, callerId: string | null | undefined, action: "assign" | "switch") {
   if (!callerId) return null;
   const caller = (snapshot.agents ?? []).find((agent: any) => agent.id === callerId);
   const source = (listScopes(snapshot) as any[]).find((item: any) => item.workspaceId === caller?.workspaceId);
   const sourceState = source?.workspace?.metadata?.[METADATA_KEY];
+  const hint = action === "switch" ? "Run switch from the active steer or an authorized domain/hub steer." : "Run assign from the active steer of an enrolled scope.";
+  const fail = (message: string): never => {
+    if (action === "assign") throw new AssignRefused(message);
+    throw new Error(message);
+  };
   if (!caller || !source || !Number.isInteger(sourceState?.epoch)) {
-    throw new Error("The requesting agent has no current factory scope authority");
+    fail(`Requester ${callerId} is not a registered Factory steer. ${hint}`);
+  }
+  const aliases = (scopeHolderAliases as any)(source);
+  const holder = (scopeHolder as any)({ agents: snapshot.agents, workspaceId: source.workspaceId,
+    scopeId: source.id, slot: sourceState.activeSteer, state: sourceState, aliases, allowVacant: true });
+  if (holder?.id !== callerId) {
+    fail(`Requester ${callerId} is not the active Factory steer of ${source.id} (active: ${holder?.id ?? "vacant"}). ${hint}`);
   }
   return {
     workspaceId: source.workspaceId,
     scopeId: source.id,
     epoch: sourceState.epoch,
     agentId: caller.id,
-    aliases: [caller.labels?.[LABEL.scope], caller.labels?.[LABEL.repo]].filter(Boolean),
+    aliases,
   };
+}
+
+function assignmentRequester(snapshot: any, callerId: string | null | undefined) {
+  return activeCallerAuthority(snapshot, callerId, "assign");
 }
 
 export async function previewAssign(
@@ -1734,6 +1767,7 @@ export async function previewAssign(
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
   const { config, discovery, scope, deprecatedAlias, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
+  const requester = assignmentRequester(snapshot, input.callerId);
   const zerosub = await readHandlerZerosub(extra);
   const dry: any = await (assignScope as any)({
     client: paseo,
@@ -1758,7 +1792,7 @@ export async function previewAssign(
     workspaceId: discovery.mainWorkspace.id,
     checkpointHash: assignmentCheckpointHash(discovery.mainWorkspace.metadata),
     callerId: input.callerId ?? null,
-    requester: assignmentRequester(snapshot, input.callerId),
+    requester,
     send: input.save.send,
     preview: dry,
   }) : undefined;

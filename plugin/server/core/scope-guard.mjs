@@ -19,7 +19,7 @@ export function scopeHolder({ agents, workspaceId, scopeId, slot, switches = [],
   if (allowVacant && holders.length === 0) return null;
   const holder = agentId ? holders.find(({ id }) => id === agentId) : activeScopeHolder(holders, state);
   if (!holder) {
-    throw new ScopeGuardError(`Expected ${agentId ?? 'one active holder'} for Steer ${slot}, found ${holders.length} (${holders.map(({ id }) => id).join(', ') || 'vacant'})`);
+    throw new ScopeGuardError(`Target scope ${scopeId} Steer ${slot}: expected agent ${agentId ?? 'one active holder'}, found ${holders.length} (${holders.map(({ id }) => id).join(', ') || 'vacant'})`);
   }
   if (holder.status === 'error' && (agents ?? []).some((agent) => !agent.archivedAt && continuedFromId(agent) === holder.id && agent.workspaceId === holder.workspaceId && !parentOf(agent))) {
     throw new ScopeGuardError('Errored steer has a continuation and cannot resume scope authority');
@@ -36,7 +36,7 @@ export async function guardScope({ client, held, workspaceId, scopeId, epoch, ag
   const metadata = workspace?.metadata ?? {};
   const state = metadata[METADATA_KEY];
   if (!state || state.epoch !== epoch || ((slot || expectVacant) && (state.activeSteer ?? null) !== slot) || (state.scope?.id && !sameScopeId(state.scope.id, scopeId))) {
-    throw new ScopeGuardError(`Scope state changed since discovery (expected ${slot ?? '?'}@${epoch}, found ${state?.activeSteer}@${state?.epoch}); repeat the operation`);
+    throw new ScopeGuardError(`Scope state changed since discovery for target ${scopeId}: expected Steer ${slot ?? '?'} agent ${agentId ?? 'vacant'} at epoch ${epoch}, found scope ${state?.scope?.id ?? '?'} Steer ${state?.activeSteer ?? '?'} agent ${state?.activeAgentId ?? 'unbound'} at epoch ${state?.epoch ?? '?'}; repeat the operation`);
   }
   const agents = await readPaseoAgents(client);
   const scope = { agents, workspaceId, scopeId, switches, excludeIds, aliases: [

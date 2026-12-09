@@ -122,6 +122,8 @@ test('planSteerAdd with an explicit profile tries it alone and infers advisor', 
   const plan = planSteerAdd(CONFIG, PROVIDERS, [], { spec: 'beta', scopeId: SCOPE, workspaceId: WORKSPACE, repo: SCOPE, now: NOW });
   assert.equal(plan.slot, 'A');
   assert.equal(plan.profileName, 'beta');
+  assert.equal(planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, profile: 'beta' }).profileName, 'beta');
+  assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, profile: 'missing' }), /Unknown profile "missing"/);
   assert.equal(plan.advisorSlot, false);
   const tagged = structuredClone(CONFIG);
   tagged.profiles.gamma.advisor = true;

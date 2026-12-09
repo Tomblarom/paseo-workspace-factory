@@ -932,9 +932,15 @@ test('handover reparents live workers in place and preserves a retry after a par
   const archived = addWorker({ archivedAt: 'now' });
   const other = addWorker({ labels: { [PARENT_LABEL]: steers.B.id, [LABEL.role]: 'worker', [LABEL.scope]: FIRMWARE, [LABEL.owner]: 'B' } });
   const independent = addWorker({ labels: {} });
+  const child = addWorker({ labels: { [PARENT_LABEL]: steers.A.id } });
+  const childRelabelled = addWorker({ labels: { [PARENT_LABEL]: steers.A.id } });
+  const steerChild = addWorker({ title: 'Steer Z', labels: { [PARENT_LABEL]: steers.A.id } });
+  const scopedChild = addWorker({ labels: { [PARENT_LABEL]: steers.A.id, [LABEL.scope]: FIRMWARE } });
+  const roleSteerChild = addWorker({ labels: { [PARENT_LABEL]: steers.A.id, [LABEL.role]: 'steer' } });
   const detached = addWorker({ labels: { [LABEL.role]: 'worker', [LABEL.scope]: FIRMWARE, [LABEL.owner]: 'A' } });
   const workerSpace = addWorkspace(world, { path: '/p/worker-worktree', title: 'Worker checkout', kind: 'worktree' });
   const offsite = addWorker({ workspaceId: workerSpace.id });
+  const offsiteChild = addWorker({ workspaceId: workerSpace.id, labels: { [PARENT_LABEL]: steers.A.id } });
   ws.metadata['wsf.workers'] = { [first.id]: { task: 'Open work', startedBy: 'A', state: 'running', resumes: 1 } };
   const client = fakeClient(world);
   const updates = [];
@@ -958,10 +964,11 @@ test('handover reparents live workers in place and preserves a retry after a par
   assert.equal(second.labels[PARENT_LABEL], steers.A.id);
   assert.equal(ws.metadata[METADATA_KEY].activeSteer, 'C');
   assert.equal(ws.metadata[METADATA_KEY].workerHandover.epoch, 2);
+  childRelabelled.labels[LABEL.role] = 'steer';
 
   await retryWorkerHandover(client, ws.id, testLock, paseoCli);
   await retryWorkerHandover(client, ws.id, testLock, paseoCli);
-  assert.deepEqual(updates, [first.id, second.id, second.id, detached.id, offsite.id]);
+  assert.deepEqual(updates, [first.id, second.id, second.id, child.id, detached.id, offsite.id]);
   for (const worker of [first, second, detached, offsite]) {
     assert.equal(worker.labels[PARENT_LABEL], steers.C.id);
     assert.equal(worker.labels[LABEL.owner], 'C');
@@ -970,6 +977,12 @@ test('handover reparents live workers in place and preserves a retry after a par
   assert.equal(archived.labels[PARENT_LABEL], steers.A.id);
   assert.equal(other.labels[PARENT_LABEL], steers.B.id);
   assert.equal(independent.labels[PARENT_LABEL], undefined);
+  assert.deepEqual(child.labels, { [PARENT_LABEL]: steers.C.id });
+  assert.equal(childRelabelled.labels[PARENT_LABEL], steers.A.id);
+  assert.equal(steerChild.labels[PARENT_LABEL], steers.A.id);
+  assert.equal(scopedChild.labels[PARENT_LABEL], steers.A.id);
+  assert.equal(roleSteerChild.labels[PARENT_LABEL], steers.A.id);
+  assert.equal(offsiteChild.labels[PARENT_LABEL], steers.A.id);
   assert.equal(offsite.workspaceId, workerSpace.id);
   assert.equal(ws.metadata[METADATA_KEY].workerHandover, undefined);
   assert.deepEqual(ws.metadata['wsf.workers'][first.id],

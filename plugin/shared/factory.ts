@@ -548,6 +548,7 @@ export const factoryWorkerStart = defineRpc({
     cwd: z.string().min(1).optional(),
     callerId: z.string().min(1),
     task: z.string().min(1),
+    profile: z.string().min(1).optional(),
     title: z.string().min(1).optional(),
     apply: z.boolean().optional(),
   }),
