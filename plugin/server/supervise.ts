@@ -59,6 +59,7 @@ const {
   failoverChain,
   formatWakeMessage,
   isBatchDue,
+  markWakeSent,
   openWorkers,
   planWake,
   queuePendingWake,
@@ -76,6 +77,8 @@ const {
 const { AGENTS_KEY, updateAgentEntry } = AS;
 const { QUOTA_DEFAULTS, accountForAgent, liveAgentPool, quotaExhausted } = Q;
 import { factoryIdentity, isStaleOpenTurn, liveOpenTurnOf } from "../shared/auto-checkpoint.js";
+import { waitsOnlyForUser } from "../shared/checkpoint-block.mjs";
+import { NATIVE_REPORT_GRACE_MS, findNativeReports } from "./native-reports.js";
 import {
   findZerosubSwitch,
   futureWakeAtMs,
@@ -556,6 +559,43 @@ interface ScopeWakeInput {
   zerosub?: ZerosubSource["zerosub"];
 }
 
+/**
+ * Drops turn reports the steer already read through its own Paseo
+ * subscription, so one result starts one steer turn. Only an exact worker
+ * turn inside the steer's last completed turn counts; everything else is sent.
+ * Two short holds close the gaps in which the native report is on its way
+ * (the steer awaits another agent) or its steer turn isn't recorded yet.
+ */
+async function skipNativeReports(
+  paseo: any, mainId: string, target: any, targetEntry: Record<string, unknown> | null, events: WakeEvent[], deps: SuperviseDeps,
+): Promise<{ events: WakeEvent[]; held: boolean }> {
+  const { nowMs } = stampsOf(deps);
+  const isRecent = (stamp: unknown) => nowMs - Date.parse(String(stamp ?? "")) < NATIVE_REPORT_GRACE_MS;
+  const reports = await findNativeReports(paseo, target.id, events);
+  const remaining: WakeEvent[] = [];
+  let held = false;
+  for (const event of events) {
+    const report = reports.get(event.workerId);
+    const steerTurnEnded = Boolean(report?.steerTurnId && targetEntry?.lastTurnId === report.steerTurnId);
+    if (report && steerTurnEnded && targetEntry?.outcome === "completed") {
+      await updateWorkerEntry({
+        client: paseo, workspaceId: mainId, workerId: event.workerId, lock: lockOf(deps),
+        patch: (current: any) => current?.pendingWake?.turnId === event.turnId && current.pendingWake.queuedAt === event.queuedAt
+          ? { ...markWakeSent(current, { at: report.at, report: { ...event, missingCheckpoint: false } }), wakeNeedsAnswer: false }
+          : null,
+      });
+      logOf(deps)(`[factory] supervise: ${event.workerId} already reported to ${target.id} by its Paseo subscription; wake skipped`);
+    } else if (report
+      ? !steerTurnEnded && (isRecent(report.at) || (targetEntry?.openTurnId === report.steerTurnId && isRecent(target.updatedAt)))
+      : event.turnId && target.waitingOn > 0 && isRecent(event.queuedAt)) {
+      held = true;
+    } else {
+      remaining.push(event);
+    }
+  }
+  return { events: remaining, held };
+}
+
 /** Sends queued events to the live active steer, with one delivery in flight per scope. */
 export async function sendScopeWake(paseo: any, args: ScopeWakeInput, deps: SuperviseDeps): Promise<SendWakeResult> {
   if (await deps.delivery?.isFactoryPaused?.()) return { sent: false, reason: "paused" };
@@ -588,7 +628,7 @@ async function deliverScopeWake(paseo: any, args: ScopeWakeInput, deps: Supervis
   const available = pendingEvents.filter((event) => !heldEvents.some((held) =>
     held.workerId === event.workerId && held.state === event.state &&
     (held.queuedAt == null || event.queuedAt == null || held.queuedAt === event.queuedAt)));
-  const events = await filterStaleWorkerEvents<WakeEvent>(paseo, freshMeta, available, stampsOf(deps).nowMs);
+  let events = await filterStaleWorkerEvents<WakeEvent>(paseo, freshMeta, available, stampsOf(deps).nowMs);
   if (!events.length) return { sent: false, reason: pendingEvents.length && !available.length ? "held-receipts" : "no-events" };
   const paseoState = args.state ?? ((await readPaseoState(paseo)) as any);
   const settings = await resolveSettings(deps);
@@ -615,6 +655,9 @@ async function deliverScopeWake(paseo: any, args: ScopeWakeInput, deps: Supervis
   if (isBusyStatus(targetAgent.status) || targetAgent.activeTurn) {
     return { sent: false, reason: "target-busy", target };
   }
+  const native = await skipNativeReports(paseo, mainId, targetAgent, asRecord(agentState[target]), events, deps);
+  events = native.events;
+  if (!events.length) return { sent: false, reason: native.held ? "native-report-pending" : "native-reported", target };
   const active = typeof freshWsf.activeSteer === "string" ? freshWsf.activeSteer : null;
   const activeRow = rows.find((row: any) => row.id === target) ?? null;
   const zerosub = args.zerosub === undefined ? await resolveZerosub({ ...deps.delivery, ...deps }) : args.zerosub;
@@ -792,7 +835,7 @@ export function recordWorkerTurn(
   const agentEntry = asRecord(asRecord(metadata[AGENTS_KEY])?.[agent.id]);
   const event = turnEndEvent({
     outcome: turn.outcome, hasCheckpoint: checkpoint !== null, status: checkpoint?.status,
-    advisorRequest: hasAdvisorRequest(answer),
+    advisorRequest: hasAdvisorRequest(answer), waitsForUser: waitsOnlyForUser(answer),
   });
   const digest = workerReportDigest({ event, checkpoint, answer, error: turn.error, turnId });
   const wasReportedDone = current?.lastReportedState === "done" || (current?.state === "done" && current?.lastWakeAt);
@@ -1026,6 +1069,7 @@ export async function flushScope(
     { scope, state: deps.state },
     deps,
   );
+  if (sent.reason === "native-reported") return { flushed: false, reason: "none" };
   return { flushed: sent.sent, reason: sent.sent ? undefined : (sent.reason ?? "send-failed"), detail: sent.detail, target: sent.target ?? null, events: sent.events };
 }
 

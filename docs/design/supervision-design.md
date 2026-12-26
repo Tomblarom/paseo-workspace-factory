@@ -41,7 +41,7 @@ Changing state lives in the main workspace metadata under the workspace lock, ke
 |---|---|
 | `task` | excerpt of the assignment (≤ 300 chars) |
 | `startedBy`, `startedAt`, `epoch` | who started it, when, in which epoch |
-| `state` | `running`, `done`, `partial`, `blocked`, `interrupted`, `stale` |
+| `state` | `running`, `done`, `partial`, `blocked`, `waiting-user`, `interrupted`, `stale` |
 | `status` | last `- status:` value of its CHECKPOINT, if any |
 | `resumes` | automatic continuations in the current assignment |
 | `lastWakeAt`, `pendingWake` | wake bookkeeping (debounce, unanswered wakes) |
@@ -54,6 +54,7 @@ State transitions:
 | turn ends with a CHECKPOINT, `- status: done` (or no status line) | `done` |
 | turn ends with `- status: partial` | `partial` |
 | turn ends with `- status: blocked` or an `ADVISOR-REQUEST` block | `blocked` |
+| turn ends with only `user:` items in `blockers:` and no `status: done` | `waiting-user`; no wake, shown in `status` and the panel |
 | turn ends without a CHECKPOINT, failed or canceled; restart marks (`daemon-restart`, `planned-restart`) | `interrupted` |
 | idle longer than the watchdog limit while `running` | `stale` |
 | new assignment sent to the worker | `running`, `resumes` reset |
@@ -66,6 +67,7 @@ State transitions:
 The plugin wakes the steer that is active **when the wake is sent**, read from the scope state — never the worker's parent. Every wake carries the scope id, the epoch and the worker ids; a steer ignores a wake whose epoch is older than the current one.
 
 - Every actionable worker outcome queues a wake before delivery. The timer tries again after a failed send or when the active steer finishes its current turn.
+- One result starts one steer turn. A steer with its own Paseo subscription to the worker (`subscribe_agent`) also gets a native notification, which its timeline records with the worker's turn id. The factory skips its wake only when the steer's last recorded turn contains exactly that notification and completed; otherwise it sends. A report is held for up to 15 seconds while the steer awaits another agent (`waitingOn`), so the native one can arrive first, and while the end of the steer turn that read it isn't recorded yet. A native notification that Paseo delays longer (the worker still has background work) can still follow the factory wake, so the role rules tell steers not to subscribe.
 - A wake behind a `/clear` stays pending (`wsf.agents.<steer>.pendingWakeBrief`) until the brief send succeeded in the turn-after hook; a failed follow-up (hook error, busy workspace lock, plugin stopped, provider error) keeps the workers queued and retries on the next supervise tick and the boot check, at most once per tick per scope, without duplicate briefs (take-before-send under the workspace lock, `wakeId`, `briefSent` flag — same exactly-once pattern as the staged steer brief).
 - Debounced: simultaneous actionable events are collected and sent together within `wakeDebounceSeconds`; there is no 10-minute batch.
 - The fallback timer polls delivery state. It processes queued wakes and pending briefs, with unanswered wake results handled by failover. A worker that is still doing its assignment does not trigger a wake simply because the timer ran.
@@ -106,7 +108,7 @@ Decision F4 (accepted): when the woken steer carries `needsResume` (set after a 
 ## Interplay with restart detection and idle cleanup
 
 - Supervision only reads the restart data (`turnStartedAt`, `interrupted.reason`) written by the boot check and `drain`; it never writes it.
-- The idle cleanup (C5) skips agents whose register state is `running`, `blocked` or `interrupted`, so an unfinished worker is not cleared before its steer has seen it.
+- The idle cleanup (C5) skips agents whose register state is `running`, `blocked`, `waiting-user` or `interrupted`, so an unfinished worker is not cleared before its steer has seen it.
 - A cleared steer loses nothing: the register and the checkpoint live in the main workspace.
 
 ## Settings (plugin, host scope)

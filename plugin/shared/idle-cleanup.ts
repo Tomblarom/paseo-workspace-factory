@@ -283,13 +283,13 @@ export interface CleanupInput {
 }
 
 /**
- * Idle cleanup (C5) skips agents whose register state is running, blocked or
- * interrupted, so an unfinished worker is not cleared before its steer has
+ * Idle cleanup (C5) skips agents whose register state is running, blocked,
+ * waiting-user or interrupted, so an unfinished worker is not cleared before its steer has
  * seen it. Mirrors isCleanupProtected in core supervision.mjs (shared/ must
  * not import server/).
  */
 export function isSupervisionProtectedState(state: unknown): boolean {
-  return state === "running" || state === "blocked" || state === "interrupted";
+  return state === "running" || state === "blocked" || state === "waiting-user" || state === "interrupted";
 }
 
 export interface CleanupDecision {

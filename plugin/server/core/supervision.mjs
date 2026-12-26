@@ -10,8 +10,8 @@ import { QUOTA_DEFAULTS, allAccountsExhausted, earliestFamilyReset, earliestRese
 import { withLock, workspaceLockName } from './lock.mjs';
 
 export const WORKERS_KEY = `${METADATA_KEY}.workers`;
-export const WORKER_STATES = ['running', 'done', 'partial', 'blocked', 'interrupted', 'stale'];
-export const WORKER_EVENTS = ['created', 'adopted', 'checkpoint-done', 'checkpoint-none', 'checkpoint-partial', 'checkpoint-blocked', 'advisor-request', 'turn-no-checkpoint', 'turn-failed', 'turn-canceled', 'restart-daemon', 'restart-planned', 'stale', 'reassigned', 'archived'];
+export const WORKER_STATES = ['running', 'done', 'partial', 'blocked', 'waiting-user', 'interrupted', 'stale'];
+export const WORKER_EVENTS = ['created', 'adopted', 'checkpoint-done', 'checkpoint-none', 'checkpoint-partial', 'checkpoint-blocked', 'checkpoint-user', 'advisor-request', 'turn-no-checkpoint', 'turn-failed', 'turn-canceled', 'restart-daemon', 'restart-planned', 'stale', 'reassigned', 'archived'];
 export const TASK_MAX = 300;
 export const REPORT_MAX = 2000;
 export const WORKERS_MAX = 100;
@@ -25,6 +25,7 @@ const TRANSITIONS = {
   'checkpoint-none': 'done',
   'checkpoint-partial': 'partial',
   'checkpoint-blocked': 'blocked',
+  'checkpoint-user': 'waiting-user',
   'advisor-request': 'blocked',
   'turn-no-checkpoint': 'partial',
   'turn-failed': 'interrupted',
@@ -45,7 +46,7 @@ export function nextWorkerState(state, event) {
 export function statusForEvent(event) {
   if (event === 'checkpoint-done' || event === 'checkpoint-none') return 'done';
   if (event === 'checkpoint-partial') return 'partial';
-  if (event === 'checkpoint-blocked' || event === 'advisor-request') return 'blocked';
+  if (event === 'checkpoint-blocked' || event === 'checkpoint-user' || event === 'advisor-request') return 'blocked';
   return null;
 }
 
@@ -53,12 +54,15 @@ export function statusForEvent(event) {
  * Maps a turn end to a register event. Failed/canceled turns are `interrupted`
  * even with a CHECKPOINT; an ADVISOR-REQUEST wins over the block; a CHECKPOINT
  * without a status line counts as done. `status` is the parsed `- status:` value or null.
+ * `waitsForUser` (only `user:` blockers) is a pause in a conversation, not a
+ * result; an explicit `status: done` still reports one.
  */
-export function turnEndEvent({ outcome = 'completed', hasCheckpoint = false, status = null, advisorRequest = false } = {}) {
+export function turnEndEvent({ outcome = 'completed', hasCheckpoint = false, status = null, advisorRequest = false, waitsForUser = false } = {}) {
   if (outcome === 'failed') return 'turn-failed';
   if (outcome === 'canceled') return 'turn-canceled';
   if (advisorRequest) return 'advisor-request';
   if (!hasCheckpoint) return 'turn-no-checkpoint';
+  if (waitsForUser && status !== 'done') return 'checkpoint-user';
   if (status === 'partial') return 'checkpoint-partial';
   if (status === 'blocked') return 'checkpoint-blocked';
   return status === null || status === undefined ? 'checkpoint-none' : 'checkpoint-done';
@@ -293,7 +297,7 @@ export function shouldMarkStale({ entry, nowMs, lastActiveMs, staleMinutes = SUP
 export function isCleanupProtected(stateOrEntry) {
   if (stateOrEntry?.retired) return false;
   const state = typeof stateOrEntry === 'string' ? stateOrEntry : stateOrEntry?.state;
-  return state === 'running' || state === 'blocked' || state === 'interrupted' ||
+  return state === 'running' || state === 'blocked' || state === 'waiting-user' || state === 'interrupted' ||
     (state === 'partial' && stateOrEntry?.status === null);
 }
 
@@ -313,7 +317,7 @@ export function canWakeAgent(agent, scopeId) {
   return agent.background !== true;
 }
 
-/** Every worker outcome needs attention; only simultaneous outcomes debounce. */
+/** Every worker outcome needs the steer, except a wait for the user; only simultaneous outcomes debounce. */
 export function isImmediateWakeState(state) {
   return state === 'done' || state === 'partial' || state === 'blocked' || state === 'interrupted' || state === 'stale';
 }

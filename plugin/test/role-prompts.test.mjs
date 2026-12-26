@@ -146,11 +146,13 @@ test('checkpoint instructions apply only to the final reply of a turn', () => {
   assert.match(STEER_ROLE_PROMPT, /Keep progress updates checkpoint-free/);
   assert.match(WORKER_ROLE_PROMPT, /End only your final reply of each turn with one fenced CHECKPOINT block/);
   assert.doesNotMatch(STEER_ROLE_PROMPT, /End task updates/);
+  assert.match(STEER_ROLE_PROMPT, /never `subscribe_agent`/);
+  assert.match(WORKER_ROLE_PROMPT, /`status:` \(done, partial or blocked\)/);
 });
 
 test('steer and advisor texts end with the stable role-rules identifier', () => {
-  assert.equal(ROLE_RULES_ID, 'wsf-role-11');
-  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-11'));
+  assert.equal(ROLE_RULES_ID, 'wsf-role-12');
+  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-12'));
   assert.doesNotMatch(STEER_ROLE_PROMPT, /status <owner>\/<repo>/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory status`/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);

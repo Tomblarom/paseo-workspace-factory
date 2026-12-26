@@ -102,6 +102,44 @@ export function parseFinalCheckpointBlock(text) {
   return readFields(lines, block.start + 2, block.end, { requireAll: true, canonical: true })?.checkpoint ?? null;
 }
 
+/**
+ * True when every blocker of the last block is a `user:` item and its status
+ * doesn't claim a result. Reads the raw lines because the parsed field joins
+ * list items and skips unindented `- user:` ones. Everything ambiguous counts
+ * as a real blocker, so the steer hears about it: unlabelled items, other
+ * labels, unindented extra lines, a repeated field and an unknown status.
+ */
+export function waitsOnlyForUser(text) {
+  if (typeof text !== 'string') return false;
+  const lines = text.split(/\r?\n/);
+  const block = findCheckpointBlock(lines);
+  if (!block) return false;
+  const seen = new Set();
+  const items = [];
+  let current = null;
+  for (const line of lines.slice(block.start, block.end + 1)) {
+    if (!line.trim() || FENCE.test(line) || HEADER.test(line)) continue;
+    const field = line.match(FIELD);
+    const name = field?.[1].toLowerCase();
+    if (FIELD_NAMES.has(name)) {
+      if (seen.has(name)) return false;
+      seen.add(name);
+      current = name;
+      if (name === 'status' && !/^\W*(?:partial|blocked)\b/i.test(field[2])) return false;
+      if (name === 'blockers') items.push(...field[2].split(';'));
+    } else if (current === 'blockers') {
+      const [first, ...rest] = line.split(';');
+      if (items.length && !field && /^\s+(?![-*+\s]|\d+[.)])/.test(line)) items.push(`${items.pop()} ${first}`, ...rest);
+      else items.push(first.replace(/^\s*[-*+]\s+/, ''), ...rest);
+    }
+  }
+  const filled = items.map(normalize).filter(Boolean);
+  return filled.length > 0 && filled.every((item) => {
+    const question = item.match(/^[*_`]*user[*_`]*\s*:[*_`]*\s*(.+)$/i)?.[1];
+    return question && (question.includes('?') || !/^(?:none|keine?|nichts|n\/a|[-–—]+)(?!\w)/i.test(question)) && !/(?:^|\s)[*_`]*(?:hub|domain|steer|review)[*_`]*\s*:/i.test(question);
+  });
+}
+
 export function formatCheckpointBlock({ task, goal, tests = [], blockers = [], next = null, status }) {
   const oneLine = (value) => String(value ?? '').replace(/\s*\n\s*/g, ' ').trim();
   const list = (values) => values?.map(oneLine).filter(Boolean).join('; ') || 'none';

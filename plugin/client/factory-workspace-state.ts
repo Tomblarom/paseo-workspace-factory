@@ -217,6 +217,7 @@ export function pendingWorkspaceWork(status: WorkspaceStatus | undefined, steers
 const workerConditions: Record<string, string> = {
   running: "Workers in progress",
   blocked: "Blocked workers",
+  "waiting-user": "Workers waiting for you",
   partial: "Partial worker results",
   interrupted: "Interrupted workers",
   stale: "Stale workers",
