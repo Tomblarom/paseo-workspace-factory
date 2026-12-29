@@ -1,77 +1,102 @@
-# paseo-workspace-factory
+<p align="center">
+  <img src="plugin/assets/icon.png" width="72" height="72" alt="">
+</p>
 
-Workspace Factory is a policy layer on top of Paseo for turning available
-agent quota into accepted work with as little repeated context as practical.
+<h1 align="center">Workspace Factory</h1>
 
-It is designed for setups where:
+<p align="center">
+  <strong>Hand off coding work without replaying the chat.</strong><br>
+  A Paseo plugin for coordinating workers and switching between models and accounts.
+</p>
 
-- work can move between multiple providers or accounts as quota becomes scarce;
-- the active coordinator must be replaceable without replaying the whole chat;
-- workers should survive coordinator handoffs and daemon/provider interruptions;
-- several projects or scopes need one scheduling and governance policy;
-- context, cache state, retries, and failover should be treated as resource costs.
+<p align="center">
+  <a href="#quickstart">Quickstart</a> ·
+  <a href="#how-handoffs-work">How handoffs work</a> ·
+  <a href="docs/README.md">Documentation</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
+</p>
 
-Paseo remains the runtime. It owns agents, provider sessions, workspaces,
-worktrees, persistence, timelines, usage sources, and the application UI.
-Workspace Factory adds scheduling policy and durable coordination state on
-top of those primitives.
+---
 
-> Status: early preview.
->
-> The project has an explicit efficiency measurement design, but this README
-> does not claim measured savings until equivalent-work benchmarks have been
-> completed.
+A provider hits its limit while two workers are still running. In Workspace
+Factory, another coordinator picks up the task, test results, blockers and next
+step from a saved checkpoint. The workers stay in their sessions, and their
+next reports go to the active coordinator.
 
-## Why this exists
+## Quickstart
 
-A long-lived coordinator is convenient, but it couples unfinished work to one
-provider session and one growing conversation. When quota is exhausted, a
-provider fails, the daemon restarts, or the conversation becomes expensive to
-reuse, continuing the same task can require rereading substantial history.
+**Early preview** · On the Linux host running your
+[Paseo](https://paseo.sh/) daemon, you need Paseo 0.17.1 or later, Node.js 22 or
+later, Git, `flock`, and the GitHub CLI (`gh`) signed in.
 
-Workspace Factory externalizes the minimum coordination state needed to
-continue:
+1. In Paseo, open **Settings → Plugins** for the target host and enable plugins.
+2. On that host, install the plugin from the checkout.
 
-- current task and next step;
-- tests and blockers;
-- git state;
-- active workers and their assignments;
-- active coordinator slot and epoch;
-- provider/account eligibility and known quota state.
+   ```sh
+   clear
+   git clone https://github.com/Tomblarom/paseo-workspace-factory.git &&
+     cd paseo-workspace-factory &&
+     paseo plugin install "$PWD/plugin" &&
+     paseo plugin ls workspace-factory
+   ```
 
-Handoffs use this state to build a compact resume brief instead of treating
-the full conversation as the only source of truth.
+3. Once the plugin shows `running`, open **Settings → Plugins → Workspace Factory**.
+   Enter your GitHub owner and an absolute checkout root, then choose a profile
+   for the first coordinator.
+4. Open an existing project workspace in Paseo. In an agent tab, enter
+   `/factory plan`, review the preview and confirm it in the Factory panel.
+5. Enter `/factory status`, then give the active coordinator a task in its chat.
 
-See:
-- `docs/saving-context.md`
-- `docs/design/quota-independence.md`
-- `docs/design/cold-context-resume.md`
-- `docs/design/efficiency-metrics.md`
+The [getting-started guide](docs/getting-started.md) walks through adding a second
+coordinator, trying your first handoff and updating the plugin.
 
-## Core loop
+## How handoffs work
+
+Each enrolled workspace has one active coordinator, called a **steer**. The steer
+delegates bounded tasks to workers and saves a short **checkpoint** in the
+workspace. At handoff, the next steer gets a brief with that checkpoint, the Git
+state and the worker register. The workers can keep running throughout the switch.
 
 ```mermaid
 flowchart LR
-    Work[Accepted work] --> Route[Choose eligible provider/account]
-    Route --> Steer[Active steer]
-    Steer --> Workers[Bounded workers]
-    Steer --> State[Durable checkpoint]
-    Workers --> State
-    State --> Decide{Continue cheaply?}
-    Decide -->|yes| Steer
-    Decide -->|cold / oversized / quota / failure| Next[Renew or hand off]
-    Next --> Route
+    A["Active steer"] -->|Delegates| W["Workers"]
+    A -->|Saves| C["Workspace checkpoint"]
+    C -->|Handoff brief| B["Next steer"]
+    W -->|Reports after handoff| B
+```
 
-## Related work
+| What you can do | Where to start |
+| --- | --- |
+| Hand over when a provider hits its limit. | Add a second steer with `/factory steer add B`, then preview a switch with `/factory switch --to B`. [Provider limit walkthrough](docs/workflow-provider-limit.md) |
+| Resume after a restart or a long break. | Run `/factory resume --brief` to see the saved next step and worker state. [Context and recovery](docs/saving-context.md) |
+| Choose worker models using the quota available on your host. | See usage windows with `/factory quota`. [Routing and quota settings](docs/configuration.md#quota-pools) |
+| See which projects need attention. | Run `/factory scopes` for an overview. [Scopes, domains and hubs](docs/design/scopes-design.md) |
 
-[Paseo SLP](https://github.com/duongvm57/paseo-slp-plugin) (MIT) coordinates Supervisor,
-Lead and Peer agents through a durable per-repository ledger with explicit ownership, review
-selection and evidence. We reviewed it as a reference and adopt selected patterns step by step,
-for example outcome-oriented briefs, risk-based instead of mandatory review, and results bound
-to the revision they were checked on. Workspace Factory does not depend on it.
+Paseo runs the agents and owns their sessions, worktrees and timelines. Factory
+stores coordination state and supervises workers on the same daemon.
 
-The focus differs. SLP governs *who may decide and accept what*: assignments, briefs, scopes,
-reviews and planned owner handoffs with acknowledgment. Workspace Factory optimizes *how far the
-available quota goes*: provider/account-aware routing, cache- and context-aware renewal, and
-automatic coordinator failover after unplanned interruptions, using a compact checkpoint instead
-of a full ledger.
+## Integrations and related projects
+
+- [ZeroSub](https://github.com/kapybara-org/zerosub) adds account switching and
+  account-level quota data. When available, Factory uses those readings to route
+  work and follows continuation agents across account switches.
+- [Paseo SLP](https://github.com/duongvm57/paseo-slp-plugin) inspired Factory's
+  approach to worker briefs, review based on risk and tying results to the
+  revision that was checked.
+
+## Development
+
+From the repository root, install the plugin's development dependencies and run
+the checks.
+
+```sh
+clear
+npm ci --prefix plugin &&
+  npm run typecheck --prefix plugin &&
+  npm test
+```
+
+[Plugin design](docs/design/plugin-design.md) ·
+[Worker supervision](docs/design/supervision-design.md) ·
+[Efficiency measurement plan](docs/design/efficiency-metrics.md) ·
+[MIT license](LICENSE)
