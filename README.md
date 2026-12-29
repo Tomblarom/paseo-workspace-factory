@@ -23,6 +23,8 @@ Factory, another coordinator picks up the task, test results, blockers and next
 step from a saved checkpoint. The workers stay in their sessions, and their
 next reports go to the active coordinator.
 
+![Workspace Factory dashboard showing the controlling steer, two workers and a saved checkpoint in a sample workspace](plugin/assets/factory-dashboard.png)
+
 ## Quickstart
 
 **Early preview** · On the Linux host running your
@@ -49,6 +51,10 @@ later, Git, `flock`, and the GitHub CLI (`gh`) signed in.
 
 The [getting-started guide](docs/getting-started.md) walks through adding a second
 coordinator, trying your first handoff and updating the plugin.
+
+| Register a workspace | Confirm a handoff |
+| --- | --- |
+| <img src="plugin/assets/factory-register-workspace.png" width="390" alt="Registration dialog previews creating Steer A and making it the active coordinator"> | <img src="plugin/assets/factory-handoff.png" width="390" alt="Handoff dialog previews transferring control from Steer A to Steer B and sending the continuation brief"> |
 
 ## How handoffs work
 

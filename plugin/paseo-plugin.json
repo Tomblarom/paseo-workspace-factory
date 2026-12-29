@@ -3,7 +3,11 @@
   "name": "Workspace Factory",
   "description": "Coordinate Paseo steers and workers across models and accounts while preserving work through handovers and recovery.",
   "icon": "assets/icon.png",
-  "media": [],
+  "media": [
+    "assets/factory-dashboard.png",
+    "assets/factory-handoff.png",
+    "assets/factory-register-workspace.png"
+  ],
   "requirements": {
     "paseo": ">=0.17.1"
   }
