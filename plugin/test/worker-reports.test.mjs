@@ -282,6 +282,56 @@ for (const [name, answer, outcome, text] of [
   });
 }
 
+test("a follow-up after interruption can ask for a checkpoint again", async () => {
+  const world = makeWorld();
+  const entry = entryOf(world);
+  entry.state = "interrupted";
+  entry.pendingWake = { state: "interrupted", queuedAt: at(NOW - 10 * SEC) };
+  entry.missingCheckpointReminded = true;
+  await handleTurnBefore({ agent: { id: WORKER }, turnId: TURN }, { paseo: client(world) },
+    { lock: deps(NOW).lock, now: () => at(NOW) });
+
+  await workerTurn(world, "I checked the new fixture.", { ms: NOW + 5 * SEC });
+  await flush(world, NOW + 60 * SEC);
+  await flush(world, NOW + 120 * SEC);
+
+  assert.equal(world.sends.length, 1);
+  assert.match(world.sends[0][1], /incomplete checkpoint/);
+  assert.equal(entryOf(world).pendingWake, null);
+  assert.equal(entryOf(world).missingCheckpointReminded, true);
+});
+
+test("a follow-up waiting for the user discards its superseded interruption wake", async () => {
+  const world = makeWorld();
+  entryOf(world).state = "interrupted";
+  entryOf(world).pendingWake = { state: "interrupted", queuedAt: at(NOW - 10 * SEC) };
+  await handleTurnBefore({ agent: { id: WORKER }, turnId: TURN }, { paseo: client(world) },
+    { lock: deps(NOW).lock, now: () => at(NOW) });
+
+  const result = await workerTurn(world, checkpoint({ blockers: "user: Which fixture?" }), { ms: NOW + 5 * SEC });
+  assert.equal(result.state, "waiting-user");
+  assert.equal(entryOf(world).pendingWake, null);
+  await flush(world, NOW + 60 * SEC);
+  assert.deepEqual(world.sends, []);
+});
+
+test("a follow-up keeps a pending report from an interrupted turn", async () => {
+  const world = makeWorld();
+  world.steer.status = "running";
+  await workerTurn(world, "", { turnId: "interrupted-turn", outcome: "canceled", ms: NOW - 10 * SEC });
+  const pending = entryOf(world).pendingWake;
+  assert.ok(pending.digest);
+  await handleTurnBefore({ agent: { id: WORKER }, turnId: TURN }, { paseo: client(world) },
+    { lock: deps(NOW).lock, now: () => at(NOW) });
+
+  await workerTurn(world, checkpoint({ blockers: "user: Which fixture?" }), { ms: NOW + 5 * SEC });
+  assert.deepEqual(entryOf(world).pendingWake, pending);
+  world.steer.status = "idle";
+  await flush(world, NOW + 60 * SEC);
+  assert.equal(world.sends.length, 1);
+  assert.match(world.sends[0][1], /interrupted/);
+});
+
 test("a wait for the user keeps an earlier undelivered result", async () => {
   const world = makeWorld();
   await reportWhileSteerBusy(world);

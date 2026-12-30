@@ -857,16 +857,19 @@ export function recordWorkerTurn(
   const newTurnAfterFinish = Boolean(current?.followUpAt && (!current?.lastFinishedAt || Date.parse(current.followUpAt) >= Date.parse(current.lastFinishedAt)));
   const repeated = Boolean(current?.reportedDigests?.includes(digest) && !(isFailureEvent && !turnId && newTurnAfterFinish));
   const missingCheckpoint = event === "turn-no-checkpoint";
-  // Preserve any undelivered wake across follow-up acks/duplicates; only a new
-  // deliverable report (or explicit zerosub continuation) supersedes it.
-  entry.pendingWake = current?.pendingWake?.state === "overdue" ? null : current?.pendingWake ?? null;
   const lastMessageAt = Date.parse(agent.lastUserMessageAt ?? "");
   if (lastMessageAt >= Date.parse(current?.lastFinishedAt ?? "") &&
       !(Date.parse(current?.followUpAt ?? "") >= lastMessageAt)) entry.followUpAt = agent.lastUserMessageAt;
+  const pending = current?.pendingWake;
+  // A completed follow-up makes an earlier synthetic interruption obsolete.
+  const supersededInterruption = turn.outcome === "completed" && pending?.state === "interrupted" &&
+    !pending.digest && Date.parse(entry.followUpAt ?? "") >= Date.parse(pending.queuedAt ?? "");
+  entry.pendingWake = supersededInterruption || pending?.state === "overdue" ? null : pending ?? null;
+  if (supersededInterruption) entry.missingCheckpointReminded = false;
   entry.lastFinishedAt = nowIso;
   entry.lastFinishedTurnId = turnId;
   if (answer?.trim() && !ack && !repeated &&
-      (!current?.reportExcerpt || (turn.outcome === "completed" && (!missingCheckpoint || !current?.missingCheckpointReminded)))) {
+      (!current?.reportExcerpt || (turn.outcome === "completed" && (!missingCheckpoint || !entry.missingCheckpointReminded)))) {
     entry.reportExcerpt = answer.trim().slice(0, S.REPORT_MAX);
   }
   const done = (action: TurnAfterResult["action"], reason?: string, send?: boolean) => ({
@@ -874,7 +877,7 @@ export function recordWorkerTurn(
   });
   if (waitingForBackground) return done("skipped", "waiting-for-background-work");
   if (ack || repeated) return done("skipped", ack ? "acknowledgment" : "duplicate-report");
-  if (missingCheckpoint && current?.missingCheckpointReminded) return done("skipped", "checkpoint-already-requested");
+  if (missingCheckpoint && entry.missingCheckpointReminded) return done("skipped", "checkpoint-already-requested");
   if (zerosubSwitchFollowup(switchRow).decision === "suppress") {
     entry.pendingWake = null;
     return done("skipped", "zerosub-continued");
