@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
 import {
   agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
-  paseo, patchMetadata, reports, restart, root, scope, send, setting, start,
+  nativeProfiles, paseo, patchMetadata, reports, restart, root, scope, send, setting, start,
 } from './acceptance-lib.mjs';
 
 const repo = 'storefront';
@@ -346,7 +347,45 @@ async function uninstall() {
   return 'plugin entry, Factory RPC and settings removed; scratch workspace metadata and native chat survived';
 }
 
+async function profileRouting() {
+  const cli = (...args) => demo('node', join(root, 'plugin/cli.mjs'), ...args);
+  const pick = JSON.parse(await cli('worker', 'pick', other, '--profile', 'Scripted', '--json'));
+  assert.equal(pick.profileId, 'scripted');
+  assert.match(pick.flags, /--thinking focused/);
+  const { runCli } = await import(pathToFileURL(join(root, 'plugin/cli.mjs')));
+  const output = [];
+  await runCli(['worker', 'start', other, '--profile', 'scripted', '--task', 'QA: done native-profile-worker', '--apply', '--json'], {
+    env: { ...process.env, PASEO_AGENT_ID: second }, out: (line) => output.push(line),
+  });
+  const { agentId: workerId, profileId } = JSON.parse(output.join(''));
+  assert.equal(profileId, 'scripted');
+  await done(workerId);
+  assert.equal((await agent(workerId)).model, 'fast');
+  const preview = JSON.parse(await cli('steer', 'add', other, '--slot', 'C', '--profile', 'Checks', '--json'));
+  assert.ok(preview.fingerprint, JSON.stringify(preview.skipped));
+  const standby = JSON.parse(await cli('steer', 'add', other, '--slot', 'C', '--profile', 'Checks', '--apply', '--json'));
+  assert.equal((await agent(standby.agentId)).model, 'max');
+  const switched = await handoff(other, 'C', { deliver: 'none' });
+  assert.equal(switched.applied, true);
+  assert.match(switched.packet, /thinking focused\) \(Helper\).*worker start/);
+  assert.equal((await scope(other)).state.activeAgentId, standby.agentId);
+
+  const saved = await nativeProfiles();
+  try {
+    await nativeProfiles((profiles) => profiles.map((profile) => profile.id === 'helper' ? { ...profile, name: 'Renamed helper' } : profile));
+    assert.equal((await call('factory.worker.pick', { repo: other })).profile, 'Renamed helper');
+    await nativeProfiles((profiles) => profiles.filter((profile) => profile.id !== 'helper'));
+    const fallback = await call('factory.worker.pick', { repo: other });
+    assert.equal(fallback.profileId, 'scripted');
+    assert.match(fallback.skipped[0].reason, /Deleted or missing/);
+  } finally {
+    await nativeProfiles(() => saved);
+  }
+  return 'native profile names and IDs resolved through the CLI, worker and steer created, handover carried the current worker profile';
+}
+
 const cases = {
+  p: profileRouting,
   g: parallelProjects,
   h: pause,
   'e/work': restartDuringWork,

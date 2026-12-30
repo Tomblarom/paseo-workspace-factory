@@ -8,18 +8,76 @@ Values save through Paseo's settings store.
 | Setting | What it controls |
 | --- | --- |
 | **Host** | GitHub owner for fork discovery and visibility checks, and an absolute checkout root on the Paseo host |
-| **Profiles** | Named provider/model combinations with optional thinking, mode and account, and advisor or sensitive flags |
-| **Routing** | Separate ordered steer, advisor and worker profiles, routing strategy and the action to take when no steer is suitable |
+| **Steer, worker and advisor priorities** | Ordered Paseo profile references and the optional sensitive marker |
+| **Routing** | Routing strategy and the action to take when no steer is suitable |
 | **Quota** | Window thresholds for warning and exhaustion, defaulting to 93% and 95% |
 | **Idle agents** | Eligible providers and roles, cleanup mode, cost profile, idle and context thresholds, confirmation and daily cap |
 | **Resume** | How long a steer counts as recently active for restart recovery |
 | **Steer menu** | **Keep chat history** and the action after reset |
 | **Chat and prompts** | Compact checkpoint display and the optional findings prompt for installations from a source checkout |
 
-Profile edits affect future routing. Use the native agent controls to change
-the model or thinking of an open tab. Priority 1 is tried first where routing
-permits it. Factory checks the live catalog and known provider exceptions. For
-example, Copilot's Claude models need the thinking option unset.
+## Agent profiles
+
+Create and edit profiles in **Paseo Settings → Agent profiles**. Add and order
+them under **Steer priority**, **Worker priority** or **Advisor priority** in
+Factory. A profile can serve both steers and workers. A profile used for an
+advisor is reserved for that role. Use the row's **Actions** menu to reorder,
+remove or mark a profile **Sensitive**. Muse profiles are sensitive by default.
+Provider-level safety checks also apply when another profile of that provider
+is sensitive.
+
+Factory reads Paseo on each routing operation and saves references by ID. A
+rename takes effect automatically. A deleted or incomplete profile stays in its
+list with an explanation and is skipped. A profile needs a name, provider and
+model. Mode and thinking are optional, and Factory checks selected values
+against the live provider catalog. For example, Copilot's Claude models need
+the thinking option unset. Existing tabs use their own live agent settings.
+
+Use `/factory worker list` and `/factory steer list` to inspect routing.
+`paseo-factory worker pick --profile <name-or-id>`, `worker start --profile` and
+`steer add --profile` accept a native ID or name. Use the ID for duplicate
+names. Explicit choices report when the selected profile cannot start. A
+`legacy:<name>` selector is available for a legacy profile still used in a
+priority or slot preset. A deleted Paseo profile cannot resolve to a legacy
+profile with the same name.
+
+Factory passes the selected mode, thinking, system prompt and provider options
+to Paseo when creating an agent. The provider controls how it applies them.
+Paseo folds older feature values into the provider options, with the current
+options winning. Explicit CLI mode and thinking
+flags override the profile. For a native profile with no such value, Paseo
+chooses the default. Steers and advisors still get their Factory system
+instructions appended. Workers get their Factory instructions in the initial
+task. Profile notes, icons and colors belong to the Paseo editor. `worker pick`
+prints the flags supported by `paseo run`. Use `worker start` to apply the full
+profile and register the worker with its steer. Handover uses the target
+steer's open session and includes the current worker route in the brief.
+
+### Upgrade and rollback
+
+Before upgrading, keep the previous plugin package and copy
+`plugin-settings/workspace-factory/factory-config.json` from your Paseo daemon
+home to a separate backup. The default daemon home is `~/.paseo`. Use the
+actual daemon home if it was set by `--home` or `PASEO_HOME`. Close Factory
+settings before copying so no edit is in flight.
+
+Upgrade the plugin and inspect the three priorities. Existing priority
+entries and legacy slot presets still work, and running scopes and agents keep
+their state. The unused bulk-setup fields `prepare` and `initialActive` are
+removed from the current settings. Create profiles in Paseo, add them to the
+Factory priority lists and remove the legacy rows when you have replacements. Factory
+does not write or copy Paseo profiles. Existing account pins on legacy routes
+remain readable during the transition. Native profiles use current account
+routing, and an individual steer launch can still request an account.
+
+To roll back, run `paseo plugin disable workspace-factory` for the target
+daemon, restore the backup to the original `factory-config.json` location
+and reinstall the previous plugin package. For a directory install, put the
+previous plugin files back in the same directory and run
+`paseo plugin enable workspace-factory`. Leave Paseo's workspace and session
+data in place. Inspect
+the active steer, worker register and priorities after loading the old
+version. Native profiles created in Paseo remain available in Paseo.
 
 ## Scopes
 
@@ -94,12 +152,6 @@ show available quota facts for their steers. When ZeroSub is enabled, Factory
 reads its account windows where available. Unbound routes can use an
 unambiguous provider pool. Stale or missing reports are shown as such.
 [Routing and usage](architecture.md#routing-and-usage)
-
-Use `/factory worker list` and `/factory steer list` to inspect model priorities.
-`/factory worker pick` shows the currently eligible route. Use **Routing** or
-`/factory worker set <n> <profile-or-model>` and `/factory worker rm <n>` to edit
-the worker list. `/factory model advisor|sensitive <profile> on|off` toggles a
-profile flag. Add `--dry-run` to preview a command-line edit in the composer.
 
 ## Diagnostics and maintenance
 

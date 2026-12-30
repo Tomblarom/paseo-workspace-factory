@@ -35,8 +35,9 @@ defer automation while retaining the queued work.
 
 ## Routing and usage
 
-Host settings define profiles, separate steer, advisor and worker priorities,
-routing strategy and quota thresholds. Routing combines the live catalog,
+Factory host settings store profile references, steer, advisor and worker
+priorities, routing strategy and quota thresholds. Paseo owns native profile
+launch settings. Routing combines the live profiles and provider catalog,
 provider usage and optional ZeroSub account evidence with role and privacy
 checks. Advisors can give second opinions. Sensitive profiles need public
 technical context that meets the admission checks.
@@ -68,7 +69,7 @@ Older baselines can lose bulleted checkpoint lists when manual resume reparses
 the latest reply after rollback. [Upgrade case](testing.md#update-after-simplification)
 
 The remaining simplification candidates need usage or parity evidence. These
-include Composer model-write commands, cleanup and drain usage, advisor requests,
+include cleanup and drain usage, advisor requests,
 findings, knowledge-file and quota overrides, batching when debounce is zero,
 legacy provider exceptions, and overlapping feed, sweep and supervision reads. Keep account-move and
 renewal recovery until their native guarantees and persisted records have been

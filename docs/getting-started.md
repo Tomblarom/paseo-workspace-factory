@@ -51,7 +51,7 @@ and reinstalling starts with defaults.
 1. Open a project workspace in Paseo. Open the Command Center with
    **Cmd/Ctrl+K** and select **Factory: open panel**.
 2. Select **Register workspace**. If prompted, configure the GitHub owner and
-   checkout root under **Host** and choose a profile under **Routing**.
+   checkout root under **Host** and choose a Paseo profile under **Steer priority**.
    Review the enrollment and select **Confirm registration**.
 3. Open the coordinator's chat from the Factory page and give it the task.
    The page shows the current work, items that need you, workers and standby
@@ -62,9 +62,8 @@ and reinstalling starts with defaults.
    before confirming. [Provider limit walkthrough](workflow-provider-limit.md)
 
 For **Create Steer**, `steer add`, and `worker start`, an explicit mode wins,
-followed by the chosen profile’s mode. If neither supplies a mode, Factory
-inherits the active steer’s mode for the same provider or uses the provider
-default.
+followed by the chosen Paseo profile’s mode. If the profile leaves the mode
+unset, Paseo uses its provider default.
 
 Open **Usage** for account and context information, **Activity** for recent
 work and **Diagnostics** for scope details, command results, refresh and pause

@@ -88,3 +88,16 @@ clear
 dev/demo/acceptance upgrade "$PWD/plugin"
 DEMO_PLUGIN_REF="$(git rev-parse b41c3c7)" dev/demo/acceptance upgrade "$PWD/plugin"
 ```
+
+
+To exercise the native profile migration from the last Factory profile schema,
+use the `eff5510` baseline. The upgrade fixture can enroll 30 scopes and verifies
+their holder IDs and epochs through upgrade and rollback. It also checks a
+running steer, a running worker, a pending report and the restored settings.
+The scripted `p` case exercises native route creation and profile changes.
+
+```bash
+clear
+dev/demo/acceptance scripted p
+DEMO_SCOPE_COUNT=30 DEMO_PLUGIN_REF="$(git rev-parse eff5510)" dev/demo/acceptance upgrade "$PWD/plugin"
+```

@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Use native Paseo agent profiles for steer, worker and advisor routing. Factory keeps role order and sensitivity, and resolves profile IDs against Paseo for each operation.
+- Keep existing legacy routes during migration. Replace them in Factory settings as you add native profiles. Back up the Factory settings before upgrading so the previous version can load them again.
+- Remove the Factory profile editor and the profile mutation commands. Edit launch settings in Paseo and priorities in Factory.
+
 ## 0.1.0
 
 - First versioned preview of Workspace Factory for Paseo 0.23.0. A standby can take over from a saved checkpoint while workers keep their sessions and deliver reports to the active steer.

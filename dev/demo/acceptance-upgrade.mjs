@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   agent, busy, call, close, demo, done, enroll, eventually, metadata, paseo, patchMetadata, reports, root, scope, send, setting, start,
@@ -7,8 +7,11 @@ import {
 
 const repo = 'storefront';
 const settings = 'factory-supervision';
+const config = 'factory-config';
+const configPath = join(root, 'daemon/plugin-settings/workspace-factory/factory-config.json');
 const marker = 'upgrade-fixture';
 const runningMarker = 'upgrade-running';
+const steerMarker = 'upgrade-steer';
 const rollbackMarker = 'rollback-fixture';
 const rollbackTask = 'synthetic-rollback-checkpoint';
 const baselineRepo = 'warehouse';
@@ -60,6 +63,24 @@ try {
     console.log('i/baseline KNOWN LIMITATION baseline-only manual resume dropped colon-prefixed bullets from stored lists');
   }
   await send(a, 'QA: done synthetic-upgrade-checkpoint');
+  const count = Number(process.env.DEMO_SCOPE_COUNT ?? 1);
+  assert.ok(Number.isInteger(count) && count >= 1 && count <= 30, "DEMO_SCOPE_COUNT must be 1–30");
+  const extraScopes = [];
+  for (let i = 1; i < count; i++) {
+    const name = `sample-${i}`;
+    const path = join(root, name);
+    mkdirSync(path);
+    await paseo('workspace', 'create', '--isolation', 'local', '--path', path, '--title', 'Main');
+    const status = await enroll(name);
+    extraScopes.push([status.workspace.id, status.state.activeAgentId]);
+  }
+  const checkExtraScopes = async () => {
+    for (const [workspaceId, agentId] of extraScopes) {
+      const current = await call('factory.status', { workspaceId });
+      assert.equal(current.state.activeAgentId, agentId);
+      assert.equal(current.state.epoch, 1);
+    }
+  };
   const checkpoint = await eventually('Synthetic checkpoint missing', async () => {
     const status = await scope(repo);
     return status.checkpoint?.task === 'synthetic-upgrade-checkpoint' && status.checkpoint;
@@ -70,6 +91,9 @@ try {
   writeFileSync(join(root, 'gate', marker), '');
   await eventually('Synthetic pending wake missing', async () => (await metadata(id))['wsf.workers']?.[worker]?.pendingWake);
 
+  await send(a, `QA: steer-hold ${steerMarker}`);
+  await eventually('Baseline steer did not start', async () => busy(await agent(a)));
+  const configBackup = readFileSync(configPath);
   // Replace only the isolated installed code. Native settings, metadata and
   // sessions remain the ones produced above by the baseline code.
   const staging = join(root, 'plugin-candidate');
@@ -89,7 +113,16 @@ try {
   assert.equal(after.checkpoint.task, checkpoint.task);
   assert.equal((await setting(settings)).paused, true);
   assert.ok(busy(await agent(running)), 'The running baseline worker was lost during reload');
+  assert.ok(busy(await agent(a)), 'The running baseline steer was lost during reload');
+  await checkExtraScopes();
   assert.ok((await metadata(id))['wsf.workers']?.[worker]?.pendingWake);
+  assert.equal((await call('factory.worker.pick', { repo })).profile, 'helper');
+  await setting(config, (values) => ({
+    ...values, agentProfilePriority: { workerPriority: [{ id: 'scripted' }] },
+  }));
+  assert.equal((await call('factory.worker.pick', { repo })).profileId, 'scripted');
+  writeFileSync(join(root, 'gate', steerMarker), '');
+  await done(a);
   await setting(settings, (values) => ({ ...values, paused: false }));
   await eventually('Pending baseline report was not delivered by updated code', async () =>
     (await reports(a, marker)).length === 1);
@@ -127,10 +160,14 @@ try {
     (await metadata(id))['wsf.workers']?.[rollbackWorker]?.pendingWake);
 
   await close();
+  await demo('paseo', 'plugin', 'disable', 'workspace-factory');
+  writeFileSync(configPath, configBackup);
   renameSync(join(root, 'plugin'), staging);
   renameSync(join(root, 'plugin-baseline'), join(root, 'plugin'));
-  await demo('paseo', 'plugin', 'reload', 'workspace-factory');
+  await demo('paseo', 'plugin', 'enable', 'workspace-factory');
   const restored = await scope(repo);
+  assert.equal((await call('factory.worker.pick', { repo })).profile, 'helper');
+  await checkExtraScopes();
   assert.equal(restored.workspace.id, id);
   assert.equal(restored.state.activeAgentId, a);
   assert.equal(restored.state.epoch, before.state.epoch);

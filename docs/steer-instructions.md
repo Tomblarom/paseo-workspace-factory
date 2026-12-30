@@ -63,9 +63,17 @@ An advisor steer has an advisor role. Older holders without an explicit role use
 
 Workers do one bounded task; they never coordinate. The exact worker rule text lives in a single source, `plugin/server/core/role-prompts.mjs` (`WORKER_ROLE_PROMPT`); `worker start` appends it to every worker prompt on all providers, so there is nothing to paste. (Steers: add the task template below the assignment.) In short, a worker does its assigned task, runs `paseo-factory resume` after a cleared context, and ends its answer with a fenced CHECKPOINT block. Include an ADVISOR-REQUEST when a second opinion would help.
 
-Start workers only with the model from `paseo-factory worker pick` (scope optional: bare `worker pick` derives the scope like `resume` — the calling agent's scope, else the workspace of the current directory — and it already applies priority, availability and privacy rules); never hard-code a model. The command prints the chosen `workers.priority` entry plus the matching `paseo run` flags, and the resume brief repeats it as `Worker model: …`, so no extra turn is needed. Change the list with `/factory worker set <n> <model>`: inserting moves the others down and removes duplicates. Running workers keep their model. Advisor-tagged profiles are never picked. Give workers of a sensitive profile only sanitized technical tasks (no personal data, accounts, credentials, full chats, or private logs).
+Run `paseo-factory worker start --title "…" --task "…"` from the active
+steer to preview the current worker route. Add `--apply` to create the agent
+as a native subagent. Use `--profile <name-or-id>` to request an eligible
+Paseo profile. Bare `worker pick` derives the scope from the caller or current
+workspace and prints the matching `paseo run` flags. The resume brief repeats
+the route as `Worker model: …`. Change the priority in Factory settings.
 
-From the active steer, `paseo-factory worker start --title "…" --task "…"` previews the worker selected by the same rules. Add `--profile <name>` to request a specific eligible profile and `--apply` to start it as the steer's native subagent. If ZeroSub provides an account, the factory includes that account in the creation metadata. Alternatively use the labelled `paseo run` from `worker pick`; provider-internal subagents are not tracked factory workers.
+Use `worker start` to apply the complete profile, including system prompt and
+provider options. Give sensitive workers only sanitized technical tasks on
+public work. Keep personal data, accounts, credentials, full chats and private
+logs out of those tasks.
 
 If a worker fails with a capacity/quota/limit error, record it with `paseo-factory worker pick [scope] --failed <profile> --reason "<error text>"`; the command marks that profile unhealthy for 10 minutes and returns the next profile. Restart the worker with that profile and pass the brief.
 

@@ -18,7 +18,7 @@ Keep a coding task moving when an agent reaches its usage limit. Factory passes 
 
 - Paseo 0.23.0 or later with plugins enabled.
 - A Linux daemon host with Node.js 22 or later, Git, and `flock`.
-- At least one configured agent profile. Use **Settings → Plugins → Workspace Factory** to configure reusable profiles and priorities for steers, workers, and advisors. These settings apply to future routing and creation. Running agents use their native Paseo settings.
+- At least one configured agent profile. Create profiles in **Paseo Settings → Agent profiles** and set priorities for steers, workers, and advisors in **Settings → Plugins → Workspace Factory**. These settings apply to future routing and creation. Running agents use their native Paseo settings.
 - A signed-in GitHub CLI for GitHub discovery and enrollment. Local workspaces can be enrolled directly.
 
 ## Limits and data access

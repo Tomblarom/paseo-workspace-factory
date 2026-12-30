@@ -35,7 +35,8 @@ const provider = (key, label, model, modelLabel) => ({
   extends: 'acp',
   label,
   command: ['node', join(root, 'agent/demo-agent.mjs'), key],
-  models: [{ id: model, label: modelLabel, isDefault: true }],
+  models: [{ id: model, label: modelLabel, isDefault: true,
+    thinkingOptions: [{ id: 'focused', label: 'Focused' }] }],
 });
 const model = 'gpt-6.2-sol';
 /** Codex homes of the two signed-in subscriptions on this host. */
@@ -57,10 +58,59 @@ const codex = (number, home) => ({
 });
 const off = Object.fromEntries(['claude', 'codex', 'copilot', 'opencode', 'pi', 'omp', 'cursor', 'gemini', 'kimi', 'hermes', 'qoder', 'trae', 'antigravity', 'mistral-vibe', 'muse']
   .map((name) => [name, { enabled: false }]));
+const profile = (provider, model, name) => ({
+  provider, model, name,
+  thinkingOptionId: provider.startsWith('demo-sub') ? 'low' : 'focused',
+  ...(provider.startsWith('demo-sub') ? { modeId: 'full-access' } : {}),
+});
+const profiles = {
+  lead: real ? profile('demo-sub7', model, 'Lead') : profile('demo-a', 'large', 'Lead'),
+  backup: real ? profile('demo-sub5', model, 'Backup') : profile('demo-b', 'max', 'Backup'),
+  helper: real ? profile('demo-sub5', model, 'Helper') : profile('demo-c', 'fast', 'Helper'),
+  scripted: { ...profile('demo-c', 'fast', 'Scripted'), systemPrompt: 'Use the sample storefront vocabulary.' },
+  review: profile('muse', 'review', 'Review'),
+  notes: profile('demo-a', 'large', 'Notes'),
+  tasks: profile('demo-c', 'fast', 'Tasks'),
+  checks: profile('demo-b', 'max', 'Checks'),
+  reserve: profile('demo-a', 'large', 'Reserve'),
+};
+const host = { githubOwner: 'example', checkoutRoot: root, ...(real ? { noSuitableSteer: 'wait' } : {}) };
+const list = (...ids) => ids.map((id) => ({ id }));
+json(join(root, 'daemon/plugin-settings/workspace-factory/factory-config.json'), ref ? {
+  version: 4,
+  values: {
+    ...host,
+    profiles: Object.fromEntries(Object.entries(profiles).map(([id, p]) => [id, {
+      provider: p.provider, model: p.model,
+      ...(p.provider.startsWith('demo-sub') ? { mode: p.modeId, thinking: p.thinkingOptionId } : {}),
+      sensitive: id === 'reserve',
+    }])),
+    slots: { A: 'lead', B: 'backup', C: 'review', E: 'notes', F: 'checks', G: 'reserve' },
+    prepare: ['A'],
+    initialActive: 'A',
+    steerPriority: ['lead', 'backup', 'review', 'notes'],
+    workerPriority: ['helper', 'scripted', 'tasks', 'checks'],
+  },
+} : {
+  version: 5,
+  values: {
+    ...host,
+    agentProfilePriority: {
+      steerPriority: list('lead', 'backup'),
+      workerPriority: list('helper', 'scripted'),
+      advisorPriority: list('review'),
+    },
+    sensitiveProfileIds: ['review'],
+  },
+});
+
 json(join(root, 'daemon/config.json'), {
   version: 1,
   pluginsEnabled: true,
-  daemon: { listen: `127.0.0.1:${port}`, relay: { enabled: false }, usage: { enabled: false } },
+  daemon: {
+    listen: `127.0.0.1:${port}`, relay: { enabled: false }, usage: { enabled: false },
+    agentProfiles: Object.entries(profiles).map(([id, profile]) => ({ id, ...profile })),
+  },
   features: { webUi: { enabled: true }, dictation: { enabled: false }, voiceMode: { enabled: false } },
   agents: {
     providers: {
@@ -76,30 +126,6 @@ json(join(root, 'daemon/config.json'), {
   },
 });
 
-const profile = (name, model) => ({
-  provider: name, model,
-  thinking: name.startsWith('demo-sub') ? 'low' : null,
-  mode: name.startsWith('demo-sub') ? 'full-access' : null,
-});
-json(join(root, 'daemon/plugin-settings/workspace-factory/factory-config.json'), {
-  version: 4,
-  values: {
-    profiles: {
-      lead: real ? profile('demo-sub7', model) : profile('demo-a', 'large'),
-      backup: real ? profile('demo-sub5', model) : profile('demo-b', 'max'),
-      helper: real ? profile('demo-sub5', model) : profile('demo-c', 'fast'),
-      scripted: profile('demo-c', 'fast'),
-    },
-    slots: { A: 'lead', B: 'backup' },
-    prepare: ['A'],
-    initialActive: 'A',
-    workerPriority: ['helper'],
-    steerPriority: ['lead', 'backup'],
-    ...(real ? { noSuitableSteer: 'wait' } : {}),
-    githubOwner: 'example',
-    checkoutRoot: root,
-  },
-});
 
 for (const name of ['storefront', 'warehouse']) {
   const repo = join(root, name);

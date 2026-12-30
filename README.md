@@ -18,7 +18,7 @@ When a coding agent hits its usage limit, another can pick up the saved task and
 
 - [Paseo](https://paseo.sh/) 0.23.0 or later with plugins enabled.
 - A Linux daemon host with Node.js 22 or later, Git, and `flock`.
-- An existing project workspace and at least one configured agent profile. Set up a second eligible profile to take over when the first reaches a limit.
+- An existing project workspace and at least one configured agent profile. Create profiles in **Paseo Settings → Agent profiles**, then set their priorities in Factory. A second eligible steer profile lets another steer take over when the first reaches a limit.
 - A signed-in GitHub CLI (`gh`) if you use GitHub discovery and enrollment.
 
 ## Installation
@@ -35,10 +35,10 @@ paseo plugin install git:Tomblarom/paseo-workspace-factory --path plugin
 ## First setup
 
 1. Open a workspace and choose **Factory: open panel** from the Command Center. On desktop you can also add **Factory** from the Explorer sidebar’s **+** menu to keep it beside chat.
-2. Select **Register workspace**. Set the GitHub owner and checkout root under **Host** and choose a model profile under **Routing** if prompted. Review and confirm the registration.
+2. Select **Register workspace**. Set the GitHub owner and checkout root under **Host** and choose a Paseo profile under **Steer priority** if prompted. Review and confirm the registration.
 3. Select **Create Steer** in the Factory panel to prepare a standby. Open the active steer’s chat, give it a task, and ask it to save a `CHECKPOINT` at the end of each turn.
 
-Standby and worker starts use the first available permission mode from the explicit override, the chosen profile, the active steer on the same provider, and the provider default.
+Standby and worker starts use the chosen Paseo profile, including its mode and thinking settings. See [configuration](docs/configuration.md#agent-profiles) for migration and rollback.
 
 [Registration, manual handovers, and commands](docs/getting-started.md#register-and-use-a-workspace).
 

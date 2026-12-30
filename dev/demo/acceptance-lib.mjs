@@ -65,6 +65,13 @@ export async function close() {
   await Promise.all([rpc?.close(), sdk?.close()]);
   rpc = sdk = null;
 }
+export async function nativeProfiles(edit) {
+  sdk ??= await connect();
+  const { config } = await sdk.config.get();
+  const agentProfiles = config.agentProfiles ?? [];
+  if (edit) await sdk.config.patch({ agentProfiles: edit(agentProfiles) });
+  return agentProfiles;
+}
 export async function agent(id) {
   sdk ??= await connect();
   return (await sdk.agents.ref(id).refresh())?.agent;
