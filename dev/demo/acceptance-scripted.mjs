@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import {
   agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
-  nativeProfiles, paseo, patchMetadata, reports, restart, root, scope, send, setting, start,
+  nativeProfiles, paseo, patchMetadata, reports, restart, root, scope, send, setting, start, toolProbe,
 } from './acceptance-lib.mjs';
 
 const repo = 'storefront';
@@ -396,7 +396,44 @@ async function profileRouting() {
   return 'native profile names and IDs resolved through the CLI, worker and steer created, handover carried the current worker profile';
 }
 
+async function agentToolRouting() {
+  const steerCalls = [
+    ['factory_status', {}],
+    ['factory_resume', {}],
+    ['factory_checkpoint', { task: 'Tool checkpoint', next: 'start worker' }],
+    ['factory_worker', {}],
+    ['factory_worker', { task: 'QA: hold tool-worker', title: 'Tool worker', profile: 'id:scripted' }],
+    ['factory_steer_add', { slot: 'C', profile: 'id:checks' }],
+    ['factory_assign', { scope: other, task: 'Review the sample export' }],
+    ['factory_handover', { to: 'C' }],
+  ];
+  const checked = await toolProbe(a, 'steer-tool-roundtrip', steerCalls);
+  assert.deepEqual(checked.results.map(({ name }) => name), steerCalls.map(([name]) => name));
+  for (const result of checked.results) assert.equal(result.isError, false, `${result.name}: ${result.text}`);
+  await eventually('The scripted tool handover did not settle', async () => (await scope(repo)).state.activeSteer === 'C');
+  await eventually('The assignment tool did not reach the other scope', async () =>
+    (await metadata(extra))['wsf.assignment']?.by === a && (await scope(other)).checkpoint?.task === 'Review the sample export');
+  const register = (await metadata(ws))['wsf.workers'];
+  const workerId = Object.keys(register).find((id) => register[id].task.includes('tool-worker'));
+  assert.ok(workerId);
+  release('tool-worker');
+  await done(workerId);
+  const workerCheck = await toolProbe(workerId, 'worker-tool-roundtrip', [['factory_resume', {}]]);
+  assert.deepEqual(workerCheck.tools.map(({ name }) => name), ['factory_resume']);
+  assert.equal(workerCheck.results[0].isError, false, workerCheck.results[0].text);
+  await available('no-tools');
+  const disabled = await start(other, second, 'QA: done disabled-tools-worker', 'id:restricted', 'Disabled tools worker');
+  await done(disabled);
+  const disabledCheck = await toolProbe(disabled, 'disabled-provider');
+  assert.deepEqual(disabledCheck.tools, []);
+  const panel = await call('factory.status', { workspaceId: extra, workspaceView: true });
+  assert.ok(panel.toolsUnavailable?.includes('Disabled tools worker'), JSON.stringify(panel.toolsUnavailable));
+  const bytes = (tools) => Buffer.byteLength(JSON.stringify(tools));
+  return `MCP steer and worker round trips complete. Serialized schemas: steer ${bytes(checked.tools)} B, worker ${bytes(workerCheck.tools)} B`;
+}
+
 const cases = {
+  t: agentToolRouting,
   p: profileRouting,
   g: parallelProjects,
   h: pause,

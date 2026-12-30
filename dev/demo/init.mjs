@@ -6,6 +6,7 @@ import { join } from 'node:path';
 const [here, port, plugin] = process.argv.slice(2);
 const root = process.env.DEMO_ROOT;
 const real = process.env.DEMO_REAL === '1';
+const agentTools = process.env.DEMO_AGENT_TOOLS === '1';
 const ref = process.env.DEMO_PLUGIN_REF;
 if (existsSync(root)) throw new Error(`${root} already exists; remove it first`);
 const json = (path, value) => writeFileSync(path, `${JSON.stringify(value, null, 2)}\n`);
@@ -41,7 +42,7 @@ const provider = (key, label, model, modelLabel) => ({
 const model = 'gpt-6.2-sol';
 /** Codex homes of the two signed-in subscriptions on this host. */
 function loginHome(name) {
-  const value = process.env[name];
+  const value = process.env[name] || (agentTools && (process.env.DEMO_CODEX_HOME_5 || process.env.DEMO_CODEX_HOME_7));
   if (!value) throw new Error(`Set ${name} to a signed-in Codex home for the live phase`);
   return value;
 }
@@ -50,7 +51,7 @@ const codex = (number, home) => ({
   label: `Subscription ${number}`,
   command: [join(root, 'agent/codex-demo')],
   env: { CODEX_HOME: home, DEMO_ACCOUNT: String(number) },
-  paseoTools: { enabled: false },
+  paseoTools: { enabled: agentTools },
   models: [{
     id: model, label: 'GPT-6.2 Sol', isDefault: true,
     thinkingOptions: [{ id: 'low', label: 'Low', isDefault: true }],
@@ -73,6 +74,7 @@ const profiles = {
   tasks: profile('demo-c', 'fast', 'Tasks'),
   checks: profile('demo-b', 'max', 'Checks'),
   reserve: profile('demo-a', 'large', 'Reserve'),
+  restricted: profile('no-tools', 'fast', 'Restricted tools'),
 };
 const host = { githubOwner: 'example', checkoutRoot: root, ...(real ? { noSuitableSteer: 'wait' } : {}) };
 const list = (...ids) => ids.map((id) => ({ id }));
@@ -80,7 +82,7 @@ json(join(root, 'daemon/plugin-settings/workspace-factory/factory-config.json'),
   version: 4,
   values: {
     ...host,
-    profiles: Object.fromEntries(Object.entries(profiles).map(([id, p]) => [id, {
+    profiles: Object.fromEntries(Object.entries(profiles).filter(([id]) => id !== 'restricted').map(([id, p]) => [id, {
       provider: p.provider, model: p.model,
       ...(p.provider.startsWith('demo-sub') ? { mode: p.modeId, thinking: p.thinkingOptionId } : {}),
       sensitive: id === 'reserve',
@@ -118,6 +120,7 @@ json(join(root, 'daemon/config.json'), {
       'demo-a': provider('a', 'Demo A', 'large', 'Large'),
       'demo-b': provider('b', 'Demo B', 'max', 'Max'),
       'demo-c': provider('c', 'Demo C', 'fast', 'Fast'),
+      'no-tools': { ...provider('c', 'Restricted tools', 'fast', 'Fast'), paseoTools: { enabled: false } },
       ...(real ? {
         'demo-sub7': codex(7, loginHome('DEMO_CODEX_HOME_7')),
         'demo-sub5': codex(5, loginHome('DEMO_CODEX_HOME_5')),

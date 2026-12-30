@@ -208,7 +208,7 @@ async function steerQuotaFormatter(config: any, source: QuotaDisplaySource) {
 
 export async function getStatus(
   input: RpcInput<typeof factoryStatus>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   quotaSource: QuotaDisplaySource = {},
 ): Promise<any> {
@@ -271,7 +271,7 @@ async function scopeResumeContext(paseo: any, status: any, agentState: any, git:
 
 export async function getResume(
   input: RpcInput<typeof factoryResume>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   quotaSource: QuotaDisplaySource = {},
 ): Promise<any> {
@@ -1000,7 +1000,7 @@ function switchTargetAgent(input: { to?: string; toAgentId?: string }): string |
 
 export async function previewSwitch(
   input: RpcInput<typeof factorySwitchPreview>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   quotaSource: QuotaDisplaySource = {},
 ): Promise<any> {
@@ -1043,7 +1043,7 @@ export async function previewSwitch(
 
 export async function applySwitch(
   input: RpcInput<typeof factorySwitch>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   delivery?: SteerDeliveryDeps,
   queuedSwitch?: QueuedSwitch,
@@ -1258,7 +1258,7 @@ async function resolveCheckpointFields(
 
 export async function previewCheckpoint(
   input: RpcInput<typeof factoryCheckpointPreview>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
 ): Promise<any> {
   const { discovery, scope, deprecatedAlias, status } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
@@ -1293,7 +1293,7 @@ export async function previewCheckpoint(
 
 export async function writeCheckpointRpc(
   input: RpcInput<typeof factoryCheckpoint>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
 ): Promise<any> {
   const { config, discovery, status } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
@@ -1592,7 +1592,7 @@ export async function getWorkspaceResources(
 
 export async function pickWorker(
   input: RpcInput<typeof factoryWorkerPick>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
@@ -1667,7 +1667,7 @@ function projectModeHolder(discovery: any, status: any) {
 
 export async function startWorkerRpc(
   input: RpcInput<typeof factoryWorkerStart>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
@@ -1828,7 +1828,7 @@ async function prepareAssign(input: RpcInput<typeof factoryAssignPreview>, paseo
 
 export async function previewAssign(
   input: RpcInput<typeof factoryAssignPreview>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
@@ -1896,7 +1896,7 @@ export async function confirmAssign(
 
 export async function applyAssign(
   input: RpcInput<typeof factoryAssign>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
@@ -1918,7 +1918,7 @@ export async function applyAssign(
 
 export async function previewSteerAdd(
   input: RpcInput<typeof factorySteerAddPreview>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   hostSettings: HostSettingsReader | null,
   readZerosub: () => Promise<any> = readZerosubStateSafe,
@@ -1993,10 +1993,10 @@ type SteerAddPending = { key: string; fingerprint: string; slot: string };
 
 export async function applySteerAddRpc(
   input: RpcInput<typeof factorySteerAdd>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   hostSettings?: HostSettingsReader | null,
-  { lookupReceipt = lookupCreationReceipt, readZerosub = readZerosubStateSafe, getZerosub = readZerosubState } = {},
+  { lookupReceipt = lookupCreationReceipt, readZerosub = readZerosubStateSafe, getZerosub = readZerosubState, requiredCallerId = undefined as string | undefined } = {},
 ): Promise<any> {
   const slot = input.slot?.trim().toUpperCase();
   if (!slot) throw new Error("Steer creation requires a slot. Review the preview and select a steer slot.");
@@ -2014,6 +2014,10 @@ export async function applySteerAddRpc(
       );
     }
     if (status.workspace.id !== workspaceId) throw new Error("The creation target changed. Review the preview again.");
+    if (requiredCallerId &&
+        activeScopeHolder(liveSlotHolders(status.steers, status.state.activeSteer), status.state)?.id !== requiredCallerId) {
+      throw new Error("Only the active steer can add a standby in this scope.");
+    }
     const workspace = paseo.workspaces.ref(workspaceId);
     const agents = discovery.agents ?? [];
     let pending: SteerAddPending | null = discovery.mainWorkspace?.metadata?.[STEER_ADD_PENDING_KEY] ?? null;

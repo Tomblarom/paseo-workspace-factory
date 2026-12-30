@@ -20,7 +20,7 @@ modules=$(dirname -- "$(dirname -- "$cli_path")")/node_modules
 run() {
   env -i HOME="$root/home" USER="$(id -un)" PATH="$PATH" LANG=C.UTF-8 \
     PASEO_HOME="$root/daemon" PASEO_WS_URL="ws://127.0.0.1:$port/ws" \
-    DEMO_ROOT="$root" DEMO_REAL="${DEMO_REAL:-0}" DEMO_SCOPE_COUNT="${DEMO_SCOPE_COUNT:-1}" \
+    DEMO_ROOT="$root" DEMO_REAL="${DEMO_REAL:-0}" DEMO_AGENT_TOOLS="${DEMO_AGENT_TOOLS:-0}" DEMO_SCOPE_COUNT="${DEMO_SCOPE_COUNT:-1}" \
     DEMO_CODEX_HOME_5="${DEMO_CODEX_HOME_5:-}" DEMO_CODEX_HOME_7="${DEMO_CODEX_HOME_7:-}" DEMO_PLUGIN_REF="${DEMO_PLUGIN_REF:-}" \
     DEMO_PASEO_CLI="$cli_path" DEMO_ACP_SDK="$modules/@agentclientprotocol/sdk/dist/acp.js" "$@"
 }

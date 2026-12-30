@@ -2,6 +2,7 @@
 // coordinator starts its workers through the real factory CLI.
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -14,6 +15,21 @@ const role = process.argv[2];
 const root = process.env.DEMO_ROOT;
 const factory = join(root, 'plugin/cli.mjs');
 const exec = promisify(execFile);
+const require = createRequire(process.env.DEMO_PASEO_CLI);
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
+
+async function factoryClient(servers) {
+  const paseo = servers.find(({ type, name }) => type === 'http' && name === 'paseo');
+  if (!paseo) return null;
+  const url = new URL(paseo.url);
+  assert.equal(url.hostname, '127.0.0.1');
+  const headers = Object.fromEntries(paseo.headers.map(({ name, value }) => [name, value]));
+  const client = new Client({ name: 'factory-demo', version: '1' });
+  await client.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers } }));
+  return client;
+}
+
 const WORKERS = [
   { key: 'csv', title: 'CSV serializer', task: 'Write the CSV serializer for archived invoices',
     report: 'The CSV serializer exports archived invoices. Filtering and escaping checks passed.' },
@@ -42,11 +58,20 @@ const state = { turns: 0, stop: false };
 let calls = 0;
 
 class Demo {
-  constructor(connection) { this.connection = connection; }
-  async initialize() { return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true } }; }
+  constructor(connection) {
+    this.connection = connection;
+    this.servers = [];
+  }
+  async initialize() { return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } }; }
   async authenticate() { return {}; }
-  async newSession() { return { sessionId: `demo-${role}-${process.pid}` }; }
-  async loadSession() { return {}; }
+  async newSession({ mcpServers }) {
+    this.servers = mcpServers;
+    return { sessionId: `demo-${role}-${process.pid}` };
+  }
+  async loadSession({ mcpServers }) {
+    this.servers = mcpServers;
+    return {};
+  }
   async unstable_setSessionModel() { return {}; }
   async setSessionModel() { return {}; }
   async setSessionMode() { return {}; }
@@ -74,6 +99,37 @@ class Demo {
         content: [{ type: 'content', content: { type: 'text', text: output.slice(0, 600) } }] });
     };
     const context = (used) => update({ sessionUpdate: 'usage_update', used, size: 200_000 });
+
+    const toolProbe = text.match(/^QA: tools ([a-z0-9-]+) (.+)$/m);
+    if (toolProbe) {
+      const [, marker, raw] = toolProbe;
+      const script = JSON.parse(raw);
+      const client = await factoryClient(this.servers);
+      try {
+        const list = async () => (await client?.listTools())?.tools.filter(({ name }) => name.startsWith('factory_')) ?? [];
+        const before = await list();
+        if (script.gate) {
+          writeFileSync(join(root, 'gate', `${marker}-ready`), JSON.stringify({ before, pid: process.pid }));
+          while (!existsSync(join(root, 'gate', script.gate))) {
+            if (state.stop) return { stopReason: 'cancelled' };
+            await sleep(100);
+          }
+        }
+        const tools = await list();
+        const results = [];
+        for (const [name, args] of script.calls) {
+          assert.ok(client, 'Paseo did not attach its MCP server');
+          const result = await client.callTool({ name, arguments: args });
+          results.push({ name, isError: result.isError ?? false, text: result.content.map((item) => item.text ?? '').join('\n') });
+        }
+        writeFileSync(join(root, 'gate', `${marker}-tools`), JSON.stringify({ before, tools, results, pid: process.pid }));
+      } finally {
+        await client?.close();
+      }
+      await say(checkpoint({ task: marker, tests: 'scripted tools', blockers: 'none', next: 'wait',
+        ...(role === 'c' ? { status: 'done' } : {}) }));
+      return { stopReason: 'end_turn' };
+    }
 
     const scenario = text.match(/^(?:[Tt]ask: )?QA: (hold|done|checklist|no-checkpoint|limit|network|provider|steer-hold(?:-mixed)?|primer) ([a-z0-9-]+)/m);
     if (scenario) {
@@ -128,6 +184,9 @@ class Demo {
     } else if (text.includes('Resume brief for') && /synthetic-(rollback-checkpoint|candidate-resume|prepared-rollback)/.test(text)) {
       // Leave the stored checkpoint untouched after the manual resume.
       await say('I reviewed the continuation brief.');
+    } else if (text.startsWith('Assignment for ')) {
+      const task = text.match(/^task: (.+)$/m)?.[1] ?? 'Assigned work';
+      await say('Assignment received.' + checkpoint({ task, tests: 'scripted', blockers: 'none', next: 'wait' }));
     } else if (role === 'b') {
       const fields = Object.fromEntries([...text.matchAll(/^(?:> )?(task|tests|blockers|next): (.+)$/gm)]
         .map(([, name, value]) => [name, value]));

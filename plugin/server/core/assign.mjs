@@ -10,7 +10,7 @@ import { CHECKPOINT_KEY, STEER_INTERRUPTION_KEY, checkpointRules, composeBrief, 
 import { activeScopeHolder, discoveredRepoPublic, liveSlotHolders } from './discovery.mjs';
 import { steerPrivacyAdmission } from './config.mjs';
 import { METADATA_KEY } from './paseo.mjs';
-import { withLock, workspaceLockName } from './lock.mjs';
+import { retryOnLockBusy, withLock, workspaceLockName } from './lock.mjs';
 import { discoveryScopeAliases, guardScope, ScopeGuardError } from './scope-guard.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
 import { findingsPassage } from './findings.mjs';
@@ -148,19 +148,21 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
     if (written?.task !== checkpoint.task || written?.epoch !== checkpoint.epoch) throw new Error('Assignment checkpoint not verifiable after write');
     result.checkpoint = checkpoint;
   };
-  if (requester && requester.workspaceId !== status.workspace.id) {
-    await lock(workspaceLockName(requester.workspaceId), async (held) => {
-      try {
-        await guardScope({ client, held, ...requester, config });
-      } catch (error) {
-        if (!(error instanceof ScopeGuardError)) throw error;
-        throw new AssignRefused(`Requester ${requester.agentId} in scope ${requester.scopeId} cannot assign target scope ${status.repo}: ${error.message}. Retry from the active steer of ${requester.scopeId}.`, { cause: error });
-      }
+  await retryOnLockBusy(async () => {
+    if (requester && requester.workspaceId !== status.workspace.id) {
+      await lock(workspaceLockName(requester.workspaceId), async (held) => {
+        try {
+          await guardScope({ client, held, ...requester, config });
+        } catch (error) {
+          if (!(error instanceof ScopeGuardError)) throw error;
+          throw new AssignRefused(`Requester ${requester.agentId} in scope ${requester.scopeId} cannot assign target scope ${status.repo}: ${error.message}. Retry from the active steer of ${requester.scopeId}.`, { cause: error });
+        }
+        await lock(workspaceLockName(status.workspace.id), write);
+      });
+    } else {
       await lock(workspaceLockName(status.workspace.id), write);
-    });
-  } else {
-    await lock(workspaceLockName(status.workspace.id), write);
-  }
+    }
+  });
   result.applied = true;
   if (send) {
     try {

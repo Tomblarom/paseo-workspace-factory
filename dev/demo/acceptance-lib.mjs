@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -64,6 +65,15 @@ export async function call(method, input = {}) {
 export async function close() {
   await Promise.all([rpc?.close(), sdk?.close()]);
   rpc = sdk = null;
+}
+export async function toolProbe(id, marker, calls = [], gate) {
+  await send(id, `QA: tools ${marker} ${JSON.stringify({ calls, gate })}`);
+  const file = (suffix) => {
+    const path = join(root, 'gate', `${marker}-${suffix}`);
+    return eventually(`Scripted agent did not record ${marker}-${suffix}`, () =>
+      existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null);
+  };
+  return gate ? { ready: await file('ready'), result: () => file('tools') } : file('tools');
 }
 export async function nativeProfiles(edit) {
   sdk ??= await connect();

@@ -39,6 +39,7 @@ export const factoryStatus = defineRpc({
     steers: z.array(steerSummary),
     workers: z.array(workerSummary),
     pendingWorkerWakeCount: z.number().int().nonnegative().optional(),
+    toolsUnavailable: z.array(z.string()).optional(),
     archiveSuggestions: z.array(z.string()).optional(),
     scope: z.unknown().optional(),
     deprecatedAlias: z.boolean().optional(),

@@ -1,4 +1,5 @@
-import type { PluginServerContext } from "@getpaseo/plugin/server";
+import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { createFactoryTools } from "./server/agent-tools.js";
 import { createConfigLoader } from "./server/config.js";
 import { registerPromptSettings } from "./server/prompt-settings.js";
 import {
@@ -153,6 +154,15 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       return settings.status === "ready" && settings.values?.keepChatHistory === true;
     },
   };
+  const factoryTools = createFactoryTools(loader, hostSettings, delivery);
+  const unavailableTools = new Set<string>();
+  const attachTools = (request: PluginSessionOpenRequest, tools: typeof factoryTools.steer) => {
+    const available = request.capabilities?.tools
+      ? tools.filter(({ name }) => !request.capabilities.disabledTools.includes(name)) : [];
+    if (available.length < tools.length) unavailableTools.add(request.agentId);
+    else unavailableTools.delete(request.agentId);
+    return available.length ? { ...request, tools: [...request.tools, ...available] } : request;
+  };
   const automaticDelivery = { ...delivery, automatic: true };
   const bootDeps = {
     getDaemonStartedAt,
@@ -175,7 +185,13 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       return handleBootFinished(paseo, marks, { getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief });
     });
   };
-  server.handle(factoryStatus, (input, ctx) => getStatus(input, ctx, loader, quotaDisplay));
+  server.handle(factoryStatus, async (input, ctx) => {
+    const status = await getStatus(input, ctx, loader, quotaDisplay);
+    const toolsUnavailable = [...status.steers, ...status.workers]
+      .filter(({ id, archivedAt }) => !archivedAt && unavailableTools.has(id))
+      .map(({ title, id }) => title || id);
+    return { ...status, toolsUnavailable };
+  });
   server.handle(factoryPlan, (input, ctx) => getPlan(input, ctx, loader));
   server.handle(factoryWorkspaceActivity, getWorkspaceActivity);
   server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader, quotaDisplay));
@@ -268,6 +284,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   });
   // Stop supervision on archive, retaining completed reports.
   const removeArchiveHook = server.addHook("agent.archive.after", async (payload, context) => {
+    unavailableTools.delete(payload.agent.id);
     await handleArchiveAfter(payload, context, { getSettings: readSupervision });
     notifySteerFeed();
   });
@@ -290,15 +307,17 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     }
     // Workers get output limits via env (their role text comes via `worker
     // start`); steers get the appended prompt below; the rest is untouched.
+    const identity = request.workspaceId && !request.background ? factoryIdentity(labels) : null;
     if (labels?.["wsf.role"] === "worker") {
+      const attached = identity ? attachTools(request, factoryTools.worker) : request;
       const additions = (workerEnvAdditions as unknown as (args: { labels: unknown; purpose: unknown; env: unknown }) => Record<string, string> | null)({
         labels, purpose: request.purpose, env: request.env,
       });
       const count = additions ? Object.keys(additions).length : 0;
       const workerShortId = (shortHolderId as unknown as (id: unknown) => string)(request.agentId);
       console.log(`[factory] worker env limits set: agent ${workerShortId}, reason ${request.reason}, env ${count}`);
-      if (!additions || count === 0) return;
-      return { ...request, env: { ...request.env, ...additions } };
+      if (!additions || count === 0) return attached === request ? undefined : attached;
+      return { ...attached, env: { ...request.env, ...additions } };
     }
     if (labels?.["wsf.role"] !== "steer") return;
     const config = await loader.loadEffectiveConfig().catch(() => null);
@@ -323,7 +342,8 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     // Evidence trail that the role rules were delivered (no prompt text).
     const shortId = (shortHolderId as unknown as (id: unknown) => string)(request.agentId);
     console.log(`[factory] role prompt ${ROLE_RULES_ID as unknown as string} appended: agent ${shortId}, reason ${request.reason}, role ${isAdvisor ? "advisor" : "steer"}`);
-    return { ...request, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}), appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
+    const attached = identity && !isAdvisor ? attachTools(request, factoryTools.steer) : request;
+    return { ...attached, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}), appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
   });
   const stopCleanupTimer = startCleanupTimer({ paseo, isFactoryPaused, readSettings, getZerosub, getQuotaSettings: async () => ({ ...await readQuotaSettings(), quota: (await loader.loadEffectiveConfig()).quota }), keepChatHistory: delivery.keepChatHistory });
   const stopSupervisionTimer = startSupervisionTimer({ paseo, ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,

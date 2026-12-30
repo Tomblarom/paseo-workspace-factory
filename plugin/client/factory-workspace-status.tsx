@@ -469,6 +469,11 @@ export function FactoryWorkspaceStatus({
               : "Live steer updates unavailable. Showing the last observation."}
         </Text>
       ) : null}
+      {status.toolsUnavailable?.length ? (
+        <Text accessibilityRole="alert" style={styles.conflict}>
+          Factory agent tools are disabled or restricted for {status.toolsUnavailable.join(", ")}. Use this panel to manage the scope, or enable Paseo tools and reopen the affected agents.
+        </Text>
+      ) : null}
       {controller ? steerRow(controller, true) : (
         <View style={section}>
           <SectionHeading theme={theme} icon="Compass">Workspace control</SectionHeading>

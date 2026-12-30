@@ -1,0 +1,131 @@
+import { defineAgentTool, type AgentToolContext, type AgentToolDefinition } from "@getpaseo/plugin/server";
+import { z } from "zod";
+import type { ConfigLoader, HostSettingsReader } from "./config.js";
+import {
+  applyAssign, applySteerAddRpc, applySwitch, getResume, getStatus, pickWorker,
+  previewAssign, previewCheckpoint, previewSteerAdd, previewSwitch, startWorkerRpc, writeCheckpointRpc,
+} from "./handlers.js";
+import { readPrivacyAdmission } from "./steer-admission.js";
+import type { SteerDeliveryDeps } from "./steer-delivery.js";
+
+const text = z.string().trim().min(1);
+const slot = z.string().regex(/^[A-Za-z]$/);
+const checkpoint = {
+  task: text,
+  tests: z.array(text).optional(),
+  blockers: z.array(text).optional(),
+  next: text.optional(),
+};
+
+function checkCancelled({ signal }: AgentToolContext) {
+  if (signal.aborted) throw new Error("Factory tool call cancelled.");
+}
+
+function workspace(ctx: AgentToolContext) {
+  checkCancelled(ctx);
+  const { agent } = ctx;
+  if (!agent.workspaceId || agent.background) throw new Error("Open an interactive Factory workspace agent.");
+  return { workspaceId: agent.workspaceId };
+}
+
+export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSettingsReader, delivery: SteerDeliveryDeps) {
+  const resume = defineAgentTool({
+    name: "factory_resume",
+    description: "Read this agent’s saved work and continuation brief.",
+    input: z.object({}),
+    async execute(_, ctx) {
+      const result = await getResume({ ...workspace(ctx), agentId: ctx.agent.id, callerId: ctx.agent.id }, ctx, loader, delivery);
+      return { text: result.brief };
+    },
+  });
+  const steer = [
+    defineAgentTool({
+      name: "factory_status",
+      description: "See this scope’s active steer, epoch, checkpoint and workers.",
+      input: z.object({}),
+      async execute(_, ctx) {
+        const input = workspace(ctx);
+        const live = (await ctx.paseo.agents.ref(ctx.agent.id).refresh())?.agent;
+        const privacy = await readPrivacyAdmission(live, { ...delivery, paseo: ctx.paseo }, input.workspaceId);
+        if (!privacy.allowed) throw new Error(privacy.reason ?? "Factory status is unavailable.");
+        return { text: (await getStatus(input, ctx, loader, delivery)).text };
+      },
+    }),
+    resume,
+    defineAgentTool({
+      name: "factory_checkpoint",
+      description: "Save this scope’s checkpoint as its active steer.",
+      input: z.object(checkpoint),
+      async execute(fields, ctx) {
+        const input = { ...workspace(ctx), ...fields, callerId: ctx.agent.id };
+        const preview = await previewCheckpoint(input, ctx, loader);
+        checkCancelled(ctx);
+        await writeCheckpointRpc({ ...input, fingerprint: preview.fingerprint }, ctx, loader);
+        return { text: `Saved the checkpoint at epoch ${preview.epoch}.` };
+      },
+    }),
+    defineAgentTool({
+      name: "factory_worker",
+      description: "Pick an eligible worker profile. Include task to start a worker as the active steer.",
+      input: z.object({ task: text.optional(), profile: text.optional(), title: text.optional() }),
+      async execute({ task, profile, title }, ctx) {
+        const input = { ...workspace(ctx), agentId: ctx.agent.id, profile };
+        if (task) {
+          const result = await startWorkerRpc({ ...input, task, title, apply: true, callerId: ctx.agent.id }, ctx, loader, delivery);
+          return { text: result.text };
+        }
+        const result = await pickWorker(input, ctx, loader, delivery);
+        return { text: [
+          `${result.profile} (${result.provider}/${result.model}) · ${result.selector}`,
+          result.mode ? `Mode: ${result.mode}` : "",
+          result.thinking ? `Thinking: ${result.thinking}` : "",
+          result.sensitive ? "Sensitive. Give only sanitized technical tasks." : "",
+          ...result.skipped.map(({ name, reason }: { name: string; reason: string }) => `Skipped ${name}: ${reason}`),
+        ].filter(Boolean).join("\n") };
+      },
+    }),
+    defineAgentTool({
+      name: "factory_steer_add",
+      description: "Create a standby in this scope. Omit slot or profile to let Factory choose.",
+      input: z.object({ slot: slot.optional(), profile: text.optional() }),
+      async execute(args, ctx) {
+        const input = { ...workspace(ctx), ...args };
+        const preview = await previewSteerAdd(input, ctx, loader, hostSettings, delivery.getZerosub);
+        if (!preview.fingerprint) return { text: preview.text, isError: true };
+        checkCancelled(ctx);
+        const result = await applySteerAddRpc({
+          ...input, slot: preview.slot, profile: args.profile && preview.profileId ? `id:${preview.profileId}` : args.profile,
+          fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId,
+        }, ctx, loader, hostSettings, { requiredCallerId: ctx.agent.id });
+        return { text: result.text };
+      },
+    }),
+    defineAgentTool({
+      name: "factory_handover",
+      description: "Hand over this scope to a steer slot. A standby can request its own slot.",
+      input: z.object({ to: slot }),
+      async execute({ to }, ctx) {
+        const input = { ...workspace(ctx), to, callerId: ctx.agent.id };
+        const preview = await previewSwitch(input, ctx, loader, delivery);
+        checkCancelled(ctx);
+        const result = await applySwitch({ ...input, fingerprint: preview.fingerprint }, ctx, loader, delivery);
+        if (result.queued) return { text: `Handover to Steer ${to} is queued. End this turn with your CHECKPOINT.` };
+        return { text: `Steer ${result.to ?? to} · epoch ${result.epoch}.${result.deliveryError ? ` ${result.deliveryError}` : ""}` };
+      },
+    }),
+    defineAgentTool({
+      name: "factory_assign",
+      description: "Assign work to the active steer of an enrolled scope and receive its report.",
+      input: z.object({ scope: text, task: text }),
+      async execute({ scope, task }, ctx) {
+        workspace(ctx);
+        const input = { repo: scope, task, callerId: ctx.agent.id };
+        const preview = await previewAssign(input, ctx, loader, delivery);
+        checkCancelled(ctx);
+        const result = await applyAssign({ ...input, fingerprint: preview.fingerprint }, ctx, loader, delivery);
+        return { text: `Assigned ${result.scope} to Steer ${result.slot}.${result.deliveryError ? ` ${result.deliveryError}` : ""}` };
+      },
+    }),
+  ];
+  return { steer, worker: [resume] } satisfies Record<string, AgentToolDefinition[]>;
+}

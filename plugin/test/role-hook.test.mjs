@@ -172,3 +172,24 @@ test('continuations get the origin role before their labels are persisted', asyn
   const worker = await open({ request }, { paseo });
   assert.equal(worker.env.COPILOT_LARGE_OUTPUT_THRESHOLD_BYTES, '10240');
 });
+
+test('interactive Factory agents receive only their role’s available tools', async (t) => {
+  const { open, paseo } = setup(t);
+  const request = openRequest({
+    workspaceId: 'ws', tools: [],
+    capabilities: { tools: true, disabledTools: ['factory_assign'], appendSystemPrompt: true, mcpServers: true },
+    labels: { 'wsf.scope': 'example/repo', 'wsf.role': 'steer', 'wsf.steer-role': 'coordinator' },
+  });
+  const result = await open({ request }, { paseo });
+  assert.deepEqual(result.tools.map(({ name }) => name), [
+    'factory_status', 'factory_resume', 'factory_checkpoint', 'factory_worker', 'factory_steer_add', 'factory_handover',
+  ]);
+  const worker = { ...request, labels: { 'wsf.scope': 'example/repo', 'wsf.role': 'worker' } };
+  assert.deepEqual((await open({ request: worker }, { paseo })).tools.map(({ name }) => name), ['factory_resume']);
+  worker.capabilities = { ...request.capabilities, tools: false };
+  assert.deepEqual((await open({ request: worker }, { paseo })).tools, []);
+  assert.equal(await open({ request: { ...request, labels: { 'wsf.role': 'unrelated' } } }, { paseo }), undefined);
+  assert.equal(await open({ request: { ...request, purpose: 'history' } }, { paseo }), undefined);
+  const advisor = { ...request, labels: { ...request.labels, 'wsf.steer-role': 'advisor' } };
+  assert.deepEqual((await open({ request: advisor }, { paseo })).tools, []);
+});
