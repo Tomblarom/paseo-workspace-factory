@@ -1,7 +1,7 @@
 // Step-2 tests for the persistent steer composer pill: feed parsing, the
 // collapsed face (label, title, icon, color), stable registration (no
 // re-register churn), reconnect/teardown, countdown ticks that keep an open
-// confirmation, coexistence with the worker-attention and result pills,
+// confirmation, coexistence with the worker-attention pills,
 // discovery pagination, and the offline-testable aria/rendering contract.
 //
 // Manual checks (need a running Paseo host with the factory installed):
@@ -16,7 +16,7 @@
 //   popover content scrolls.
 // - Light/dark: face and menu follow the host theme in both appearances.
 // - Desktop host menu with the ZeroSub pill visible: no overlap, overflow
-//   handled; steer, worker-attention and result pills coexist.
+//   handled; steer, worker-attention pills coexist.
 // - Copies: no German strings, state words lowercase, hover titles break
 //   after the state.
 // - Reconnect: restart the daemon; pills show their slot, then restore.
@@ -413,24 +413,20 @@ test("disconnect keeps pills whose update throws; teardown removes everything", 
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Coexistence with worker-attention and result pills
+// Coexistence with worker-attention pills
 // ---------------------------------------------------------------------------
 
 test("pill id prefixes are pairwise distinct", () => {
-  const prefixes = [pill.STEER_PILL_ID_PREFIX, pill.ATTENTION_PILL_ID_PREFIX, pill.RESULT_PILL_ID_PREFIX];
-  assert.equal(new Set(prefixes).size, 3);
-  const ids = [pill.steerPillId("a1"), pill.attentionPillId("a1"), pill.resultPillId("a1")];
-  assert.equal(new Set(ids).size, 3);
-  assert.deepEqual(ids, ["factory-steer-a1", "factory-attention-a1", "factory-result-a1"]);
+  const prefixes = [pill.STEER_PILL_ID_PREFIX, pill.ATTENTION_PILL_ID_PREFIX];
+  assert.equal(new Set(prefixes).size, 2);
+  const ids = [pill.steerPillId("a1"), pill.attentionPillId("a1")];
+  assert.equal(new Set(ids).size, 2);
+  assert.deepEqual(ids, ["factory-steer-a1", "factory-attention-a1"]);
 });
 
 test("sync, disconnect and teardown never touch foreign pills", () => {
   const client = fakeClient();
-  const foreign = [
-    client.addComposerPill({ id: pill.attentionPillId("worker-1"), workspaceId: "w", agentId: "worker-1", button: {} }),
-    client.addComposerPill({ id: pill.resultPillId("worker-1"), workspaceId: "w", agentId: "worker-1", button: {} }),
-  ];
-  assert.equal(foreign.length, 2);
+  client.addComposerPill({ id: pill.attentionPillId("worker-1"), workspaceId: "w", agentId: "worker-1", button: {} });
   client.calls.length = 0;
   const pills = new Map();
   pill.syncSteerPills(client, pills, [row("steer-a", { slot: "A" })], stubMenu);
@@ -553,7 +549,7 @@ test("the Reset dialog is keyboard/screen-reader labelled and theme driven", () 
   );
 });
 
-test("new UI text and pill summaries are English", () => {
+test("new UI text is English", () => {
   for (const file of [logicSource, menuSource, submitSource]) {
     for (const german of [
       "Hilfe",
@@ -569,19 +565,7 @@ test("new UI text and pill summaries are English", () => {
       assert.equal(file.includes(german), false, `no German string ${german}`);
     }
   }
-  for (const english of [
-    'pill("Help")',
-    'pill("Candidates")',
-    'pill("Projects")',
-    'pill("Models")',
-    'pill("Resume brief")',
-    '"Worker models"',
-    '"Steer priorities"',
-    'pill("Worker pick")',
-    'pill("Steer add")',
-  ]) {
-    assert.ok(submitSource.includes(english), `factory-submit.ts contains ${english}`);
-  }
+
 });
 
 

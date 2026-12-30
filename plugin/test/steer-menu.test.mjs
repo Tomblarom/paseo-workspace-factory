@@ -422,6 +422,20 @@ const menuSource = readFileSync(new URL("../client/steer-menu-content.tsx", impo
 const entrySource = readFileSync(new URL("../index.client.tsx", import.meta.url), "utf8");
 const workspaceStatusSource = readFileSync(new URL("../client/factory-workspace-status.tsx", import.meta.url), "utf8");
 
+test("typed Factory results request the Factory panel", async () => {
+  const { submitFactoryCommand } = await import("../client/factory-submit.ts");
+  const results = [];
+  let status = "sent";
+  const ctx = { workspaceId: "workspace", agentId: "steer", setFactoryResult: (result) => results.push(result),
+    rpc: async () => ({ status, detail: "Continuation status" }) };
+  assert.equal(await submitFactoryCommand("help", ctx), true);
+  assert.match(results[0].text, /factory/);
+  assert.equal(await submitFactoryCommand("resume", ctx), false);
+  status = "blocked";
+  assert.equal(await submitFactoryCommand("resume", ctx), true);
+  assert.match(entrySource, /if \(showResult\) openPanel\("factory"\)/);
+});
+
 test("the Reset dialog checks rewind availability and wires focusable Cancel and Reset buttons", () => {
   assert.match(menuSource, /queryFn:[\s\S]*?callPreview\(\{ workspaceId, slot: slot \?\? undefined, resetQuota \}\)/);
   assert.match(menuSource, /canReset = Boolean\(plan\)/);
@@ -438,7 +452,7 @@ test("both reset dialogs show the confirmed effects and quota state", () => {
 
 test("Paseo receives direct Handover and Reset actions, with dismissal wired on the workspace dialog", () => {
   const actions = entrySource.slice(entrySource.indexOf('case "handover":'), entrySource.indexOf('case "open-factory":'));
-  assert.match(actions, /case "handover":[^]*?kind: "action"[^]*?actions.handover\(row, target\)/);
+  assert.match(actions, /case "handover":[^]*?kind: "action"[^]*?actions.handover\(row, target, menuToast\)/);
   assert.match(actions, /case "reset":[^]*?kind: "action", onPress: \(\) => actions.reset\(row\)/);
   assert.doesNotMatch(actions, /kind: "(?:menu|popover)"/);
   assert.match(entrySource, /client.openPanel\("factory", \{ workspaceId, agentId \}\);\s*setResetRequest\(\{ workspaceId, agentId \}\);/);

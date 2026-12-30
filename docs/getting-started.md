@@ -72,7 +72,7 @@ including **Open Factory** and **Reset Steer**.
 
 ## Composer commands
 
-Use `/factory help` for the live command list and `/factory help <command>`
+Command results open in the Factory panel. Use `/factory help` for the live command list and `/factory help <command>`
 for options. Common entry points include the following.
 
 | To do this | Use |

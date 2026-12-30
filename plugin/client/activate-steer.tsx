@@ -1,5 +1,7 @@
+import type { RpcOutput } from "@getpaseo/plugin";
 import { useMutation } from "@tanstack/react-query";
 import { useComposers, useRpc, type PluginButtonContentProps } from "@getpaseo/plugin/client";
+import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { factorySteerActivate, type QuotaConfirmation } from "../shared/factory.js";
@@ -7,7 +9,12 @@ import { STEER_MENU_LABELS } from "./steer-menu.js";
 
 type Alternative = { agentId: string; slot: string };
 type Props = Pick<Extract<PluginButtonContentProps, { context: "agent" }>, "agentId" | "workspaceId" | "theme" | "close">
-  & { epoch: number; alternatives?: Alternative[]; quota?: { condition: QuotaConfirmation; text: string } };
+  & {
+    epoch: number;
+    alternatives?: Alternative[];
+    quota?: { condition: QuotaConfirmation; text: string };
+    onResult?: (result: RpcOutput<typeof factorySteerActivate>, toast: ToastApi) => void;
+  };
 
 function OpenSteer({ agentId, slot, color, close }: Alternative & { color: string; close: () => void }) {
   const [composer] = useComposers({ agentId });
@@ -20,9 +27,21 @@ function OpenSteer({ agentId, slot, color, close }: Alternative & { color: strin
   );
 }
 
-export function ActivateSteer({ workspaceId, agentId, epoch, theme, close, alternatives, quota }: Props) {
+export function ActivateSteer({ workspaceId, agentId, epoch, theme, close, alternatives, quota, onResult }: Props) {
   const activate = useRpc(factorySteerActivate);
-  const { mutate, data, error, isPending } = useMutation({ mutationFn: activate, retry: false });
+  const toast = useToast();
+  const { mutate, data, error, isPending } = useMutation({
+    mutationFn: activate,
+    retry: false,
+    onSuccess: (result) => {
+      if (!onResult) return;
+      onResult(result, toast);
+      if (result.status === "sent") close();
+    },
+    onError: (error) => {
+      onResult?.({ status: "blocked", detail: error.message }, toast);
+    },
+  });
   const started = useRef(false);
   useEffect(() => {
     if (started.current || quota) return;

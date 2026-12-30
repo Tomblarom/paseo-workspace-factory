@@ -34,23 +34,6 @@ interface SubmitContext {
 const CURRENT_WORKSPACE = "(current workspace)";
 
 /**
- * Where one /factory invocation surfaces: the Factory panel (empty args and
- * previews with a confirm button), a transient composer pill (read results),
- * or neither (resume applies; the brief arrives in the timeline).
- */
-interface FactorySubmitOutcome {
-  openPanel: boolean;
-  /** Short summary after "Factory: ", shown on the transient pill. */
-  pill: string | null;
-}
-
-const PANEL: FactorySubmitOutcome = { openPanel: true, pill: null };
-
-function pill(summary: string): FactorySubmitOutcome {
-  return { openPanel: false, pill: summary };
-}
-
-/**
  * Runs one /factory invocation: parse, call the matching RPC, publish the
  * result. The scope address is optional everywhere; without one the server
  * resolves the scope of the current workspace. Writes stay two-stage: apply
@@ -61,14 +44,14 @@ function pill(summary: string): FactorySubmitOutcome {
 export async function submitFactoryCommand(
   args: string,
   ctx: SubmitContext,
-): Promise<FactorySubmitOutcome> {
+): Promise<boolean> {
   const { setFactoryResult } = ctx;
   const parsed = parseFactoryArgs(args);
   const at = new Date().toISOString();
   if (parsed.command === "help") {
-    if (!args.trim()) return PANEL;
+    if (!args.trim()) return true;
     setFactoryResult({ kind: "info", at, text: factoryHelp(parsed.topic) });
-    return pill("Help");
+    return true;
   }
   if (parsed.command === "worker" || parsed.command === "steer") {
     return submitModels(parsed, ctx, at);
@@ -88,7 +71,7 @@ export async function submitFactoryCommand(
     });
     if (parsed.dryRun) {
       setFactoryResult({ kind: "info", at, text: preview.text });
-      return pill("Steer add");
+      return true;
     }
     const selected = preview.profileId && (inputs.profile || (inputs.spec && !inputs.spec.includes("/")))
       ? { ...inputs, spec: undefined, profile: `id:${preview.profileId}` }
@@ -101,7 +84,7 @@ export async function submitFactoryCommand(
       inputs: selected,
       preview,
     });
-    return PANEL;
+    return true;
   }
   if (parsed.command === "status") {
     const status = await ctx.rpc(
@@ -109,22 +92,22 @@ export async function submitFactoryCommand(
       parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId, workspaceView: true },
     );
     setFactoryResult({ kind: "status", repo: parsed.repo ?? CURRENT_WORKSPACE, at, status });
-    return pill(status.unregistered ? "Select Register workspace in Factory" : "Workspace status");
+    return true;
   }
   if (parsed.command === "scopes") {
     if (parsed.candidates) {
       const candidates = await ctx.rpc(factoryScopesCandidates, {});
       setFactoryResult({ kind: "scopeCandidates", at, candidates });
-      return pill("Candidates");
+      return true;
     }
     const scopes = await ctx.rpc(factoryScopes, {});
     setFactoryResult({ kind: "scopes", at, scopes });
-    return pill("Projects");
+    return true;
   }
   if (parsed.command === "cleanup") {
     const cleanup = await ctx.rpc(factoryCleanup, {});
     setFactoryResult({ kind: "cleanup", at, cleanup });
-    return pill("Cleanup");
+    return true;
   }
   if (parsed.command === "workers") {
     const workers = await ctx.rpc(
@@ -132,12 +115,12 @@ export async function submitFactoryCommand(
       parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId },
     );
     setFactoryResult({ kind: "info", at, text: workers.text });
-    return pill("Workers");
+    return true;
   }
   if (parsed.command === "models") {
     const catalog = await ctx.rpc(factoryModelsCatalog, {});
     setFactoryResult({ kind: "info", at, text: catalog.text });
-    return pill("Models");
+    return true;
   }
   if (parsed.command === "drain") {
     const drain = await ctx.rpc(
@@ -145,19 +128,19 @@ export async function submitFactoryCommand(
       parsed.timeout === undefined ? {} : { timeout: parsed.timeout },
     );
     setFactoryResult({ kind: "info", at, text: drain.text });
-    return PANEL;
+    return true;
   }
   if (parsed.command === "quota") {
     const quota = await ctx.rpc(factoryQuota, {});
     setFactoryResult({ kind: "quota", at, quota });
-    return pill("Quota");
+    return true;
   }
   if (parsed.command === "fresh") {
     const { command: _command, repo, ...options } = parsed;
     const input = { ...(repo ? { repo } : { workspaceId: ctx.workspaceId }), ...options };
     const preview = await ctx.rpc(factoryFreshPreview, input);
     setFactoryResult({ kind: "freshPreview", input, at, preview });
-    return PANEL;
+    return true;
   }
   if (parsed.command === "assign") {
     const address = parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId };
@@ -176,7 +159,7 @@ export async function submitFactoryCommand(
       inputs,
       preview,
     });
-    return PANEL;
+    return true;
   }
   if (parsed.command === "resume") {
     if (parsed.brief) {
@@ -185,7 +168,7 @@ export async function submitFactoryCommand(
         ...(parsed.agentId ?? ctx.agentId ? { agentId: (parsed.agentId ?? ctx.agentId) as string } : {}),
       });
       setFactoryResult({ kind: "resume", repo: parsed.repo ?? CURRENT_WORKSPACE, at, resume });
-      return pill("Resume brief");
+      return true;
     }
     const target = parsed.agentId ?? ctx.agentId;
     if (!target) throw new Error("/factory resume needs an agent: run it in a steer chat.");
@@ -193,7 +176,7 @@ export async function submitFactoryCommand(
       // A foreign agent is never cleared on a bare command: preview in the
       // panel and confirm there.
       setFactoryResult({ kind: "resumePreview", workspaceId: ctx.workspaceId, agentId: target, at });
-      return PANEL;
+      return true;
     }
     const applied = await ctx.rpc(factoryResumeApply, {
       workspaceId: ctx.workspaceId,
@@ -201,8 +184,7 @@ export async function submitFactoryCommand(
       takeover: true,
     });
     setFactoryResult({ kind: "resumeApplied", workspaceId: ctx.workspaceId, agentId: target, at, applied });
-    if (applied.status === "blocked") return pill(applied.detail);
-    return { openPanel: false, pill: null };
+    return applied.status === "blocked" || applied.status === "pending";
   }
   if (parsed.command === "plan") {
     const plan = await ctx.rpc(factoryPlan, {
@@ -221,12 +203,12 @@ export async function submitFactoryCommand(
       ...(parsed.sourceCheckpoint ? { sourceCheckpoint: parsed.sourceCheckpoint } : {}),
     });
     setFactoryResult({ kind: "plan", repos: [...parsed.repos, ...(parsed.local ?? []), ...(parsed.hub ?? [])], at, plan });
-    return PANEL;
+    return true;
   }
   if (parsed.command === "apply") {
     const applied = await ctx.rpc(factoryApply, { hash: parsed.hash });
     setFactoryResult({ kind: "applied", at, applied });
-    return PANEL;
+    return true;
   }
   if (parsed.command === "checkpoint") {
     const inputs = {
@@ -247,7 +229,7 @@ export async function submitFactoryCommand(
       inputs,
       preview,
     });
-    return PANEL;
+    return true;
   }
   if (parsed.command !== "switch") throw new Error(`Unhandled /factory command ${parsed.command}`);
   const address = parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId };
@@ -261,20 +243,20 @@ export async function submitFactoryCommand(
     at,
     preview,
   });
-  return PANEL;
+  return true;
 }
 
 async function submitModels(
   parsed: Extract<ReturnType<typeof parseFactoryArgs>, { command: "worker" | "steer" }>,
   ctx: SubmitContext,
   at: string,
-): Promise<FactorySubmitOutcome> {
+): Promise<boolean> {
   const { setFactoryResult } = ctx;
   if (parsed.action === "list") {
     const list = await ctx.rpc(factoryModelsList, {});
     const text = formatModelList(parsed.command, list as any);
     setFactoryResult({ kind: "info", at, text });
-    return pill(parsed.command === "worker" ? "Worker models" : "Steer priorities");
+    return true;
   }
   const pick = await ctx.rpc(
     factoryWorkerPick,
@@ -282,5 +264,5 @@ async function submitModels(
       ...(parsed.profile ? { profile: parsed.profile } : {}) },
   );
   setFactoryResult({ kind: "info", at, text: pick.text });
-  return pill("Worker pick");
+  return true;
 }

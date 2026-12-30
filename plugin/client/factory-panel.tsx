@@ -732,7 +732,7 @@ export type FactoryResultStyles = {
   buttonText: TextStyle;
 };
 
-export function ResultView({
+function ResultView({
   result,
   styles,
   actions,

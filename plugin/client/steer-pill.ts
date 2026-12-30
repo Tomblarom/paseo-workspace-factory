@@ -18,7 +18,6 @@ import type { QuotaConfirmation } from "../shared/factory.js";
 /** Pill id prefixes; each family owns its prefix so pills coexist. */
 export const STEER_PILL_ID_PREFIX = "factory-steer-";
 export const ATTENTION_PILL_ID_PREFIX = "factory-attention-";
-export const RESULT_PILL_ID_PREFIX = "factory-result-";
 
 export function steerPillId(agentId: string): string {
   return `${STEER_PILL_ID_PREFIX}${agentId}`;
@@ -26,10 +25,6 @@ export function steerPillId(agentId: string): string {
 
 export function attentionPillId(agentId: string): string {
   return `${ATTENTION_PILL_ID_PREFIX}${agentId}`;
-}
-
-export function resultPillId(agentId: string): string {
-  return `${RESULT_PILL_ID_PREFIX}${agentId}`;
 }
 
 // ---------------------------------------------------------------------------

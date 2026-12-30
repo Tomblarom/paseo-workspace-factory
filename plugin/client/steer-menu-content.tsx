@@ -1,3 +1,4 @@
+import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
@@ -13,10 +14,11 @@ interface ResetSteerFormProps extends Pick<PluginHostProps, "host" | "theme"> {
   workspaceId: string;
   close(): void;
   feed: FactorySteerFeed;
-  onReset: (source: { workspaceId: string; agentId: string }, outcome: Awaited<ReturnType<typeof resetSteer>>) => Promise<void>;
+  onReset: (source: { workspaceId: string; agentId: string }, outcome: Awaited<ReturnType<typeof resetSteer>>, toast: ToastApi) => Promise<void>;
 }
 
 export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed, onReset }: ResetSteerFormProps) {
+  const toast = useToast();
   const settings = useSettings(factorySteerMenuSettings);
   const callPreview = useRpc(factoryFreshPreview);
   const apply = useRpc(factoryFresh);
@@ -68,14 +70,16 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
       if (!outcome.result.applied && !outcome.result.idempotent) {
         throw new Error(String(outcome.result.deliveryError ?? "Factory could not confirm the reset."));
       }
-      await onReset(source, outcome);
+      await onReset(source, outcome, toast);
       close();
     } catch (thrown) {
       if (isExpiredPreviewError(thrown)) {
         setRenewedPreview(true);
         void preview.refetch();
       } else {
-        setError(thrown instanceof Error ? thrown.message : String(thrown));
+        const message = thrown instanceof Error ? thrown.message : String(thrown);
+        setError(message);
+        toast.error(message);
       }
     } finally {
       running.current = false;
