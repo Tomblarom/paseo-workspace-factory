@@ -1,12 +1,15 @@
-import { usePaseo } from "@getpaseo/plugin/client";
+import { usePaseo, type PluginPaseoApi } from "@getpaseo/plugin/client";
 import { SettingsAction, SettingsCard, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState } from "react";
+import { profileCatalogLabels } from "../shared/model-label.js";
 import { nativeProfileProblem, type NativeProfile } from "../shared/native-profiles.js";
 import { profilePriority, type FactorySettingsValues } from "../shared/settings-validate.js";
 import { providerFamily } from "../shared/quota-engine.mjs";
 import { SettingsSaveError } from "./settings-autosave.js";
 import { editPriority, type PriorityAction } from "./settings-routing.js";
 import type { SettingsEdit } from "./settings-edit.js";
+
+type Providers = Awaited<ReturnType<PluginPaseoApi["providers"]["snapshot"]>>["entries"];
 
 const ROLES = [
   ["steerPriority", "Steer"],
@@ -21,6 +24,7 @@ export function ProfileSettingsSections({ values, save, errors }: {
 }) {
   const paseo = usePaseo();
   const [refresh, setRefresh] = useState(0);
+  const [providers, setProviders] = useState<Providers>([]);
   const [catalog, setCatalog] = useState<{ profiles: NativeProfile[] } | { error: string } | null>(null);
   useEffect(() => {
     let current = true;
@@ -28,6 +32,11 @@ export function ProfileSettingsSections({ values, save, errors }: {
       if (current) setCatalog({ profiles: config.agentProfiles ?? [] });
     }, (error: unknown) => {
       if (current) setCatalog({ error: error instanceof Error ? error.message : String(error) });
+    });
+    paseo.providers.snapshot().then(({ entries }) => {
+      if (current) setProviders(entries);
+    }, () => {
+      if (current) setProviders([]);
     });
     return () => { current = false; };
   }, [paseo, refresh]);
@@ -59,13 +68,15 @@ export function ProfileSettingsSections({ values, save, errors }: {
               {priority.map((ref, index) => {
                 const profile = "id" in ref ? byId.get(ref.id) : values.profiles[ref.legacy];
                 const name = "id" in ref ? byId.get(ref.id)?.name || ref.id : ref.legacy;
-                const problem = "id" in ref && catalog && "profiles" in catalog ? nativeProfileProblem(byId.get(ref.id)) : null;
+                const problem = "id" in ref && catalog
+                  ? ("profiles" in catalog ? nativeProfileProblem(byId.get(ref.id)) : "Paseo profiles are unavailable")
+                  : null;
                 const forced = "id" in ref && providerFamily(profile?.provider) === "muse";
                 const sensitive = "id" in ref ? forced || sensitiveIds.has(ref.id) : values.profiles[ref.legacy]?.sensitive;
+                const modeId = "id" in ref ? byId.get(ref.id)?.modeId : values.profiles[ref.legacy]?.mode;
+                const thinkingOptionId = "id" in ref ? byId.get(ref.id)?.thinkingOptionId : values.profiles[ref.legacy]?.thinking;
                 const hint = [
-                  profile?.provider && profile.model ? `${profile.provider}/${profile.model}` : null,
-                  "id" in ref ? byId.get(ref.id)?.modeId : values.profiles[ref.legacy]?.mode,
-                  "id" in ref ? byId.get(ref.id)?.thinkingOptionId : values.profiles[ref.legacy]?.thinking,
+                  ...profileCatalogLabels({ provider: profile?.provider, model: profile?.model, modeId, thinkingOptionId }, providers),
                   "legacy" in ref ? "Legacy Factory profile" : null,
                   sensitive ? "Sensitive" : null,
                 ].filter(Boolean).join(" · ");

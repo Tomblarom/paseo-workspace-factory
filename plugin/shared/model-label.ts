@@ -1,3 +1,5 @@
+import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+
 /**
  * Display name for a model. A catalog label that differs from the ID is used as
  * is. Otherwise the ID is formatted generically ("gpt-6.2-sol" → "GPT-6.2 Sol");
@@ -46,4 +48,20 @@ export function steerRouteNames(model: string | null, thinking: string | null, c
     modelName: modelDisplayName(id, resolved?.label),
     thinkingName: options?.find((option) => option.id === thinkingId)?.label || thinkingId || "Default thinking",
   };
+}
+
+export function profileCatalogLabels(profile: {
+  provider?: string;
+  model?: string;
+  modeId?: string | null;
+  thinkingOptionId?: string | null;
+}, catalog: readonly ProviderSnapshotEntry[]) {
+  const provider = catalog.find(({ provider }) => provider === profile.provider);
+  const { resolved: model } = findSteerModel(profile.model ?? null, provider?.models ?? []);
+  return [
+    provider?.label?.trim() || profile.provider,
+    model?.label?.trim() || profile.model,
+    model?.thinkingOptions?.find(({ id }) => id === profile.thinkingOptionId)?.label?.trim() || profile.thinkingOptionId,
+    provider?.modes?.find(({ id }) => id === profile.modeId)?.label?.trim() || profile.modeId,
+  ];
 }

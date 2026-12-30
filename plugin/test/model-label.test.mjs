@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { modelDisplayName } from "../shared/model-label.ts";
+import { modelDisplayName, profileCatalogLabels } from "../shared/model-label.ts";
 
 test("model display name prefers a distinct catalog label", () => {
   assert.equal(modelDisplayName("gpt-6.1-terra", "GPT-6.1 Terra"), "GPT-6.1 Terra");
@@ -18,4 +18,15 @@ test("model display name keeps non-slug IDs and handles missing values", () => {
   assert.equal(modelDisplayName("us.anthropic.claude:1"), "us.anthropic.claude:1");
   assert.equal(modelDisplayName(null, null), null);
   assert.equal(modelDisplayName("", "  "), null);
+});
+
+test("settings profile hints prefer native catalog labels for the provider, model, thinking, and mode", () => {
+  const profile = { provider: "demo-a", model: "family/sample", thinkingOptionId: "focused", modeId: "review-only" };
+  const entry = {
+    provider: "demo-a", label: "Demo A", enabled: true, status: "ready",
+    models: [{ id: "sample", label: "Sample model", thinkingOptions: [{ id: "focused", label: "Focused" }] }],
+    modes: [{ id: "review-only", label: "Review only" }],
+  };
+  assert.deepEqual(profileCatalogLabels(profile, [entry]), ["Demo A", "Sample model", "Focused", "Review only"]);
+  assert.deepEqual(profileCatalogLabels(profile, []), ["demo-a", "family/sample", "focused", "review-only"]);
 });
