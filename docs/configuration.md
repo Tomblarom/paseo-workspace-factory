@@ -19,10 +19,10 @@ Values save through Paseo's settings store.
 ## Agent profiles
 
 Choose **Open settings** in the Factory panel to reach the priority lists.
-Create and edit profiles in **Paseo Settings → Agent profiles**. Add them
-under the appropriate role and use the arrows to change their order. The
-row menu lets you mark profiles **Sensitive** or remove them from a list.
-Choose **Replace profile** on an unavailable row to keep its priority position.
+Open Paseo host settings, select your host, and choose **Agent Profiles** to
+edit profiles. In Factory, **Add** appends a profile to a priority list.
+Use the arrows to reorder the list and **×** to remove an entry. Use
+**Profile safety** to mark or clear a sensitive profile.
 A profile can serve both steers and workers. Advisor profiles are reserved for
 that role. Muse profiles are sensitive by default. Provider-level safety checks
 also apply when another profile of that provider is sensitive.

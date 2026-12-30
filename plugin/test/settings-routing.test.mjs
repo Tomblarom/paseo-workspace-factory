@@ -28,10 +28,12 @@ test("advisor classification cannot be combined with a worker or steer order", (
   assert.match(validateFactorySettings(changed).join("\n"), /Advisor profiles cannot also be used/);
 });
 
-test("replacing an unavailable profile keeps its position and refuses a duplicate", () => {
-  const unavailable = { id: "retired" };
-  const current = { agentProfilePriority: { workerPriority: [{ id: "first" }, unavailable, { id: "last" }] } };
-  const changed = editPriority("workerPriority", unavailable, { replaceWith: "new" })(current);
-  assert.deepEqual(profilePriority(changed, "workerPriority"), [{ id: "first" }, { id: "new" }, { id: "last" }]);
-  assert.match(editPriority("workerPriority", unavailable, { replaceWith: "last" })(current), /already in the priority list/);
+test("removing a priority row preserves sensitivity and adding appends", () => {
+  const retired = { id: "retired" };
+  const last = { id: "last" };
+  const current = { agentProfilePriority: { workerPriority: [retired, last] }, sensitiveProfileIds: [retired.id] };
+  const removed = editPriority("workerPriority", retired, "remove")(current);
+  const added = editPriority("workerPriority", { id: "new" }, "add")(removed);
+  assert.deepEqual(profilePriority(added, "workerPriority"), [last, { id: "new" }]);
+  assert.deepEqual(added.sensitiveProfileIds, [retired.id]);
 });

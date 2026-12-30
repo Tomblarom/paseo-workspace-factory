@@ -1,11 +1,11 @@
 import { usePaseo, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { Icon, Modal, ProviderIcon, SettingsAction, SettingsCard, SettingsRow, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { ExternalLink, Icon, Modal, ProviderIcon, SettingsCard, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { profileCatalogLabels, profileCatalogProblem } from "../shared/model-label.js";
 import { nativeProfileProblem, type NativeProfile } from "../shared/native-profiles.js";
-import { profilePriority, type FactorySettingsValues, type ProfileRef } from "../shared/settings-validate.js";
+import { profilePriority, type FactorySettingsValues } from "../shared/settings-validate.js";
 import { providerFamily } from "../shared/quota-engine.mjs";
 import { SettingsSaveError } from "./settings-autosave.js";
 import { editPriority } from "./settings-routing.js";
@@ -39,9 +39,27 @@ function ProfileButton({ theme, icon, label, title, disabled, onPress }: {
   );
 }
 
+// Paseo profiles store editor icon keys and identity color names.
+const PROFILE_ICONS = [
+  "Code", "Terminal", "Bug", "Wrench", "Hammer", "FlaskConical", "TestTube", "Microscope", "Search", "Eye",
+  "Palette", "Feather", "Pencil", "FileText", "BookOpen", "Rocket", "Package", "Boxes", "Server", "Database",
+  "Cpu", "Cloud", "Globe", "GitBranch", "Layers", "Compass", "Brain", "Sparkles", "Shield",
+];
+const PROFILE_COLORS: Readonly<Record<string, readonly [string, string]>> = {
+  violet: ["#6d49b5", "#a392d5"], sky: ["#3d6985", "#6aa6ce"], emerald: ["#3e6e5d", "#6cae96"],
+  orange: ["#845838", "#cc8f64"], pink: ["#974168", "#d87da3"], indigo: ["#5251c2", "#9299d5"],
+  teal: ["#3e6d6c", "#6cacab"], red: ["#9c4243", "#d88381"], amber: ["#716239", "#b29d64"],
+  blue: ["#39649e", "#7ba1d5"],
+};
+
 function RouteIcon({ profile, provider, theme }: { profile?: NativeProfile; provider?: string; theme: Theme }) {
-  const color = profile?.color || theme.colors.foregroundMuted;
-  if (profile?.icon) return <Icon name={profile.icon} size={18} color={color} />;
+  const icon = profile?.icon?.trim() ?? "";
+  const name = icon === "book" ? "BookOpen" : icon === "flask" ? "FlaskConical" : icon.charAt(0).toUpperCase() + icon.slice(1);
+  const tint = profile?.color ?? "";
+  const palette = Object.hasOwn(PROFILE_COLORS, tint) ? PROFILE_COLORS[tint] : undefined;
+  const color = palette?.[theme.appearance === "dark" ? 1 : 0] ??
+    (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(tint) ? tint : theme.colors.foregroundMuted);
+  if (PROFILE_ICONS.includes(name)) return <Icon name={name} size={18} color={color} />;
   return provider ? <ProviderIcon provider={provider} size={18} color={color} />
     : <Icon name="CircleAlert" size={18} color={theme.colors.statusWarning} />;
 }
@@ -56,10 +74,14 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
     queryFn: async () => (await paseo.config.get()).config.agentProfiles ?? [], retry: false });
   const providers = useQuery({ queryKey: ["workspace-factory", "provider-labels", host.id],
     queryFn: () => paseo.providers.snapshot(), retry: false });
-  const [dialog, setDialog] = useState<{ key: Role; ref?: ProfileRef; replace?: boolean } | null>(null);
+  const [addRole, setAddRole] = useState<Role | null>(null);
   const native = catalog.data ?? [];
   const byId = new Map(native.map((profile) => [profile.id, profile]));
   const sensitiveIds = new Set(values.sensitiveProfileIds);
+  const listed = new Set(ROLES.flatMap(([role]) =>
+    profilePriority(values, role).flatMap((ref) => "id" in ref ? [ref.id] : [])));
+  const sensitivityChoices = native.filter(({ id, provider }) =>
+    (listed.has(id) || sensitiveIds.has(id)) && providerFamily(provider) !== "muse");
   const entries = providers.data?.entries;
   const muted = { color: theme.colors.foregroundMuted, fontSize: theme.fontSize?.sm ?? 13 };
   const problem = (profile: NativeProfile | undefined) => catalog.isError
@@ -76,7 +98,10 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
           disabled={catalog.isFetching || providers.isFetching}
           onPress={() => { void catalog.refetch(); void providers.refetch(); }} />
       }>
-        <Text style={[muted, { paddingHorizontal: 4 }]}>Edit profiles in Paseo Settings → Agent Profiles.</Text>
+        <View style={{ ...row, flexWrap: "wrap", gap: 5, paddingHorizontal: 4 }}>
+          <ExternalLink href="paseo://settings/hosts">Open Paseo host settings</ExternalLink>
+          <Text style={muted}>Choose your host → Agent Profiles.</Text>
+        </View>
         {catalog.isError || providers.isError ? (
           <SettingsCard>
             <SettingsRow label={catalog.isError ? "Profiles could not be loaded" : "Provider catalog could not be loaded"}
@@ -91,15 +116,10 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
         const excluded = new Set([key, ...otherRoles].flatMap((other) =>
           profilePriority(values, other).flatMap((ref) => "id" in ref ? [ref.id] : [])));
         const choices = !entries || catalog.isError || providers.isError ? [] : native.filter((profile) => !excluded.has(profile.id) && !problem(profile));
-        const activeDialog = dialog?.key === key ? dialog : null;
-        const target = activeDialog?.ref;
-        const targetProfile = target && "id" in target ? byId.get(target.id) : undefined;
-        const targetName = target ? ("id" in target ? targetProfile?.name || target.id : target.legacy) : null;
-        const choose = activeDialog && (!target || activeDialog.replace);
         return (
           <SettingsSection key={key} title={title} testID={`factory-${key}`} trailing={
             <ProfileButton theme={theme} icon="Plus" title="Add" label={`Add ${role.toLowerCase()} profile`}
-              disabled={!choices.length} onPress={() => setDialog({ key })} />
+              disabled={!choices.length} onPress={() => setAddRole(key)} />
           }>
             <SettingsCard>
               {priority.length ? priority.map((ref, index) => {
@@ -115,41 +135,37 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
                   "legacy" in ref ? "Legacy" : null, sensitive ? "Sensitive" : null,
                 ].filter(Boolean).join(" · ");
                 return (
-                  <View key={JSON.stringify(ref)} style={{ ...row, gap: 9, paddingLeft: 12, paddingRight: 4, paddingVertical: 5 }}>
+                  <View key={JSON.stringify(ref)} style={{ ...row, gap: 7, paddingLeft: 9, paddingRight: 4, paddingVertical: 5 }}>
+                    <Text style={[muted, { minWidth: 17, fontVariant: ["tabular-nums"] }]}>{index + 1}.</Text>
                     <RouteIcon profile={profile} provider={identity?.provider} theme={theme} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2, paddingVertical: 3 }}>
                       <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "500" }}>{name}</Text>
                       {hint ? <Text style={muted}>{hint}</Text> : null}
                       {warning ? <Text style={[muted, { color: theme.colors.statusWarning }]}>{warning}</Text> : null}
-                      {warning && choices.length && catalog.data && !catalog.isError ? (
-                        <Pressable accessibilityRole="button" accessibilityLabel={`Replace ${name}`}
-                          onPress={() => setDialog({ key, ref, replace: true })} style={{ alignSelf: "flex-start", minHeight: 36, justifyContent: "center" }}>
-                          <Text style={[muted, { color: theme.colors.foreground, textDecorationLine: "underline" }]}>Replace profile</Text>
-                        </Pressable>
-                      ) : null}
                     </View>
                     <View style={row}>
                       <ProfileButton theme={theme} icon="ChevronUp" label={`Move ${name} up`} disabled={index === 0}
                         onPress={() => save(title, editPriority(key, ref, "up"))} />
                       <ProfileButton theme={theme} icon="ChevronDown" label={`Move ${name} down`} disabled={index === priority.length - 1}
                         onPress={() => save(title, editPriority(key, ref, "down"))} />
-                      <ProfileButton theme={theme} icon="Ellipsis" label={`Options for ${name}`} onPress={() => setDialog({ key, ref })} />
+                      <ProfileButton theme={theme} icon="X" label={`Remove ${name} from ${role.toLowerCase()} priority`}
+                        onPress={() => save(title, editPriority(key, ref, "remove"))} />
                     </View>
                   </View>
                 );
               }) : <SettingsRow label={catalog.isPending ? "Loading profiles…" : "No profiles in this list"} />}
               <SettingsSaveError error={errors[title]} />
             </SettingsCard>
-            {activeDialog ? (
-              <Modal open title={targetName ? (choose ? `Replace ${targetName}` : targetName) : `Add ${role.toLowerCase()} profile`}
-                onOpenChange={(open) => { if (!open) setDialog(null); }}>
+            {addRole === key ? (
+              <Modal open title={`Add ${role.toLowerCase()} profile`}
+                onOpenChange={(open) => { if (!open) setAddRole(null); }}>
                 <Modal.Content>
                   <SettingsCard>
-                    {choose ? (choices.length ? choices.map((profile) => (
-                      <Pressable key={profile.id} accessibilityRole="button" accessibilityLabel={`Use ${profileName(profile)}`}
+                    {choices.length ? choices.map((profile) => (
+                      <Pressable key={profile.id} accessibilityRole="button" accessibilityLabel={`Add ${profileName(profile)}`}
                         onPress={() => {
-                          save(title, target ? editPriority(key, target, { replaceWith: profile.id }) : editPriority(key, { id: profile.id }, "add"));
-                          setDialog(null);
+                          save(title, editPriority(key, { id: profile.id }, "add"));
+                          setAddRole(null);
                         }}
                         style={({ pressed }) => ({ ...row, minHeight: 48, padding: 12, gap: 10,
                           backgroundColor: pressed ? theme.colors.surface2 : "transparent" })}>
@@ -159,23 +175,7 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
                           <Text style={muted}>{caption(profile).filter(Boolean).join(" · ")}</Text>
                         </View>
                       </Pressable>
-                    )) : <SettingsRow label="No available profiles" hint="Add or edit a profile in Paseo Settings → Agent Profiles." />) : target ? (
-                      <>
-                        {targetProfile && providerFamily(targetProfile.provider) !== "muse" ? (
-                          <SettingsSwitch label="Sensitive" hint="Only route public technical work to this profile’s provider."
-                            value={sensitiveIds.has(targetProfile.id)}
-                            onValueChange={(marked) => save(title, (current) => ({ ...current, sensitiveProfileIds: marked
-                              ? [...new Set([...(current.sensitiveProfileIds ?? []), targetProfile.id])]
-                              : (current.sensitiveProfileIds ?? []).filter((id) => id !== targetProfile.id) }))} />
-                        ) : null}
-                        {choices.length ? <SettingsAction label="Keep this priority position" actionLabel="Replace"
-                          onPress={() => setDialog({ key, ref: target, replace: true })} /> : null}
-                        <SettingsAction label="Remove from this list" actionLabel="Remove" onPress={() => {
-                          save(title, editPriority(key, target, "remove"));
-                          setDialog(null);
-                        }} />
-                      </>
-                    ) : null}
+                    )) : <SettingsRow label="No available profiles" />}
                   </SettingsCard>
                 </Modal.Content>
               </Modal>
@@ -183,6 +183,29 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
           </SettingsSection>
         );
       })}
+      {sensitivityChoices.length ? (
+        <SettingsSection title="Profile safety">
+          <SettingsCard>
+            <SettingsSelect label="Sensitive profiles" hint="Marked providers handle public technical work only."
+              value="" options={[
+                { label: "Choose…", value: "" },
+                ...sensitivityChoices.map((profile) => ({
+                  label: `${sensitiveIds.has(profile.id) ? "Clear" : "Mark"} ${profileName(profile)}`,
+                  value: profile.id,
+                })),
+              ]}
+              onValueChange={(id) => {
+                if (!id) return;
+                save("Profile safety", (current) => ({
+                  ...current, sensitiveProfileIds: sensitiveIds.has(id)
+                    ? (current.sensitiveProfileIds ?? []).filter((entry) => entry !== id)
+                    : [...new Set([...(current.sensitiveProfileIds ?? []), id])],
+                }));
+              }} />
+            <SettingsSaveError error={errors["Profile safety"]} />
+          </SettingsCard>
+        </SettingsSection>
+      ) : null}
     </>
   );
 }
