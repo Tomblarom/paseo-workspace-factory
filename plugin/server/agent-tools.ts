@@ -67,25 +67,26 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
     }),
     defineAgentTool({
       name: "factory_worker",
-      description: "Pick a worker profile. Include task to start it, or failed and reason to report a failed profile.",
+      description: "Pick a route, or start a worker with task and profile or model (provider/model).",
       input: z.object({ task: text.optional(), profile: text.optional(), title: text.optional(),
-        failed: text.optional(), reason: text.optional() }),
-      async execute({ task, profile, title, failed, reason }, ctx) {
+        failed: text.optional(), reason: text.optional(), model: text.optional() }),
+      async execute({ task, profile, title, failed, reason, model }, ctx) {
         const input = { ...workspace(ctx), agentId: ctx.agent.id, profile };
         if (task) {
           if (failed || reason) throw new Error("Report the failed profile before starting another worker.");
-          const result = await startWorkerRpc({ ...input, task, title, apply: true, callerId: ctx.agent.id }, ctx, loader, delivery);
+          const result = await startWorkerRpc({ ...input, spec: model, task, title, apply: true, callerId: ctx.agent.id }, ctx, loader, delivery);
           return { text: result.text };
         }
+        if (model) throw new Error("Use profile to preview a route or add a task to use model.");
         return { text: (await pickWorker({ ...input, failed, reason }, ctx, loader, delivery)).text };
       },
     }),
     defineAgentTool({
       name: "factory_steer_add",
-      description: "Create a standby in this scope. Omit slot or profile to let Factory choose.",
-      input: z.object({ slot: slot.optional(), profile: text.optional() }),
-      async execute(args, ctx) {
-        const input = { ...workspace(ctx), ...args };
+      description: "Create a standby here. Choose a profile or model (provider/model).",
+      input: z.object({ slot: slot.optional(), profile: text.optional(), model: text.optional() }),
+      async execute({ model, ...args }, ctx) {
+        const input = { ...workspace(ctx), ...args, spec: model };
         const preview = await previewSteerAdd(input, ctx, loader, hostSettings, delivery.getZerosub);
         if (!preview.fingerprint) return { text: preview.text, isError: true };
         const result = await retryOnLockBusy(() => {

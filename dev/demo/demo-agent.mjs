@@ -168,6 +168,8 @@ class Demo {
         blockers: 'none', next: 'wait',
         ...(role === 'c' ? { status: 'done' } : {}),
       }));
+    } else if (text.startsWith('Steer handoff for warehouse') && text.includes('coordinator-assignment')) {
+      await say('Ready to continue from the handover.');
     } else if (role === 'c') {
       const worker = WORKERS.find((item) => text.includes(item.task)) ?? WORKERS[0];
       await say('Working on it.');
@@ -192,7 +194,8 @@ class Demo {
       await say('I reviewed the continuation brief.');
     } else if (text.startsWith('Assignment for ')) {
       const task = text.match(/^task: (.+)$/m)?.[1] ?? 'Assigned work';
-      await say('Assignment received.' + checkpoint({ task, tests: 'scripted', blockers: 'none', next: 'wait' }));
+      await say('Assignment received.' + checkpoint({ task, tests: 'scripted', blockers: 'none', next: 'wait',
+        ...(task === 'coordinator-assignment' ? { status: 'done' } : {}) }));
     } else if (role === 'b') {
       const fields = Object.fromEntries([...text.matchAll(/^(?:> )?(task|tests|blockers|next): (.+)$/gm)]
         .map(([, name, value]) => [name, value]));

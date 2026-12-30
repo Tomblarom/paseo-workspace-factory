@@ -7,7 +7,7 @@ import { hostHome } from './runtime.mjs';
 // Stable identifier of the steer/advisor rule texts: the last line of both
 // texts below and the <id> of the hook's append log line. Bump it with every
 // content change of either text, also before a release, so one id never names two texts. The full line lives here and in the tests only.
-export const ROLE_RULES_ID = 'wsf-role-16';
+export const ROLE_RULES_ID = 'wsf-role-17';
 
 export const STEER_CHECKPOINT_RULE = 'End only the final reply of each turn with one triple-backtick CHECKPOINT block: task:, tests:, blockers:, next: on separate lines. Keep progress updates checkpoint-free.';
 
@@ -20,13 +20,13 @@ export const STEER_ROLE_PROMPT = [
   '- Keep one writer per area and verify worker results before accepting them. Use explicit authorization for pushes, pull requests, forks, archiving and deletion. Archive your own accepted workers under the factory rules.',
   `- ${STEER_CHECKPOINT_RULE}`,
   '- Point CHECKPOINTs and briefs to durable repository files, never to `/tmp`.',
-  'Factory role rules: wsf-role-16',
+  'Factory role rules: wsf-role-17',
 ].join('\n');
 
 export const ADVISOR_ROLE_PROMPT = [
   'You are an advisor steer. Answer explicit questions with read-only analysis. Do not edit, start workers, coordinate or take over.',
   '- Use only sanitized technical context across provider boundaries. Keep personal data, account details and secrets private.',
-  'Factory role rules: wsf-role-16',
+  'Factory role rules: wsf-role-17',
 ].join('\n');
 
 export const WORKER_ROLE_PROMPT = [

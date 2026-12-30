@@ -39,6 +39,9 @@ const provider = (key, label, model, modelLabel) => ({
   models: [{ id: model, label: modelLabel, isDefault: true,
     thinkingOptions: [{ id: 'focused', label: 'Focused' }] }],
 });
+const demoWorker = provider('c', 'Demo C', 'fast', 'Fast');
+demoWorker.models.push({ id: 'gpt-6-fixture', label: 'Recoverable sample', isDefault: false,
+  thinkingOptions: demoWorker.models[0].thinkingOptions });
 const model = 'gpt-6.2-sol';
 /** Codex homes of the two signed-in subscriptions on this host. */
 function loginHome(name) {
@@ -69,6 +72,8 @@ const profiles = {
   backup: real ? profile('demo-sub5', model, 'Backup') : profile('demo-b', 'max', 'Backup'),
   helper: real ? profile('demo-sub5', model, 'Helper') : profile('demo-c', 'fast', 'Helper'),
   scripted: { ...profile('demo-c', 'fast', 'Scripted'), systemPrompt: 'Use the sample storefront vocabulary.' },
+  nested: profile('demo-local', 'demo-local/some-model', 'Nested model'),
+  recoverable: profile('demo-c', 'gpt-6-fixture', 'Recoverable sample'),
   review: profile('muse', 'review', 'Review'),
   notes: profile('demo-a', 'large', 'Notes'),
   tasks: profile('demo-c', 'fast', 'Tasks'),
@@ -119,7 +124,8 @@ json(join(root, 'daemon/config.json'), {
       ...off,
       'demo-a': provider('a', 'Demo A', 'large', 'Large'),
       'demo-b': provider('b', 'Demo B', 'max', 'Max'),
-      'demo-c': provider('c', 'Demo C', 'fast', 'Fast'),
+      'demo-c': demoWorker,
+      'demo-local': provider('c', 'Demo Local', 'demo-local/some-model', 'Sample model'),
       'no-tools': { ...provider('c', 'Restricted tools', 'fast', 'Fast'), paseoTools: { enabled: false } },
       ...(real ? {
         'demo-sub7': codex(7, loginHome('DEMO_CODEX_HOME_7')),

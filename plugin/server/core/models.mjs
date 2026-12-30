@@ -194,6 +194,29 @@ export function resolveWorkerPick(config, providerEntries, opts = {}) {
   return resolveProfile(config, providerEntries, workerPriority(config), { role: 'worker', ...opts });
 }
 
+export function workerListRows(config, providerEntries, selection, options = null) {
+  const priority = workerPriority(config);
+  const skipByName = new Map((selection?.skipped ?? []).map((s) => [s?.name, s?.reason]));
+  const chosen = selection?.profile?.name ?? null;
+  const problems = validateProfilesAgainstCatalog(config, providerEntries, priority);
+  return priority.map((name, index) => {
+    const entry = config?.profiles?.[name];
+    const fallback = options && chosen !== name && !skipByName.has(name)
+      ? resolveProfile(config, providerEntries, [name], options).skipped[0]?.reason : null;
+    const skipReason = skipByName.get(name) ?? fallback ?? null;
+    const catalogIssues = problems[name] ?? [];
+    return {
+      position: index + 1, profile: profileLabel(config, name),
+      provider: entry?.provider ?? '?', model: entry?.model ?? '?',
+      advisor: isAdvisorProfile(config, name),
+      sensitive: isSensitiveProfile(config, name) || providerIsSensitive(config, entry?.provider),
+      startable: !skipReason && catalogIssues.length === 0,
+      issues: skipReason ? [skipReason] : [...catalogIssues],
+      chosen: chosen === name,
+    };
+  });
+}
+
 /** Resolve a creation route from host priorities or one explicit profile. */
 export function resolveSteerAdd(config, providerEntries, {
   profile = null, slot = null, accountId = null, advisorSlot = false, usedProfiles = [], repoPublic = null,

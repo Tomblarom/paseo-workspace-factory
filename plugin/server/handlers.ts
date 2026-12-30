@@ -58,7 +58,7 @@ import {
   storeAuthorization,
   withApplyLock,
 } from "./core/apply.mjs";
-import { AssignRefused, assignScope } from "./core/assign.mjs";
+import { AssignRefused, assignmentCheckpointHash, assignScope, saveAssignmentPreview, withAssignmentConfirmation } from "./core/assign.mjs";
 import { activeMarker, activeScopeHolder, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords, scopeHolderAliases } from "./core/discovery.mjs";
 import { collectCleanupCandidates } from "./core/cleanup.mjs";
 import { isAdvisorSteer, providerIsSensitive, workerPriority } from "./core/config.mjs";
@@ -66,7 +66,7 @@ import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs"
 import { createRunner } from "./core/factory.mjs";
 import { createGh } from "./core/github.mjs";
 import { createGit } from "./core/local.mjs";
-import { buildCandidate, flagValue, formatCatalog, parseProviderModel, projectPermissionMode, resolveProfile, resolveWorkerPick, workerModelLine } from "./core/models.mjs";
+import { buildCandidate, flagValue, formatCatalog, parseProviderModel, projectPermissionMode, resolveProfile, resolveWorkerPick, workerListRows, workerModelLine } from "./core/models.mjs";
 import { QUOTA_DEFAULTS, readProfileHealth, storeProfileFailure } from "./core/quota.mjs";
 import { applySteerAdd, formatSteerAddPreview, planSteerAdd } from "./core/steer-add.mjs";
 import { planHash, WORKSPACE_REGISTRATION } from "./core/planner.mjs";
@@ -85,6 +85,7 @@ import {
   parentOf,
   readPaseoAgents,
   readPaseoState,
+  readPaseoWorkspaces,
 } from "./core/paseo.mjs";
 import { runtime } from "./core/runtime.mjs";
 import { applyResume } from "./resume-apply.js";
@@ -361,7 +362,7 @@ export function createResumeBriefBuilder(loader: ConfigLoader, quotaSource: Quot
 
 export async function applyResumeRpc(
   input: RpcInput<typeof factoryResumeApply>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   extra?: SteerDeliveryDeps,
 ): Promise<any> {
@@ -1400,7 +1401,7 @@ export async function getModelsCatalog(
 
 export async function getWorkers(
   input: RpcInput<typeof factoryWorkers>,
-  { paseo }: PluginHandlerContext,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
 ): Promise<any> {
   const { discovery, scope, deprecatedAlias, status } = await discoverOne(
@@ -1603,6 +1604,31 @@ export async function pickWorker(
   };
 }
 
+export async function listWorkersModels(
+  input: Pick<RpcInput<typeof factoryWorkerPick>, "repo" | "workspaceId">,
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
+  loader: ConfigLoader,
+  extra?: ZerosubHandlerExtra,
+): Promise<any> {
+  const { config, entries, repoPublic, selection, options } = await resolveWorkerSelection(paseo, loader, input, extra);
+  const rows: any[] = (workerListRows as any)(config, entries, selection, options);
+  const priority: string[] = (workerPriority as any)(config).map((key: string) => profileLabel(config, key));
+  const lines = [`Worker priority (default "${priority[0] ?? "-"}", → currently picked):`];
+  for (const row of rows) {
+    const tags = `${row.advisor ? " [advisor]" : ""}${row.sensitive ? " [sensitive]" : ""}`;
+    lines.push(`${row.chosen ? "→" : " "} ${row.position}. ${row.profile}${tags} ${row.startable ? "✓" : "✗"} ${row.provider}/${row.model}${row.startable ? "" : ` (${row.issues.join("; ")})`}`);
+  }
+  if (!rows.length) lines.push("(no worker profiles configured)");
+  return {
+    defaultProfile: priority[0] ?? null,
+    priority,
+    chosen: selection.profile ? profileLabel(config, selection.profile.name) : null,
+    repoPublic,
+    entries: rows,
+    text: lines.join("\n"),
+  };
+}
+
 function projectModeHolder(discovery: any, status: any) {
   const holder = activeScopeHolder(liveSlotHolders(status.steers, status.state?.activeSteer), status.state);
   return discovery.agents?.find((agent: any) => agent.id === holder?.id) ?? null;
@@ -1706,12 +1732,13 @@ function formatDrainText(result: any): string {
   return lines.join("\n");
 }
 
-function activeCallerAuthority(snapshot: any, callerId: string | null | undefined, action: "assign" | "switch") {
+function activeCallerAuthority(snapshot: any, callerId: string | null | undefined, action: "assign" | "switch" | "coordinate") {
   if (!callerId) return null;
   const caller = (snapshot.agents ?? []).find((agent: any) => agent.id === callerId);
   const source = (listScopes(snapshot) as any[]).find((item: any) => item.workspaceId === caller?.workspaceId);
   const sourceState = source?.workspace?.metadata?.[METADATA_KEY];
-  const hint = action === "switch" ? "Run switch from the active steer or an authorized domain/hub steer." : "Run assign from the active steer of an enrolled scope.";
+  const hint = action === "switch" ? "Run switch from the active steer or an authorized domain/hub steer." :
+    action === "assign" ? "Run assign from the active steer of an enrolled scope." : "Run this tool from the active coordinator.";
   const fail = (message: string): never => {
     if (action === "assign") throw new AssignRefused(message);
     throw new Error(message);
@@ -1736,6 +1763,30 @@ function activeCallerAuthority(snapshot: any, callerId: string | null | undefine
 
 function assignmentRequester(snapshot: any, callerId: string | null | undefined) {
   return activeCallerAuthority(snapshot, callerId, "assign");
+}
+
+function coordinatesScope(source: any, target: any) {
+  return source.workspaceId === target.workspaceId || source.kind === "hub" || sameScopeId(target.domain, source.id);
+}
+
+export async function hasCoordinatorTools(paseo: PluginHandlerContext["paseo"], workspaceId: string) {
+  const scopes = listScopes({ workspaces: await readPaseoWorkspaces(paseo) });
+  const source = scopes.find((scope) => scope.workspaceId === workspaceId);
+  return !!source && (source.kind === "hub" || scopes.some((scope) => sameScopeId(scope.domain, source.id)));
+}
+
+export async function coordinatorScope(paseo: PluginHandlerContext["paseo"], callerId: string, address: string, observedSnapshot?: any) {
+  const snapshot = observedSnapshot ?? await readPaseoState(paseo);
+  const authority = activeCallerAuthority(snapshot, callerId, "coordinate")!;
+  const scopes = listScopes(snapshot);
+  const source = scopes.find(({ workspaceId }) => workspaceId === authority.workspaceId)!;
+  const resolved = (resolveTargetEntry(address, snapshot) as any).scope;
+  if (!resolved || !coordinatesScope(source, resolved)) throw new Error("This scope is outside your hub or domain authority.");
+  const target = scopes.find(({ workspaceId }) => workspaceId === resolved.workspaceId)!;
+  const state = target.workspace.metadata[METADATA_KEY];
+  const holder = () => scopeHolder({ agents: snapshot.agents, workspaceId: target.workspaceId, scopeId: target.id,
+    slot: state.activeSteer, aliases: scopeHolderAliases(target), state, allowVacant: true });
+  return { authority, source, target, holder, scopes: scopes.filter((scope) => coordinatesScope(source, scope)) };
 }
 
 async function prepareAssign(input: RpcInput<typeof factoryAssignPreview>, paseo: any, loader: ConfigLoader, extra?: ZerosubHandlerExtra) {
@@ -1770,12 +1821,20 @@ async function prepareAssign(input: RpcInput<typeof factoryAssignPreview>, paseo
 }
 
 export async function previewAssign(
-  input: RpcInput<typeof factoryAssignPreview>,
+  input: RpcInput<typeof factoryAssignPreview> & { save?: { send: boolean } },
   { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
-  const { dry, fingerprint, deprecatedAlias, scope } = await prepareAssign(input, paseo, loader, extra);
+  const { options: { discovery }, dry, fingerprint, requester, deprecatedAlias, scope } = await prepareAssign(input, paseo, loader, extra);
+  const confirmationHash = input.save ? saveAssignmentPreview({
+    workspaceId: discovery.mainWorkspace.id,
+    checkpointHash: assignmentCheckpointHash(discovery.mainWorkspace.metadata),
+    callerId: input.callerId ?? null,
+    requester,
+    send: input.save.send,
+    preview: dry,
+  }) : undefined;
   return {
     scope: dry.scope,
     epoch: dry.epoch,
@@ -1793,8 +1852,41 @@ export async function previewAssign(
     deliveryError: null,
     deprecatedAlias,
     scopeInfo: scope,
+    ...(input.save ? { confirmationHash, send: input.save.send } : {}),
     fingerprint,
   };
+}
+
+export async function confirmAssign(
+  input: { hash: string; callerId: string },
+  { paseo }: Pick<PluginHandlerContext, "paseo">,
+  loader: ConfigLoader,
+): Promise<any> {
+  await loader.loadEffectiveConfig(); // initialize the runtime path before looking up the saved preview
+  return withAssignmentConfirmation({
+    hash: input.hash,
+    callerId: input.callerId,
+    apply: async (saved: any, consume: () => void) => {
+      const { config, discovery, snapshot } = await discoverOne(paseo, loader, undefined, saved.workspaceId);
+      await coordinatorScope(paseo, saved.callerId, `workspace:${saved.workspaceId}`, snapshot);
+      if (!isDeepStrictEqual(assignmentRequester(snapshot, saved.callerId), saved.requester)) {
+        throw new Error("Assignment requester changed since the preview; run a new preview");
+      }
+      return (assignScope as any)({
+        client: paseo,
+        discovery,
+        config,
+        ...saved.preview.fields,
+        apply: true,
+        send: saved.send,
+        assignedBy: saved.callerId,
+        requester: saved.requester,
+        reportTo: saved.preview.reportTo,
+        admitTarget: (agent: any) => readPrivacyAdmission(agent, { paseo, getConfig: () => loader.loadEffectiveConfig() }, saved.workspaceId),
+        confirmation: { ...saved, consume },
+      });
+    },
+  });
 }
 
 export async function applyAssign(

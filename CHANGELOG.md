@@ -5,6 +5,8 @@
 - Factory steers and workers use scoped Paseo tools. The Factory panel
   shows when the provider disables them. The packaged terminal command and
   manual worker-register pruning are removed.
+- Hub and domain steers use a coordinator toolset for cross-scope inspection,
+  confirmed assignment, worker recovery and handover.
 - Use native Paseo agent profiles for steer, worker and advisor routing. Factory keeps role order and sensitivity, and resolves profile IDs against Paseo for each operation.
 - Keep existing legacy routes during migration. Replace them in Factory settings as you add native profiles. Back up the Factory settings before upgrading so the previous version can load them again.
 - Remove the Factory profile editor and the profile mutation commands. Edit launch settings in Paseo and priorities in Factory.

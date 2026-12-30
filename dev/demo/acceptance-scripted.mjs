@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -444,6 +444,117 @@ async function agentToolRouting() {
   return `MCP steer and worker round trips complete. Serialized schemas: steer ${bytes(checked.tools)} B, worker ${bytes(workerCheck.tools)} B`;
 }
 
+async function coordinatorRouting() {
+  await available('demo-local');
+  const directory = join(root, 'coordination');
+  mkdirSync(directory);
+  const workspace = await paseo('workspace', 'create', '--isolation', 'local', '--path', directory, '--title', 'Main');
+  const workspaceId = workspace.id ?? workspace.workspaceId;
+  const created = await paseo('run', '--workspace', workspaceId, '--provider', 'demo-a/large', '--title', 'Steer A', '--no-wait', 'QA: primer hub');
+  const coordinator = created.id ?? created.agentId;
+  assert.ok(coordinator, JSON.stringify(created));
+  await done(coordinator);
+  assert.deepEqual((await toolProbe(coordinator, 'before-coordinator-adoption')).tools, []);
+  await done(coordinator);
+  const plan = await call('factory.plan', { hub: [`workspace:${workspaceId}`], adopt: { A: coordinator } });
+  assert.equal(plan.plans[0].status, 'pending', JSON.stringify(plan.plans[0].conflicts));
+  assert.equal((await call('factory.apply', { hash: plan.hash })).report[0].status, 'complete');
+  assert.equal((await scope('hub')).state.activeAgentId, coordinator);
+  await close();
+  await demo('paseo', 'plugin', 'reload', 'workspace-factory');
+
+  async function probe(marker, calls, expectedErrors = []) {
+    const result = await toolProbe(coordinator, `coord-${marker}`, calls);
+    for (const [index, call] of result.results.entries()) {
+      assert.equal(call.isError, expectedErrors.includes(index), `${call.name}: ${call.text}`);
+    }
+    await done(coordinator);
+    return result;
+  }
+  const target = { scope: other };
+  const model = 'demo-local/some-model';
+  const spec = `demo-local/${model}`;
+  await setting('factory-config', (values) => ({ ...values, agentProfilePriority: {
+    ...values.agentProfilePriority, workerPriority: [{ id: 'nested' }, ...values.agentProfilePriority.workerPriority],
+  } }));
+  await send(second, 'QA: done coordinator-checkpoint');
+  await done(second);
+  const initial = await probe('reads', [
+    ['factory_scopes', {}], ['factory_status', target], ['factory_status', { ...target, json: true }],
+    ['factory_workers', target], ['factory_resume', target], ['factory_worker', { ...target, list: true }],
+    ['factory_worker', { ...target, profile: 'id:nested' }], ['factory_checkpoint', { ...target, fromAgent: second }],
+  ]);
+  assert.equal(initial.tools.length, 9);
+  assert.match(initial.results[0].text, /warehouse \(dir\)/);
+  assert.match(initial.results[1].text, /warehouse/);
+  const readStatus = JSON.parse(initial.results[2].text);
+  assert.equal(readStatus.workspace.id, extra);
+  assert.match(initial.results[4].text, /Resume brief for warehouse/);
+  assert.match(initial.results[5].text, /Worker priority/);
+  assert.ok(initial.results[6].text.includes(spec));
+  assert.equal((await scope(other)).checkpoint.task, 'coordinator-checkpoint');
+
+  const assignment = { ...target, to: readStatus.state.activeSteer, expectEpoch: readStatus.state.epoch, task: 'coordinator-assignment' };
+  const preview = await probe('assign-preview', [
+    ['factory_assign', { ...assignment, to: 'Z' }], ['factory_assign', { ...assignment, expectEpoch: assignment.expectEpoch + 1 }],
+    ['factory_assign', assignment],
+  ], [0, 1]);
+  assert.match(preview.results[0].text, /not active/i);
+  assert.match(preview.results[1].text, /epoch/i);
+  assert.equal((await scope(other)).checkpoint.task, 'coordinator-checkpoint');
+  const confirm = preview.results[2].text.match(/Confirm with ([\da-f]{16})/)?.[1];
+  assert.ok(confirm);
+  const confirmed = await probe('assign-confirm', [['factory_assign', { confirm }], ['factory_assign', { confirm }]], [1]);
+  assert.match(confirmed.results[1].text, /already used/i);
+  await eventually('Assignment report did not reach the hub', async () =>
+    (await metadata(extra))['wsf.assignment']?.reportedAt && (await logs(coordinator)).items.some(
+      ({ type, text }) => type === 'user_message' && text.includes('coordinator-assignment') && !text.startsWith('QA:')));
+  await done(second);
+
+  await probe('create', [
+    ['factory_worker', { ...target, profile: 'id:nested', title: 'Sample profile worker', task: 'QA: done coord-profile-worker' }],
+    ['factory_worker', { ...target, model: spec, title: 'Sample explicit worker', task: 'QA: hold coord-explicit-worker' }],
+    ['factory_worker', { ...target, profile: 'id:recoverable', title: 'Sample recovery worker', task: 'QA: hold coord-resume-worker' }],
+    ['factory_steer_add', { ...target, slot: 'D', profile: 'id:nested' }],
+    ['factory_steer_add', { ...target, slot: 'E', model: spec }],
+  ]);
+  const register = (await metadata(extra))['wsf.workers'];
+  const explicitWorker = Object.keys(register).find((id) => register[id].task?.includes('coord-explicit-worker'));
+  const profileWorker = Object.keys(register).find((id) => register[id].task?.includes('coord-profile-worker'));
+  const recoveryWorker = Object.keys(register).find((id) => register[id].task?.includes('coord-resume-worker'));
+  assert.ok(explicitWorker && profileWorker && recoveryWorker);
+  for (const id of [explicitWorker, profileWorker]) {
+    const value = await agent(id);
+    assert.equal(value.model, model);
+    assert.equal(value.labels['wsf.owner'], readStatus.state.activeSteer);
+  }
+  const beforeHandoff = await scope(other);
+  for (const slot of ['D', 'E']) assert.equal(beforeHandoff.steers.find((steer) => steer.slot === slot).model, model);
+  const workerBrief = await probe('worker-brief', [
+    ['factory_workers', target], ['factory_resume', { ...target, agent: explicitWorker }],
+  ]);
+  assert.match(workerBrief.results[0].text, /coord-explicit-worker/);
+  assert.match(workerBrief.results[1].text, /coord-explicit-worker/);
+
+  await done(second);
+  const backup = beforeHandoff.steers.find(({ slot }) => slot === 'D');
+  await probe('switch', [['factory_handover', { ...target, agent: backup.id }]]);
+  const switched = await scope(other);
+  assert.equal(switched.state.activeAgentId, backup.id);
+  assert.equal(switched.state.epoch, beforeHandoff.state.epoch + 1);
+  assert.equal((await agent(explicitWorker)).labels['wsf.owner'], 'D');
+  await eventually('The handover lost the slash-qualified model', async () => (await logs(backup.id)).items.some(
+    ({ type, text }) => type === 'user_message' && text.startsWith('Steer handoff for warehouse') && text.includes(spec)));
+  await paseo('stop', recoveryWorker);
+  await whenWorker(recoveryWorker, 'interrupted', extra);
+  release('coord-resume-worker');
+  await probe('worker-resume', [['factory_resume', { ...target, agent: recoveryWorker, resume: true }]]);
+  await whenWorker(recoveryWorker, 'done', extra);
+  release('coord-explicit-worker');
+  await whenWorker(explicitWorker, 'done', extra);
+  return `Adopted coordinator exercised every cross-scope command, including confirmation, remote worker recovery and handover. Schema: ${Buffer.byteLength(JSON.stringify(initial.tools))} B`;
+}
+
 const cases = {
   t: agentToolRouting,
   p: profileRouting,
@@ -457,6 +568,7 @@ const cases = {
   'f/retry': workerRetry,
   d: quota,
   'd/reset': resumeAfterQuotaReset,
+  x: coordinatorRouting,
   j: uninstall,
 };
 const selected = process.argv.slice(2);

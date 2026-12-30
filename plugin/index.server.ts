@@ -1,5 +1,6 @@
 import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { createFactoryTools } from "./server/agent-tools.js";
+import { createCoordinatorTools } from "./server/coordinator-tools.js";
 import { createConfigLoader } from "./server/config.js";
 import { registerPromptSettings } from "./server/prompt-settings.js";
 import {
@@ -18,6 +19,7 @@ import {
   getPlan,
   getResume,
   getScopeCandidates,
+  hasCoordinatorTools,
   getScopes,
   getStatus,
   getWorkers,
@@ -151,6 +153,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     },
   };
   const factoryTools = createFactoryTools(loader, hostSettings, delivery);
+  const coordinatorTools = createCoordinatorTools(loader, hostSettings, delivery);
   const unavailableTools = new Set<string>();
   const attachTools = (request: PluginSessionOpenRequest, tools: typeof factoryTools.steer) => {
     const available = request.capabilities?.tools
@@ -326,8 +329,11 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     if (!text) return;
     const shortId = (shortHolderId as unknown as (id: unknown) => string)(request.agentId);
     console.log(`[factory] role prompt ${ROLE_RULES_ID} appended: agent ${shortId}, reason ${request.reason}, role ${isAdvisor ? "advisor" : "steer"}`);
-    const attached = identity && !isAdvisor ? attachTools(request, factoryTools.steer) : request;
+    const coordinator = !!identity && !isAdvisor && !!request.workspaceId &&
+      await hasCoordinatorTools(context.paseo, request.workspaceId).catch(() => false);
+    const attached = identity && !isAdvisor ? attachTools(request, coordinator ? coordinatorTools : factoryTools.steer) : request;
     const guidance = identity && !isAdvisor && unavailableTools.has(request.agentId) ? [toolsUnavailablePrompt] : [];
+    if (coordinator) guidance.push("Use factory_scopes to find the scopes you coordinate. Pass scope to operate across workspaces. Preview with factory_assign, then confirm using its receipt.");
     return { ...attached, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}),
       appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...guidance, text] };
   });

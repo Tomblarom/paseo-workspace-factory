@@ -170,8 +170,8 @@ pause control.
 
 ## Agent tools
 
-Paseo attaches tools to interactive Factory steers and workers. A coordinating
-steer gets seven tools, and workers get their own resume tool. Advisors and
+Paseo attaches seven tools to a scope steer, nine to a hub or domain
+coordinator, and one to a worker. Advisors and
 unrelated chats use their existing Paseo tools. The Factory panel shows a
 warning when Paseo disables a Factory agent’s tools. Enable tools for the
 provider in Paseo or use the Factory panel and composer yourself.
@@ -187,38 +187,70 @@ provider in Paseo or use the Factory panel and composer yourself.
 | `worker pick`, `worker start` | `factory_worker` without or with a task |
 | `worker list`, `steer add` | `/factory worker list` for priority order, `factory_steer_add` or **Add Steer** for creation |
 | `plan --adopt … --detach` | `/factory plan`; confirm the plan in Paseo |
-| `workers --prune`, `assign --confirm <hash>`, `--help` | Manual register pruning and terminal confirmations removed. Composer help is available under `/factory`. |
+| `workers --prune`, `--help` | Manual register pruning removed. Composer help is available under `/factory`. |
 
 A handover requested by the current steer during its turn can wait for that
 turn's verified checkpoint and idle state. Use `factory_status` to check the
 queue or confirm the new active holder. A standby that takes over its own
 slot receives its continuation brief as the tool result.
 
-An agent outside Factory can draft a task for you. Submit `/factory assign
-<scope> --task "…"` in the composer, then confirm the destination and task in
-the panel. You can read the reply in the destination steer’s chat. If an active
-steer assigns the task through `factory_assign`, Factory sends that steer the report.
+### Coordinating from another project
+
+Enroll the other project as a hub with `/factory plan --hub workspace:<id>`
+and confirm the plan. To keep an existing coordinator tab, title it `Steer A`
+and include `--adopt A=<agent-id>` in the plan. A domain can instead coordinate
+its child scopes. Paseo attaches the coordinator toolset to the enrolled
+steers when they open. Remote operations require the source to be the active
+coordinator. Remote worker creation uses the destination's active steer as its
+parent. A regular outside chat can draft a task for you to confirm in the
+composer with `/factory assign <scope> --task "…"`.
+
+| Coordinator's previous command | Tool in the coordinator tab |
+| --- | --- |
+| `status <scope> [--json]` | `factory_status` with `scope` and optional `json: true` |
+| `workers <scope>`, `scopes`, `status --domain` | `factory_workers` with `scope`, or `factory_scopes` with optional `domain` |
+| `worker pick/list/start <scope>` | `factory_worker` with `scope`, then `profile`, `list: true` or `task` as needed |
+| `assign <scope> --to <slot> --expect-epoch <n>`, `assign --confirm <hash>` | `factory_assign` with `scope`, `task`, `to` and `expectEpoch`, then call again with only `confirm`. The receipt belongs to the requesting tab and can be used once. |
+| `checkpoint <scope> --from-agent <id>` | `factory_checkpoint` with `scope` and `fromAgent` pointing to the active steer |
+| `resume <scope> [--agent <id>] [--apply]` | `factory_resume` with `scope`, optional `agent`, and `resume: true` to continue an interrupted worker |
+| `switch <scope> --to <slot>` or `--to-agent <id>` | `factory_handover` with `scope` and either `to` or `agent` |
+| `steer add <scope>` | `factory_steer_add` with `scope` and the desired `slot` and route |
+
+For worker start and steer creation, pass a profile or `model` in
+`provider/model` format. A model ID can contain slashes. For example,
+`demo-local/demo-local/some-model` selects provider `demo-local` and model
+`demo-local/some-model`.
 
 ### Tool rollout for running scopes
 
-1. Run `dev/demo/acceptance tools-real` on a dedicated Paseo 0.23.0 daemon
-   with the Codex route you plan to use. Back up the current plugin and
-   settings as described under [Upgrade and rollback](#upgrade-and-rollback).
+1. The native-profile build can ship independently. Run the Codex
+   `dev/demo/acceptance tools-real` case and the cross-scope
+   `dev/demo/acceptance scripted x` case on dedicated Paseo 0.23.0 daemons.
+   Verify tool delivery for the production coordinator's Claude route on an
+   isolated daemon, then walk through every operation in the coordinator
+   table from its own tab. Keep the live CLI-bearing build until every
+   replacement is verified. Back up the current plugin and settings as
+   described under [Upgrade and rollback](#upgrade-and-rollback).
 2. Pause Factory supervision. Save a checkpoint for each active steer,
    let turns and provider-owned background jobs finish, and resolve pending
-   handovers. Remove obsolete terminal instructions from managed projects.
+   handovers and assignment confirmations. Enroll the authorized outside coordinator while its CLI still
+   works. Record which project scopes it must reach.
 3. Replace the whole installed plugin directory with the tool-enabled transitional build
    `7de3cab` and run `paseo plugin reload workspace-factory` against that
    daemon. This build still ships the terminal entry point. Send a short
    instruction in each returning tab to use Factory tools. Verify
    `factory_status` from the steer and `factory_resume` from the worker on
    the routes used by those tabs. Check the Factory panel for restrictions.
+   This transitional build checks the base tools. The coordinator toolset
+   must already have passed the separate demo in step 1.
 4. At another idle boundary, replace that directory with the plugin-only build
    and reload again. Paseo can refresh a live MCP tool list on its next access.
    The next prompt after the turn and background work finish reopens a session
    whose launch instructions or tools changed. Tell returning agents to use
-   the tools even if their saved instructions mention the old command. For a
-   route that cannot use them, complete the work in the panel. Unpause once
+   the tools and update obsolete terminal instructions in managed projects.
+   Verify the nine tools in the Claude coordinator tab before unpausing. If
+   the coordinator cannot use a required tool, roll back while paused. For
+   other routes that cannot use their tools, use the panel. Unpause once
    each continuing route has a working procedure. If a steer needs to start
    workers and its provider cannot use the tools, hand over to a tool-enabled
    standby before removing the old package.

@@ -49,8 +49,11 @@ pills, and settings. The server entry binds the same RPC contracts to handlers,
 native hooks and subscriptions. At interactive agent open, the server attaches a small
 native tool set for the Factory role and binds each invocation to the agent
 and workspace. The same RPC handlers enforce authority, freshness and privacy
-for the composer, panel and tools. Provider restrictions apply through
-Paseo’s tool policy. [Agent tools](configuration.md#agent-tools)
+for the composer, panel and tools. Hub and domain steers receive the coordinator
+toolset. It resolves remote scopes from live Paseo state and requires the source
+steer to be active. A confirmed assignment binds the preview to the requesting
+tab, destination holder, epoch and checkpoint. Provider restrictions apply
+through Paseo’s tool policy. [Agent tools](configuration.md#agent-tools)
 
 Paseo hosts the settings documents. The Factory package also holds local plan
 authorizations, journals, locks, boot markers and the optional efficiency ledger.

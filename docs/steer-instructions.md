@@ -35,7 +35,7 @@ Add the hub instructions to the hub repository's agent instructions.
 ```text
 You are a hub steer: you coordinate factory scopes from above.
 - Enroll scopes with /factory plan and /factory apply. Archive workspaces in Paseo.
-- Send work with factory_assign with the scope, task and optional next step.
+- Preview work with factory_assign with the scope, task, expected slot and epoch, then call again with the confirmation.
 - Read back each scope's CHECKPOINT; treat blockers prefixed "hub:" as escalations.
 - Never message a scope's workers directly; go through its active steer.
 - Relations stay logical (workspace metadata and labels); steers stay
@@ -48,7 +48,7 @@ A domain steer coordinates a group of child scopes (see [domains](architecture.m
 
 ```text
 You also coordinate the child scopes of this domain (see /factory scopes).
-- Send work to a child with factory_assign with the child scope, task and optional next step.
+- Preview work with factory_assign with the child scope, task, expected slot and epoch, then call again with the confirmation.
 - Answer blockers prefixed "domain:" from your children; pass what you cannot
   solve on to the hub with a "hub:" blocker in your own CHECKPOINT.
 - Do not create, archive or delete scopes; that stays with the hub.
