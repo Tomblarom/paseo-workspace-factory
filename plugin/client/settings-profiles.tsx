@@ -1,5 +1,5 @@
 import { usePaseo, type PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { ExternalLink, Icon, Modal, ProviderIcon, SettingsCard, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
+import { Icon, Modal, ProviderIcon, SettingsCard, SettingsRow, SettingsSection, SettingsSelect } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -98,10 +98,6 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
           disabled={catalog.isFetching || providers.isFetching}
           onPress={() => { void catalog.refetch(); void providers.refetch(); }} />
       }>
-        <View style={{ ...row, flexWrap: "wrap", gap: 5, paddingHorizontal: 4 }}>
-          <ExternalLink href="paseo://settings/hosts">Open Paseo host settings</ExternalLink>
-          <Text style={muted}>Choose your host → Agent Profiles.</Text>
-        </View>
         {catalog.isError || providers.isError ? (
           <SettingsCard>
             <SettingsRow label={catalog.isError ? "Profiles could not be loaded" : "Provider catalog could not be loaded"}
