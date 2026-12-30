@@ -1,20 +1,16 @@
 // Scripted ACP agent. It uses no model: each role answers with fixed text, and the
-// coordinator starts its workers through the real factory CLI.
+// coordinator starts its workers through the native Factory tool.
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 
 const { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } = await import(pathToFileURL(process.env.DEMO_ACP_SDK));
 const role = process.argv[2];
 const root = process.env.DEMO_ROOT;
-const factory = join(root, 'plugin/cli.mjs');
-const exec = promisify(execFile);
 const require = createRequire(process.env.DEMO_PASEO_CLI);
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
@@ -88,12 +84,22 @@ class Demo {
         await sleep(25);
       }
     };
-    const run = async (title, args) => {
+    const run = async (title, name, args) => {
       const toolCallId = `call-${++calls}`;
       await update({ sessionUpdate: 'tool_call', toolCallId, title, kind: 'execute', status: 'in_progress' });
       let output; let status = 'completed';
-      try { output = (await exec(process.execPath, [factory, ...args], { timeout: 120_000 })).stdout; }
-      catch (error) { output = String(error.stderr || error.message); status = 'failed'; }
+      const client = await factoryClient(this.servers);
+      try {
+        assert.ok(client, 'Paseo did not attach its MCP server');
+        const result = await client.callTool({ name, arguments: args });
+        output = result.content.map((item) => item.text ?? '').join('\n');
+        if (result.isError) status = 'failed';
+      } catch (error) {
+        output = error.message;
+        status = 'failed';
+      } finally {
+        await client?.close();
+      }
       appendFileSync(join(root, 'prompts.log'), `----- ${title} [${status}]\n${output}\n`);
       await update({ sessionUpdate: 'tool_call_update', toolCallId, status,
         content: [{ type: 'content', content: { type: 'text', text: output.slice(0, 600) } }] });
@@ -203,7 +209,7 @@ class Demo {
     } else if (++state.turns === 1) {
       await say('I will split this into two tasks and give each one to a worker.\n\n');
       for (const worker of WORKERS) {
-        await run(`Start worker: ${worker.task}`, ['worker', 'start', 'storefront', '--task', worker.task, '--title', worker.title, '--apply']);
+        await run(`Start worker: ${worker.task}`, 'factory_worker', { task: worker.task, title: worker.title });
       }
       await say('\n\nBoth workers are running. I will review their reports as they arrive.'
         + checkpoint({ task: 'Ship CSV export for archived invoices', tests: 'pending worker checks', blockers: 'none', next: 'Review both worker reports, then add the export button' }));

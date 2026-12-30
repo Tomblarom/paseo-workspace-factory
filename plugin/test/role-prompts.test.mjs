@@ -1,4 +1,4 @@
-// Role prompts (TODO 22, priority C): hook targeting is steer-only on
+// Role prompts: hook targeting is limited to
 // interactive opens, and `worker start` appends the worker block while the
 // idempotency key still covers the raw task only.
 import assert from 'node:assert/strict';
@@ -13,9 +13,7 @@ import {
   STEER_ROLE_PROMPT,
   WORKER_ENV_LIMITS,
   WORKER_ROLE_PROMPT,
-  factoryCliCommand,
   rolePromptForOpen,
-  withFactoryCli,
   workerEnvAdditions,
 } from '../server/core/role-prompts.mjs';
 import { idempotencyKey, requestDigest } from '../server/core/steer-create.mjs';
@@ -51,8 +49,8 @@ test('hook targeting: interactive steer gets the steer text, advisor slot the ad
   assert.notEqual(STEER_ROLE_PROMPT, ADVISOR_ROLE_PROMPT);
 });
 
-test('hook targeting: workers, non-factory agents and history opens get nothing', () => {
-  assert.equal(rolePromptForOpen({ labels: WORKER, purpose: 'interactive' }), null);
+test('hook targeting: workers get recovery guidance, other roles and history opens get nothing', () => {
+  assert.match(rolePromptForOpen({ labels: WORKER, purpose: 'interactive' }), /factory_resume/);
   assert.equal(rolePromptForOpen({ labels: {}, purpose: 'interactive' }), null);
   assert.equal(rolePromptForOpen({ labels: null, purpose: 'interactive' }), null);
   assert.equal(rolePromptForOpen({ purpose: 'interactive' }), null);
@@ -77,13 +75,13 @@ test('worker env limits target interactive factory workers without overwriting',
   assert.equal(workerEnvAdditions({ labels: WORKER, env: {} }), null);
 });
 
-test('role texts are static and name the real CLI', () => {
+test('role texts are static and name the Factory tools', () => {
   for (const text of [STEER_ROLE_PROMPT, ADVISOR_ROLE_PROMPT, WORKER_ROLE_PROMPT]) {
     assert.ok(text.length > 100, 'role text is not empty');
     assert.doesNotMatch(text, /<factory>/, 'no placeholder left');
   }
-  assert.match(STEER_ROLE_PROMPT, /verify you are the active holder/);
-  assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);
+  assert.match(STEER_ROLE_PROMPT, /verify you are active/);
+  assert.match(STEER_ROLE_PROMPT, /factory_resume/);
   assert.match(ADVISOR_ROLE_PROMPT, /Do not edit, start workers, coordinate or take over/);
   assert.match(WORKER_ROLE_PROMPT, /Do not coordinate/);
   assert.match(WORKER_ROLE_PROMPT, /CHECKPOINT/);
@@ -127,22 +125,10 @@ function setup() {
         steers: [{ id: parentId, slot: 'B', workspaceId }] },
       callerId: parentId,
       profile: { name: 'worker', provider: 'codex', model: 'example', mode: 'full-access' },
-      accountId: null, title: 'Check unit tests', prompt: 'Review the synthetic fixture.', promptOptions: { factoryRoot: '/srv/factory', pluginDir: '/srv/factory/plugin' },
+      accountId: null, title: 'Check unit tests', prompt: 'Review the synthetic fixture.', promptOptions: { factoryRoot: '/srv/factory', findingsInPrompts: true },
     },
   };
 }
-
-test('CLI name renders once per host: installed plugin CLI when known, else paseo-factory', () => {
-  assert.equal(factoryCliCommand({ pluginDir: '/srv/factory/plugin' }), 'node /srv/factory/plugin/cli.mjs');
-  assert.equal(factoryCliCommand({ pluginDir: null }), 'paseo-factory');
-  assert.equal(factoryCliCommand({}), 'paseo-factory');
-  assert.equal(factoryCliCommand(), 'paseo-factory');
-  assert.equal(withFactoryCli(STEER_ROLE_PROMPT), STEER_ROLE_PROMPT);
-  const rendered = withFactoryCli(STEER_ROLE_PROMPT, { pluginDir: '/srv/factory/plugin' });
-  assert.match(rendered, /node \/srv\/factory\/plugin\/cli\.mjs resume/);
-  assert.doesNotMatch(rendered, /paseo-factory/);
-  assert.equal(withFactoryCli(ADVISOR_ROLE_PROMPT, { pluginDir: '/srv/factory/plugin' }), ADVISOR_ROLE_PROMPT);
-});
 
 test('checkpoint instructions apply only to the final reply of a turn', () => {
   assert.match(STEER_ROLE_PROMPT, /End only the final reply of each turn with one triple-backtick CHECKPOINT block/);
@@ -159,11 +145,11 @@ test('the installed steer prompt keeps checkpoint and brief pointers in durable 
 });
 
 test('steer and advisor texts end with the stable role-rules identifier', () => {
-  assert.equal(ROLE_RULES_ID, 'wsf-role-15');
-  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-15'));
+  assert.equal(ROLE_RULES_ID, 'wsf-role-16');
+  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-16'));
   assert.doesNotMatch(STEER_ROLE_PROMPT, /status <owner>\/<repo>/);
-  assert.match(STEER_ROLE_PROMPT, /paseo-factory status`/);
-  assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);
+  assert.match(STEER_ROLE_PROMPT, /factory_status`/);
+  assert.match(STEER_ROLE_PROMPT, /factory_resume/);
   for (const text of [STEER_ROLE_PROMPT, ADVISOR_ROLE_PROMPT]) {
     assert.equal(text.split(`Factory role rules: ${ROLE_RULES_ID}`).length - 1, 1);
     assert.ok(text.endsWith(`Factory role rules: ${ROLE_RULES_ID}`));
@@ -183,19 +169,10 @@ test('worker start appends the role block after the task, before findings', asyn
   const { options, requests } = setup();
   await startScopedWorker({ ...options, apply: true });
   const [request] = requests;
-  const roleBlock = withFactoryCli(WORKER_ROLE_PROMPT, options.promptOptions);
+  const roleBlock = WORKER_ROLE_PROMPT;
   assert.ok(request.prompt.startsWith(`${options.prompt}\n\n${roleBlock}`));
   assert.match(request.prompt, /FINDINGS\.md/);
   assert.ok(request.prompt.indexOf(roleBlock) < request.prompt.indexOf('FINDINGS.md'));
-});
-
-test('worker start names the runnable CLI per host in both forms', async () => {
-  const { options, requests } = setup();
-  await startScopedWorker({ ...options, apply: true });
-  assert.match(requests[0].prompt, /node \/srv\/factory\/plugin\/cli\.mjs resume/);
-  assert.doesNotMatch(requests[0].prompt, /paseo-factory/);
-  await startScopedWorker({ ...options, apply: true, promptOptions: {} });
-  assert.match(requests[1].prompt, /`paseo-factory resume`/);
 });
 
 test('worker idempotency key covers the raw task, not the appended text', async () => {

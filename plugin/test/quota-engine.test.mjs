@@ -9,7 +9,7 @@ const { quotaAdmission, activationQuotaAdmission } = await import("../server/ste
 const { quotaAvailableForCleanup } = await import("../server/cold-sweep.ts");
 const { shapeQuotaView } = await import("../server/quota-rpc.ts");
 const { shapeWorkspaceResources } = await import("../server/resources-rpc.ts");
-const { resolveWorkerPick, workerListRows, workerModelLine } = await import("../server/core/models.mjs");
+const { resolveWorkerPick, workerModelLine } = await import("../server/core/models.mjs");
 const { createZerosubStateCache, normalizeZerosubState, recordZerosubCooldown, withZerosubCooldowns } =
   await import("../server/core/zerosub.mjs");
 
@@ -121,7 +121,6 @@ test("provider sensitivity applies to all of its worker profiles in private or u
     const opts = { repoPublic };
     const pick = resolveWorkerPick(protectedConfig, catalog, opts);
     assert.equal(pick.profile.name, "fallback");
-    assert.equal(workerListRows(protectedConfig, catalog, pick, opts)[0].startable, false);
     assert.match(workerModelLine(protectedConfig, { providers: catalog }, opts), /claude\/sonnet/);
   }
   const pick = resolveWorkerPick(protectedConfig, catalog, { repoPublic: true });

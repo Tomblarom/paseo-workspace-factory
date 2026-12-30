@@ -2,9 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { pathToFileURL } from 'node:url';
 import {
-  agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
+  add, agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
   nativeProfiles, paseo, patchMetadata, reports, restart, root, scope, send, setting, start, toolProbe,
 } from './acceptance-lib.mjs';
 
@@ -316,7 +315,7 @@ async function resumeAfterQuotaReset() {
   // No backup in this scope and no managed steer should be created for this case.
   await setting('factory-config', (values) => ({ ...values, noSuitableSteer: 'wait' }));
   const before = await scope(other);
-  assert.equal(before.steers.length, 1);
+  assert.equal(before.steers.filter(({ archivedAt }) => !archivedAt).length, 1);
   const marker = 'quota-after-reset';
   const id = await startWorker(marker, 'hold', other, second);
   await running(id);
@@ -331,7 +330,7 @@ async function resumeAfterQuotaReset() {
   const after = await scope(other);
   assert.equal(after.state.activeAgentId, second);
   assert.equal(after.state.epoch, before.state.epoch);
-  assert.equal(after.steers.length, 1);
+  assert.equal(after.steers.filter(({ archivedAt }) => !archivedAt).length, 1);
   return 'only steer received no report while limited and received one queued report after reset at the same epoch';
 }
 
@@ -348,27 +347,21 @@ async function uninstall() {
 }
 
 async function profileRouting() {
-  const cli = (...args) => demo('node', join(root, 'plugin/cli.mjs'), ...args);
-  const pick = JSON.parse(await cli('worker', 'pick', other, '--profile', 'Scripted', '--json'));
+  const pick = await call('factory.worker.pick', { repo: other, profile: 'Scripted' });
   assert.equal(pick.profileId, 'scripted');
-  assert.match(pick.flags, /--thinking focused/);
-  const { runCli } = await import(pathToFileURL(join(root, 'plugin/cli.mjs')));
-  const output = [];
-  await runCli(['worker', 'start', other, '--profile', 'scripted', '--task', 'QA: done native-profile-worker', '--apply', '--json'], {
-    env: { ...process.env, PASEO_AGENT_ID: second }, out: (line) => output.push(line),
-  });
-  const { agentId: workerId, profileId } = JSON.parse(output.join(''));
-  assert.equal(profileId, 'scripted');
+  assert.equal(pick.thinking, 'focused');
+  const workerId = await start(other, second, 'QA: done native-profile-worker', 'scripted');
   await done(workerId);
   assert.equal((await agent(workerId)).model, 'fast');
-  const preview = JSON.parse(await cli('steer', 'add', other, '--slot', 'C', '--profile', 'Checks', '--json'));
-  assert.ok(preview.fingerprint, JSON.stringify(preview.skipped));
-  const standby = JSON.parse(await cli('steer', 'add', other, '--slot', 'C', '--profile', 'Checks', '--apply', '--json'));
+  const standby = await add(other, 'C', 'Checks');
   assert.equal((await agent(standby.agentId)).model, 'max');
+  await done(second);
   const switched = await handoff(other, 'C', { deliver: 'none' });
   assert.equal(switched.applied, true);
-  assert.match(switched.packet, /thinking focused\) \(Helper\).*worker start/);
+  assert.match(switched.packet, /thinking focused\) \(Helper\).*factory_worker/);
   assert.equal((await scope(other)).state.activeAgentId, standby.agentId);
+  await handoff(other, 'A', { deliver: 'none' });
+  await paseo('archive', standby.agentId);
 
   const saved = await nativeProfiles();
   const config = await setting('factory-config');
@@ -393,7 +386,7 @@ async function profileRouting() {
     await nativeProfiles(() => saved);
     await setting('factory-config', () => config);
   }
-  return 'native profile names and IDs resolved through the CLI, worker and steer created, handover carried the current worker profile';
+  return 'native profile names and IDs resolved through Factory RPCs, worker and steer created, handover carried the current worker profile';
 }
 
 async function agentToolRouting() {
@@ -404,7 +397,7 @@ async function agentToolRouting() {
     ['factory_worker', {}],
     ['factory_worker', { task: 'QA: hold tool-worker', title: 'Tool worker', profile: 'id:scripted' }],
     ['factory_steer_add', { slot: 'C', profile: 'id:checks' }],
-    ['factory_assign', { scope: other, task: 'Review the sample export' }],
+    ['factory_assign', { scope: other, task: 'Review the sample export', next: 'Report the review' }],
     ['factory_handover', { to: 'C' }],
   ];
   const checked = await toolProbe(a, 'steer-tool-roundtrip', steerCalls);
@@ -413,9 +406,19 @@ async function agentToolRouting() {
   await eventually('The scripted tool handover did not settle', async () => (await scope(repo)).state.activeSteer === 'C');
   await eventually('The assignment tool did not reach the other scope', async () =>
     (await metadata(extra))['wsf.assignment']?.by === a && (await scope(other)).checkpoint?.task === 'Review the sample export');
+  await eventually('Assignment did not carry its next step', async () => (await logs(second)).items.some(
+    ({ type, text }) => type === 'user_message' && text.includes('next: Report the review')));
   const register = (await metadata(ws))['wsf.workers'];
   const workerId = Object.keys(register).find((id) => register[id].task.includes('tool-worker'));
   assert.ok(workerId);
+  const target = (await scope(repo)).state.activeAgentId;
+  await eventually('The standby did not finish its handover reply', async () =>
+    (await logs(target)).items.some(({ type, text }) => type === 'assistant_message' && text.includes('Ready to continue from the handover.')));
+  await done(target);
+  const takeover = await toolProbe(a, 'standby-tool-takeover', [['factory_handover', { to: 'A' }]]);
+  assert.equal(takeover.results[0].isError, false, takeover.results[0].text);
+  assert.match(takeover.results[0].text, /Resume brief for storefront/);
+  assert.equal((await scope(repo)).state.activeAgentId, a);
   release('tool-worker');
   await done(workerId);
   const workerCheck = await toolProbe(workerId, 'worker-tool-roundtrip', [['factory_resume', {}]]);
@@ -428,6 +431,15 @@ async function agentToolRouting() {
   assert.deepEqual(disabledCheck.tools, []);
   const panel = await call('factory.status', { workspaceId: extra, workspaceView: true });
   assert.ok(panel.toolsUnavailable?.includes('Disabled tools worker'), JSON.stringify(panel.toolsUnavailable));
+  if (process.env.DEMO_TOOLS_UI === '1') {
+    await demo('node', new URL('./acceptance-ui.mjs', import.meta.url).pathname, 'restricted', extra);
+  }
+  const outsideAssignment = { repo: other, task: 'Review the sample fixture' };
+  await assert.rejects(call('factory.assign.preview', { ...outsideAssignment, callerId: disabled }), /not the active Factory steer/);
+  const { fingerprint } = await call('factory.assign.preview', outsideAssignment);
+  const assigned = await call('factory.assign', { ...outsideAssignment, fingerprint });
+  assert.equal(assigned.delivered, true, assigned.deliveryError);
+  await done(second);
   const bytes = (tools) => Buffer.byteLength(JSON.stringify(tools));
   return `MCP steer and worker round trips complete. Serialized schemas: steer ${bytes(checked.tools)} B, worker ${bytes(workerCheck.tools)} B`;
 }

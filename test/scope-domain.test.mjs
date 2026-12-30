@@ -3,11 +3,9 @@
 // Fakes only; no daemon, no GitHub.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { normalizeEntry } from '../plugin/server/core/discovery.mjs';
 import { listScopes, sameScopeId, domainOfScope } from '../plugin/server/core/scope.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
@@ -182,17 +180,6 @@ function runnerFor(world, config = CONFIG) {
 
 const keys = (p) => p.ops.map((op) => op.key);
 const noLock = (_name, fn) => fn({ verify() {} });
-
-const CLI = fileURLToPath(new URL('../plugin/cli.mjs', import.meta.url));
-
-function runCli(_t, args) {
-  try {
-    const stdout = execFileSync('node', [CLI, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return { status: 0, stdout, stderr: '' };
-  } catch (error) {
-    return { status: error.status ?? 1, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
-  }
-}
 
 test('domain helpers: sameScopeId compares case-insensitively, domainOfScope reads the pointer', () => {
   assert.equal(sameScopeId('Team-A', 'team-a'), true);
@@ -446,13 +433,4 @@ test('scopes and status show the domain for multiple live workspaces of a scope'
   assert.equal(steerStatus(fresh).domain, 'team-a');
   const [stale] = await runner.discoverAll([{ local: '/p/demo' }]);
   assert.equal(steerStatus(stale).domain, 'team-a');
-});
-
-test('CLI --domain is rejected on thin agent CLI', (t) => {
-  let out = runCli(t, ['plan', 'example/a', '--domain', 'team-a']);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /\/factory plan/);
-  out = runCli(t, ['status', 'example/a', '--domain', 'team-a']);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /domain/i);
 });

@@ -1,6 +1,7 @@
 import { defineAgentTool, type AgentToolContext, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { ConfigLoader, HostSettingsReader } from "./config.js";
+import { retryOnLockBusy } from "./core/lock.mjs";
 import {
   applyAssign, applySteerAddRpc, applySwitch, getResume, getStatus, pickWorker,
   previewAssign, previewCheckpoint, previewSteerAdd, previewSwitch, startWorkerRpc, writeCheckpointRpc,
@@ -66,22 +67,17 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
     }),
     defineAgentTool({
       name: "factory_worker",
-      description: "Pick an eligible worker profile. Include task to start a worker as the active steer.",
-      input: z.object({ task: text.optional(), profile: text.optional(), title: text.optional() }),
-      async execute({ task, profile, title }, ctx) {
+      description: "Pick a worker profile. Include task to start it, or failed and reason to report a failed profile.",
+      input: z.object({ task: text.optional(), profile: text.optional(), title: text.optional(),
+        failed: text.optional(), reason: text.optional() }),
+      async execute({ task, profile, title, failed, reason }, ctx) {
         const input = { ...workspace(ctx), agentId: ctx.agent.id, profile };
         if (task) {
+          if (failed || reason) throw new Error("Report the failed profile before starting another worker.");
           const result = await startWorkerRpc({ ...input, task, title, apply: true, callerId: ctx.agent.id }, ctx, loader, delivery);
           return { text: result.text };
         }
-        const result = await pickWorker(input, ctx, loader, delivery);
-        return { text: [
-          `${result.profile} (${result.provider}/${result.model}) · ${result.selector}`,
-          result.mode ? `Mode: ${result.mode}` : "",
-          result.thinking ? `Thinking: ${result.thinking}` : "",
-          result.sensitive ? "Sensitive. Give only sanitized technical tasks." : "",
-          ...result.skipped.map(({ name, reason }: { name: string; reason: string }) => `Skipped ${name}: ${reason}`),
-        ].filter(Boolean).join("\n") };
+        return { text: (await pickWorker({ ...input, failed, reason }, ctx, loader, delivery)).text };
       },
     }),
     defineAgentTool({
@@ -92,11 +88,13 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
         const input = { ...workspace(ctx), ...args };
         const preview = await previewSteerAdd(input, ctx, loader, hostSettings, delivery.getZerosub);
         if (!preview.fingerprint) return { text: preview.text, isError: true };
-        checkCancelled(ctx);
-        const result = await applySteerAddRpc({
-          ...input, slot: preview.slot, profile: args.profile && preview.profileId ? `id:${preview.profileId}` : args.profile,
-          fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId,
-        }, ctx, loader, hostSettings, { requiredCallerId: ctx.agent.id });
+        const result = await retryOnLockBusy(() => {
+          checkCancelled(ctx);
+          return applySteerAddRpc({
+            ...input, slot: preview.slot, profile: args.profile && preview.profileId ? `id:${preview.profileId}` : args.profile,
+            fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId,
+          }, ctx, loader, hostSettings, { requiredCallerId: ctx.agent.id });
+        });
         return { text: result.text };
       },
     }),
@@ -110,16 +108,19 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
         checkCancelled(ctx);
         const result = await applySwitch({ ...input, fingerprint: preview.fingerprint }, ctx, loader, delivery);
         if (result.queued) return { text: `Handover to Steer ${to} is queued. End this turn with your CHECKPOINT.` };
-        return { text: `Steer ${result.to ?? to} · epoch ${result.epoch}.${result.deliveryError ? ` ${result.deliveryError}` : ""}` };
+        const summary = `Steer ${result.to ?? to} · epoch ${result.epoch}.${result.deliveryError ? ` ${result.deliveryError}` : ""}`;
+        if (!result.applied || !result.selfTakeover) return { text: summary };
+        const { brief } = await getResume({ ...input, agentId: ctx.agent.id }, ctx, loader, delivery);
+        return { text: `${summary}\n\n${brief}` };
       },
     }),
     defineAgentTool({
       name: "factory_assign",
       description: "Assign work to the active steer of an enrolled scope and receive its report.",
-      input: z.object({ scope: text, task: text }),
-      async execute({ scope, task }, ctx) {
+      input: z.object({ scope: text, task: text, next: text.optional() }),
+      async execute({ scope, task, next }, ctx) {
         workspace(ctx);
-        const input = { repo: scope, task, callerId: ctx.agent.id };
+        const input = { repo: scope, task, next, callerId: ctx.agent.id };
         const preview = await previewAssign(input, ctx, loader, delivery);
         checkCancelled(ctx);
         const result = await applyAssign({ ...input, fingerprint: preview.fingerprint }, ctx, loader, delivery);

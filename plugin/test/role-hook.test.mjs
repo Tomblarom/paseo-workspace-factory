@@ -1,4 +1,4 @@
-// The agent.open.before hook appends the role rules with the per-host CLI and
+// The agent.open.before hook appends the role rules and
 // logs one evidence line per append (no prompt text); anything else passes
 // through untouched and silent.
 import assert from 'node:assert/strict';
@@ -17,7 +17,6 @@ const {
   ROLE_RULES_ID,
   STEER_ROLE_PROMPT,
   WORKER_ENV_LIMITS,
-  withFactoryCli,
 } = await import('../server/core/role-prompts.mjs');
 const { shortHolderId } = await import('../server/core/steer-create.mjs');
 
@@ -90,18 +89,19 @@ function openRequest(overrides = {}) {
     metadata: {},
     appendSystemPrompt: [],
     tools: [],
+    capabilities: { tools: true, disabledTools: [] },
     env: {},
     mcpServers: {},
     ...overrides,
   };
 }
 
-test('interactive steer open appends the rendered steer text and logs one line', async (t) => {
-  const { open, paseo, pluginDir, lines } = setup(t);
+test('interactive steer open appends the steer text and logs one line', async (t) => {
+  const { open, paseo, lines } = setup(t);
   const result = await open({ request: openRequest() }, { paseo });
-  assert.deepEqual(result.appendSystemPrompt, [withFactoryCli(STEER_ROLE_PROMPT, { pluginDir })]);
+  assert.deepEqual(result.appendSystemPrompt, [STEER_ROLE_PROMPT]);
   assert.deepEqual(result.env, {});
-  assert.ok(result.appendSystemPrompt[0].includes(`node ${pluginDir}/cli.mjs resume`));
+  assert.ok(result.appendSystemPrompt[0].includes("factory_resume"));
   assert.ok(result.appendSystemPrompt[0].includes(`Factory role rules: ${ROLE_RULES_ID}`));
   assert.deepEqual(lines, [
     `[factory] role prompt ${ROLE_RULES_ID} appended: agent ${shortHolderId('abcdef01-uuid')}, reason resume, role steer`,
@@ -184,10 +184,13 @@ test('interactive Factory agents receive only their role’s available tools', a
   assert.deepEqual(result.tools.map(({ name }) => name), [
     'factory_status', 'factory_resume', 'factory_checkpoint', 'factory_worker', 'factory_steer_add', 'factory_handover',
   ]);
+  assert.match(result.appendSystemPrompt[0], /use the Factory panel/);
   const worker = { ...request, labels: { 'wsf.scope': 'example/repo', 'wsf.role': 'worker' } };
   assert.deepEqual((await open({ request: worker }, { paseo })).tools.map(({ name }) => name), ['factory_resume']);
   worker.capabilities = { ...request.capabilities, tools: false };
-  assert.deepEqual((await open({ request: worker }, { paseo })).tools, []);
+  const restricted = await open({ request: worker }, { paseo });
+  assert.deepEqual(restricted.tools, []);
+  assert.match(restricted.appendSystemPrompt[0], /supersedes older Factory terminal instructions/);
   assert.equal(await open({ request: { ...request, labels: { 'wsf.role': 'unrelated' } } }, { paseo }), undefined);
   assert.equal(await open({ request: { ...request, purpose: 'history' } }, { paseo }), undefined);
   const advisor = { ...request, labels: { ...request.labels, 'wsf.steer-role': 'advisor' } };

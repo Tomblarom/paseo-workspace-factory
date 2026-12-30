@@ -26,7 +26,7 @@ const {
 
 const pluginDir = fileURLToPath(new URL("..", import.meta.url));
 const icon = "assets/icon.png";
-const shippedFiles = ["cli.mjs", "paseo-plugin.json", "OVERVIEW.md", icon, "index.client.tsx", "index.server.ts"];
+const shippedFiles = ["paseo-plugin.json", "OVERVIEW.md", icon, "index.client.tsx", "index.server.ts"];
 const readJson = async (file) => JSON.parse(await readFile(file, "utf8"));
 
 async function scratch(t) {

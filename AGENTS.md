@@ -78,8 +78,8 @@ provider-configuration or capability layer. SLP is a pattern reference, not a te
 
 ## Steer rules
 
-The plugin appends the factory role rules (last line `Factory role rules: <id>`) when a
-steer session is created. Claude and Muse keep the prompt their session started with, so a
-steer session opened before those rules existed may lack them: if that line is not in
-your system prompt or names an older id than `ROLE_RULES_ID` in
-`plugin/server/core/role-prompts.mjs`, read that file once and follow `STEER_ROLE_PROMPT`. See [plugin surfaces](docs/architecture.md#plugin-surfaces) for delivery.
+Use the Factory tools in your steer or worker tab. The plugin appends the
+current role rules when an interactive session opens. If your session has
+older rules or the provider retains its initial prompt, read the current
+rules in `plugin/server/core/role-prompts.mjs`. For tool delivery, see
+[plugin surfaces](docs/architecture.md#plugin-surfaces).

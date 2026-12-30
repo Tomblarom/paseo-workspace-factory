@@ -5,7 +5,7 @@ import { createPaseoCli, LABEL, METADATA_KEY, PARENT_LABEL, parentOf } from './p
 import { liveSlotHolders, steerTitleSlot } from './discovery.mjs';
 import { idempotencyKey, profileAgentConfig, requestDigest } from './steer-create.mjs';
 import { findingsPassage } from './findings.mjs';
-import { WORKER_ROLE_PROMPT, withFactoryCli } from './role-prompts.mjs';
+import { WORKER_ROLE_PROMPT } from './role-prompts.mjs';
 import { retryOnLockBusy, withWorkspaceLock, workspaceLockName } from './lock.mjs';
 import { guardScope } from './scope-guard.mjs';
 import { createExecutors } from './apply.mjs';
@@ -87,11 +87,10 @@ export async function startScopedWorker({ client, status, callerId, aliases = []
   const scopeId = state.scope?.id ?? repo;
   const labels = { [LABEL.scope]: scopeId, [LABEL.role]: 'worker', [LABEL.owner]: slot };
   const findings = findingsPassage(promptOptions);
-  const roleBlock = withFactoryCli(WORKER_ROLE_PROMPT, promptOptions);
   const request = {
     title: title?.trim() || 'Worker',
     parent: parent.id,
-    prompt: [prompt, roleBlock, findings || null].filter(Boolean).join('\n\n'),
+    prompt: [prompt, WORKER_ROLE_PROMPT, findings || null].filter(Boolean).join('\n\n'),
     labels,
     config: profileAgentConfig(profile),
   };

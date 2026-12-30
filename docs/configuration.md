@@ -37,26 +37,24 @@ live provider catalog. For example, Copilot's Claude models need
 the thinking option unset. Existing tabs use their own live agent settings.
 
 Use `/factory worker list` and `/factory steer list` to inspect routing.
-`paseo-factory worker pick --profile <name-or-id>`, `worker start --profile` and
-`steer add --profile` accept a native ID or name. Use `id:<id>` to resolve
-duplicate names or a name that matches another profile’s ID. Explicit choices
-report when the selected profile cannot start. Use the selector returned by
-`worker pick` with `--failed` to identify the profile that was picked. Use
+The steer tools `factory_worker` and `factory_steer_add` accept a native ID or
+name in `profile`. Use `id:<id>` to resolve duplicate names or a name that
+matches another profile’s ID. An explicit selection reports why that profile
+cannot start. To report a failure, pass the returned selector in `failed` and
+the provider error in `reason` on the next `factory_worker` call. Use
 `legacy:<name>` for a legacy profile still used in a priority list or slot
-preset. A deleted Paseo profile cannot resolve to a legacy profile of the same
-name.
+preset. A deleted native profile remains unresolved even if a legacy profile
+has the same name.
 
 Factory passes the selected mode, thinking, system prompt and provider options
 to Paseo when creating an agent. The provider controls how it applies them.
-Paseo folds older feature values into the provider options, with the current
-options winning. Explicit CLI mode and thinking
-flags override the profile. For a native profile with no such value, Paseo
-chooses the default. Steers and advisors still get their Factory system
+Paseo folds older feature values into the provider options and gives the
+current options precedence. For a native profile with no mode or thinking
+value, Paseo chooses the default. Steers and advisors get their Factory system
 instructions appended. Workers get their Factory instructions in the initial
-task. Profile notes, icons and colors belong to the Paseo editor. `worker pick`
-prints the flags supported by `paseo run`. Use `worker start` to apply the full
-profile and register the worker with its steer. Handover uses the target
-steer's open session and includes the current worker route in the brief.
+task. Profile notes, icons and colors belong to the Paseo editor. Handover
+uses the target steer's open session and includes the current worker route in
+the brief.
 
 ### Upgrade and rollback
 
@@ -114,9 +112,9 @@ A hub or domain can assign work to a member scope with
 `/factory resume --brief` shows the saved task and workers. In a steer tab,
 `/factory resume` can save the checkpoint, renew context where supported and
 deliver a continuation brief. Resuming an eligible standby can make it the
-coordinator. For a report only, run `paseo-factory resume [scope]`. An explicit
-`--agent <id>` selects another agent. For an interrupted worker the agent CLI
-supports `resume <scope> --agent <id> --apply`, subject to scope authority.
+coordinator. A steer or worker can use `factory_resume` for its own brief.
+Open the worker’s tab and use `/factory resume` or the Factory panel to recover
+an interrupted worker.
 
 Use the composer pill or the Factory panel to review interrupted work. The
 brief includes the saved task, next step, blockers, relevant git state and
@@ -169,20 +167,63 @@ pause control.
 - `/factory drain [--timeout 10m]` waits for Factory agents before a planned
   restart. If the wait times out, it marks the remaining turns as interrupted.
   Restart the daemon separately when ready.
-- `paseo-factory workers [scope] --prune` previews removal of register entries
-  for archived or unknown agents. Apply the preview with `--apply`. Live
-  agents retain their entries.
 
-## Agent CLI
+## Agent tools
 
-The packaged `paseo-factory` CLI connects to the running Factory plugin. Run
-`paseo-factory --help` for the exact options. It supports `status`,
-`status --domain`, `scopes`, `resume`, `checkpoint`, `switch`, `assign`,
-`workers`, `worker pick|list|start`, `steer add` and the explicit
-`plan --adopt … --detach` path. Use the composer or settings for management
-commands. In an agent turn, Factory uses Paseo's agent and workspace
-environment to resolve the target and authority.
+Paseo attaches tools to interactive Factory steers and workers. A coordinating
+steer gets seven tools, and workers get their own resume tool. Advisors and
+unrelated chats use their existing Paseo tools. The Factory panel shows a
+warning when Paseo disables a Factory agent’s tools. Enable tools for the
+provider in Paseo or use the Factory panel and composer yourself.
 
-A switch requested by the current steer during its turn can wait for that
-turn's verified checkpoint and idle state. Use `status` to check the queue
-or confirm the new active holder.
+| Former terminal command | Agent tool or human action |
+| --- | --- |
+| `status`, `workers` | `factory_status` in the steer’s scope or **Factory → Activity** |
+| `status --domain`, `scopes` | `/factory scopes` and the Factory panel |
+| `resume` | `factory_resume` for your own brief, or `/factory resume` in the recipient’s tab |
+| `checkpoint` | `factory_checkpoint` or `/factory checkpoint` |
+| `switch` | `factory_handover` or **Handover** in the Factory panel |
+| `assign` | `factory_assign` from the active steer, or preview and confirm `/factory assign` in the composer |
+| `worker pick`, `worker start` | `factory_worker` without or with a task |
+| `worker list`, `steer add` | `/factory worker list` for priority order, `factory_steer_add` or **Add Steer** for creation |
+| `plan --adopt … --detach` | `/factory plan`; confirm the plan in Paseo |
+| `workers --prune`, `assign --confirm <hash>`, `--help` | Manual register pruning and terminal confirmations removed. Composer help is available under `/factory`. |
+
+A handover requested by the current steer during its turn can wait for that
+turn's verified checkpoint and idle state. Use `factory_status` to check the
+queue or confirm the new active holder. A standby that takes over its own
+slot receives its continuation brief as the tool result.
+
+An agent outside Factory can draft a task for you. Submit `/factory assign
+<scope> --task "…"` in the composer, then confirm the destination and task in
+the panel. You can read the reply in the destination steer’s chat. If an active
+steer assigns the task through `factory_assign`, Factory sends that steer the report.
+
+### Tool rollout for running scopes
+
+1. Run `dev/demo/acceptance tools-real` on a dedicated Paseo 0.23.0 daemon
+   with the Codex route you plan to use. Back up the current plugin and
+   settings as described under [Upgrade and rollback](#upgrade-and-rollback).
+2. Pause Factory supervision. Save a checkpoint for each active steer,
+   let turns and provider-owned background jobs finish, and resolve pending
+   handovers. Remove obsolete terminal instructions from managed projects.
+3. Replace the whole installed plugin directory with the tool-enabled transitional build
+   `7de3cab` and run `paseo plugin reload workspace-factory` against that
+   daemon. This build still ships the terminal entry point. Send a short
+   instruction in each returning tab to use Factory tools. Verify
+   `factory_status` from the steer and `factory_resume` from the worker on
+   the routes used by those tabs. Check the Factory panel for restrictions.
+4. At another idle boundary, replace that directory with the plugin-only build
+   and reload again. Paseo can refresh a live MCP tool list on its next access.
+   The next prompt after the turn and background work finish reopens a session
+   whose launch instructions or tools changed. Tell returning agents to use
+   the tools even if their saved instructions mention the old command. For a
+   route that cannot use them, complete the work in the panel. Unpause once
+   each continuing route has a working procedure. If a steer needs to start
+   workers and its provider cannot use the tools, hand over to a tool-enabled
+   standby before removing the old package.
+5. To roll back, pause again and wait for an idle boundary. Disable the
+   plugin, restore the previous package and its matching settings backup,
+   then enable it. Restore the pre-v5 settings for the original build.
+   The previous package restores the terminal entry point. Use a short prompt
+   with the matching instructions in each returning tab before unpausing.

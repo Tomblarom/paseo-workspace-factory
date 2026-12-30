@@ -7,7 +7,7 @@ import {
   providerIsSensitive, slotOrder, validateConfig, workerPriority,
 } from '../plugin/server/core/config.mjs';
 import {
-  formatWorkerModel, paseoRunFlags,
+  formatWorkerModel,
   resolveProfile, steerFallbackList,
 } from '../plugin/server/core/models.mjs';
 import { defaultPickAddress } from '../plugin/server/core/scope.mjs';
@@ -153,12 +153,11 @@ test('resolveProfile reports unknown profiles and empty lists without a pick', (
   assert.deepEqual(empty.skipped, []);
 });
 
-test('paseoRunFlags and formatWorkerModel render the worker pick', () => {
+test('formatWorkerModel renders the worker pick', () => {
   const { profile } = resolveProfile(CONFIG, PROVIDERS, ['sol'], { role: 'worker', repoPublic: true });
-  assert.equal(paseoRunFlags(profile), '--provider codex --model gpt-6.2-sol --thinking high --mode full-access');
   assert.equal(
     formatWorkerModel(CONFIG, profile),
-    'Worker model: codex/gpt-6.2-sol (mode full-access, thinking high) - start workers with `paseo-factory worker pick`',
+    'Worker model: codex/gpt-6.2-sol (mode full-access, thinking high) - start workers with `factory_worker`',
   );
   const { profile: sens } = resolveProfile(CONFIG, PROVIDERS, ['muse'], { role: 'worker', repoPublic: true });
   assert.match(formatWorkerModel(CONFIG, sens), /\[sensitive: give only sanitized technical tasks\]$/);

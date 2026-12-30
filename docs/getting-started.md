@@ -89,4 +89,4 @@ for options. Common entry points include the following.
 An omitted scope uses the current workspace where the command supports it.
 When work is interrupted, start with the steer's composer pill or the
 **Needs you** section. If a confirmation is refused, refresh and review the new
-preview. [Configuration and CLI reference](configuration.md)
+preview. [Configuration and agent tools](configuration.md)

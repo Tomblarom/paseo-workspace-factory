@@ -2,6 +2,9 @@
 
 Keep a coding task moving when an agent reaches its usage limit. Factory passes the saved work and incoming worker reports to the next coordinator in your Paseo workspace.
 
+Use `/factory` or the Factory panel to manage your workspaces. Paseo gives
+Factory steers and workers the native tools for their roles.
+
 ## How it works
 
 1. **An agent hits its limit.** The coordinating agent has saved the task, tests, blockers, and next step in a checkpoint.

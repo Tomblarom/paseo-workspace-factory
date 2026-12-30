@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -133,15 +132,12 @@ test('buildSnapshot refuses to overwrite a same-named foreign directory', () => 
   assert.throws(() => buildSnapshot({ pluginDir, releasesDir }), /refusing to overwrite/);
 });
 
-test('release snapshot of the real plugin ships the CLI and it runs --help', () => {
+test('release snapshot of the real plugin ships the plugin entry without a terminal entry point', () => {
   const root = makeTempRoot();
   const pluginDir = join(dirname(fileURLToPath(import.meta.url)), '..', 'plugin');
   const built = buildSnapshot({ pluginDir, releasesDir: join(root, 'releases') });
-  assert.ok(built.files.includes('cli.mjs'));
-  const cli = join(built.snapshotDir, 'cli.mjs');
-  assert.ok(existsSync(cli));
-  const out = execFileSync('node', [cli, '--help'], { encoding: 'utf8' });
-  assert.match(out, /Usage: paseo-factory/);
+  assert.ok(built.files.includes('index.server.ts'));
+  assert.ok(!built.files.includes('cli.mjs'));
 });
 
 test('snapshot ships the single-copy core directly (no generated mirror)', () => {

@@ -10,7 +10,6 @@ import {
   applyResumeRpc,
   applySteerAddRpc,
   applySwitch,
-  confirmAssign,
   createResumeBriefBuilder,
   deliverSteerBriefRpc,
   finishQueuedSwitch,
@@ -23,7 +22,6 @@ import {
   getStatus,
   getWorkers,
   getWorkspaceResources,
-  listWorkersModels,
   openHistory,
   pickWorker,
   previewAssign,
@@ -62,7 +60,7 @@ import { getWorkspaceActivity } from "./server/workspace-activity.js";
 import { factoryWorkspaceActivity } from "./shared/workspace-activity.js";
 import { readZerosubStateSafe } from "./server/zerosub-runtime.js";
 import { isAdvisorSteer, providerIsSensitive } from "./server/core/config.mjs";
-import { ROLE_RULES_ID, isolatedSteerEnv, rolePromptForOpen, withFactoryCli, workerEnvAdditions } from "./server/core/role-prompts.mjs";
+import { ROLE_RULES_ID, isolatedSteerEnv, rolePromptForOpen, workerEnvAdditions } from "./server/core/role-prompts.mjs";
 import { createPaseoCli, readPaseoAgents } from "./server/core/paseo.mjs";
 import { continuedFromId, resolveFactoryLabels } from "./server/core/zerosub.mjs";
 import { factoryIdentity } from "./shared/auto-checkpoint.js";
@@ -70,7 +68,6 @@ import { shortHolderId } from "./server/core/steer-create.mjs";
 import {
   factoryApply,
   factoryAssign,
-  factoryAssignConfirm,
   factoryAssignPreview,
   factoryCheckpoint,
   factoryCheckpointPreview,
@@ -95,7 +92,6 @@ import {
   factorySteers,
   factorySwitch,
   factorySwitchPreview,
-  factoryWorkerList,
   factoryWorkerPick,
   factoryWorkerStart,
   factoryWorkers,
@@ -223,7 +219,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   server.handle(factoryWorkers, (input, ctx) => getWorkers(input, ctx, loader));
   server.handle(factoryModelsCatalog, getModelsCatalog);
   server.handle(factoryWorkerPick, (input, ctx) => pickWorker(input, ctx, loader, quotaDisplay));
-  server.handle(factoryWorkerList, (input, ctx) => listWorkersModels(input, ctx, loader, quotaDisplay));
   server.handle(factoryWorkerStart, (input, ctx) => startWorkerRpc(input, ctx, loader, quotaDisplay));
   server.handle(factoryDrain, runDrain);
   server.handle(factoryQuota, (input, ctx) => getQuota(input, ctx, loader, quotaDisplay));
@@ -231,7 +226,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     getZerosub, getQuotaSettings: readQuotaSettings,
   }));
   server.handle(factoryAssignPreview, (input, ctx) => previewAssign(input, ctx, loader));
-  server.handle(factoryAssignConfirm, (input, ctx) => confirmAssign(input, ctx, loader));
   server.handle(factoryAssign, (input, ctx) => applyAssign(input, ctx, loader));
   server.handle(factoryModelsList, (input, ctx) => listModels(input, ctx, loader, hostSettings));
   server.handle(factorySteerAddPreview, (input, ctx) => previewSteerAdd(input, ctx, loader, hostSettings));
@@ -288,9 +282,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     await handleArchiveAfter(payload, context, { getSettings: readSupervision });
     notifySteerFeed();
   });
-  // Static role rules for interactive factory steers (workers get theirs via
-  // `worker start`; history opens and non-factory agents stay unchanged).
-  // The text is static (cache-stable); only the advisor choice reads config.
+  const toolsUnavailablePrompt = "If a required Factory tool is unavailable, ask the user to use the Factory panel. This supersedes older Factory terminal instructions.";
   const removeRoleHook = server.addHook("agent.open.before", async ({ request }, context) => {
     if (request.purpose !== "interactive") return;
     let labels = request.labels;
@@ -305,8 +297,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
         console.error(`[factory] role identity lookup failed (${error instanceof Error ? error.message : String(error)})`);
       }
     }
-    // Workers get output limits via env (their role text comes via `worker
-    // start`); steers get the appended prompt below; the rest is untouched.
     const identity = request.workspaceId && !request.background ? factoryIdentity(labels) : null;
     if (labels?.["wsf.role"] === "worker") {
       const attached = identity ? attachTools(request, factoryTools.worker) : request;
@@ -316,8 +306,11 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       const count = additions ? Object.keys(additions).length : 0;
       const workerShortId = (shortHolderId as unknown as (id: unknown) => string)(request.agentId);
       console.log(`[factory] worker env limits set: agent ${workerShortId}, reason ${request.reason}, env ${count}`);
-      if (!additions || count === 0) return attached === request ? undefined : attached;
-      return { ...attached, env: { ...request.env, ...additions } };
+      if (!identity && (!additions || count === 0)) return;
+      const instruction = identity && unavailableTools.has(request.agentId)
+        ? toolsUnavailablePrompt : rolePromptForOpen({ labels, purpose: request.purpose });
+      return { ...attached, ...(count ? { env: { ...request.env, ...additions } } : {}),
+        ...(identity && instruction ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), instruction] } : {}) };
     }
     if (labels?.["wsf.role"] !== "steer") return;
     const config = await loader.loadEffectiveConfig().catch(() => null);
@@ -327,23 +320,16 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     const envDefaults = isolatedSteerEnv(request.env, {
       sensitive: !config || isAdvisor || !request.provider || providerIsSensitive(config, request.provider),
     });
-    const text = (rolePromptForOpen as unknown as (args: { labels: unknown; purpose: unknown; isAdvisor: boolean }) => string | null)({
+    const text = rolePromptForOpen({
       labels, purpose: request.purpose, isAdvisor,
     });
     if (!text) return;
-    // Name the runnable CLI for this host; never fail the open on it.
-    let rendered = text;
-    try {
-      const promptOptions = await loader.loadPromptOptions(context.paseo);
-      rendered = (withFactoryCli as unknown as (text: string, options: unknown) => string)(text, promptOptions);
-    } catch {
-      rendered = text;
-    }
-    // Evidence trail that the role rules were delivered (no prompt text).
     const shortId = (shortHolderId as unknown as (id: unknown) => string)(request.agentId);
-    console.log(`[factory] role prompt ${ROLE_RULES_ID as unknown as string} appended: agent ${shortId}, reason ${request.reason}, role ${isAdvisor ? "advisor" : "steer"}`);
+    console.log(`[factory] role prompt ${ROLE_RULES_ID} appended: agent ${shortId}, reason ${request.reason}, role ${isAdvisor ? "advisor" : "steer"}`);
     const attached = identity && !isAdvisor ? attachTools(request, factoryTools.steer) : request;
-    return { ...attached, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}), appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
+    const guidance = identity && !isAdvisor && unavailableTools.has(request.agentId) ? [toolsUnavailablePrompt] : [];
+    return { ...attached, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}),
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...guidance, text] };
   });
   const stopCleanupTimer = startCleanupTimer({ paseo, isFactoryPaused, readSettings, getZerosub, getQuotaSettings: async () => ({ ...await readQuotaSettings(), quota: (await loader.loadEffectiveConfig()).quota }), keepChatHistory: delivery.keepChatHistory });
   const stopSupervisionTimer = startSupervisionTimer({ paseo, ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,

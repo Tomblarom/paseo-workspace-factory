@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Factory steers and workers use scoped Paseo tools. The Factory panel
+  shows when the provider disables them. The packaged terminal command and
+  manual worker-register pruning are removed.
 - Use native Paseo agent profiles for steer, worker and advisor routing. Factory keeps role order and sensitivity, and resolves profile IDs against Paseo for each operation.
 - Keep existing legacy routes during migration. Replace them in Factory settings as you add native profiles. Back up the Factory settings before upgrading so the previous version can load them again.
 - Remove the Factory profile editor and the profile mutation commands. Edit launch settings in Paseo and priorities in Factory.
@@ -21,13 +24,12 @@
 
 - Factory uses native Paseo APIs to read quota reports, open saved chats and synchronize steer labels.
 
-- `assign --apply` announces its target before delivery. Use `--to` to require a specific active steer slot.
+- Assignment previews the destination before delivery.
 
 - Factory commands accept a unique folder or project name. When a name is shared, the error lists the matching scopes and workspace IDs.
 
-- `steer add` and `worker start` accept model and thinking overrides. Permission mode comes from the explicit override, then the chosen profile, then the active steer if it uses the same provider, and finally the provider default. `worker pick` emits one flag per label so Paseo registers the worker correctly.
+- `steer add` and `worker start` accept model and thinking overrides. Permission mode comes from the explicit override, then the chosen profile, then the active steer if it uses the same provider, and finally the provider default.
 
-- After a switch RPC timeout, the CLI checks whether the handoff finished or was queued. Queued handoffs show what they are waiting for.
 
 - Status shows running steers as active even with earlier interruption markers. Status and scope lists group agents closed for at least seven days with finished work and suggest reviewing them for archiving.
 
@@ -49,7 +51,6 @@
 - Catalog exceptions extensible via optional `knownLimits` config field (validated; `model`/`modelPattern`, `thinking`/`mode`); matches are plan conflicts with the reason instead of apply failures.
 - Docs: repo-root `AGENTS.md` with the steer instruction block; worked example for "provider limit reached" (`checkpoint --from-agent`, `switch --to`).
 - Receipt lookup pinned to tested Paseo releases (`RECEIPT_LOOKUP_TESTED_VERSIONS`, `0.16.2`): installed SDK and daemon versions verified, fail-closed without a receipt.
-- Models from the CLI: `models` lists the live catalog, `slot set/rm` and `worker-default` edit the config after catalog validation (`--dry-run` previews, atomic writes).
 - Local mode without GitHub: `{"local": <path>}` entries and `plan --local <path>` plan only project registration, main workspace and steer slots under `local/<folder>` with no `gh` calls.
 - Paseo plugin pilot (`plugin/`, built, typechecked, installed locally): `/factory` commands, panel, settings, and two-stage writes via plugin RPC.
 - Context savings: per-agent context usage in `status` with an optional `usage.warnContextTokens` warning, a `fresh` command for same-slot handoff, and `docs/saving-context.md`.
@@ -72,7 +73,7 @@
 - `/factory resume` as the restart path: clears the steer's context and delivers the resume brief; a "Resume nötig" pill marks affected steers, and resuming on a non-active steer takes over coordination.
 - Priority model lists: `worker list/set/rm/pick` and `steer list/set/rm` manage ordered profiles with availability fallback (`slot set/rm`, `worker-default` deprecated); `model advisor/sensitive` flip the flags; advisor profiles never coordinate, sensitive profiles only get sanitized tasks on provably public repositories.
 - Quota pools and profile health: profiles share a quota pool (`pool`, `quota.warnPct/exhaustedPct`); exhausted pools are skipped with failover to another pool; `worker pick <scope> --failed <profile> --reason <text>` marks a profile unhealthy for 10 minutes.
-- Composer workflows for configuring a host, adopting steers and workers, setting up scopes and domains, and reviewing label repairs. Script-specific CLI options remain available.
+- Composer workflows for configuring a host, adopting steers and workers, setting up scopes and domains, and reviewing label repairs.
 - Worker supervision accepts registered workers identified by metadata, persists delivery retries, and waits for a busy steer before delivering a wake. Interrupted handoffs show the receiving steer and epoch.
 - CHECKPOINT output uses plain field lines inside the code fence. Readers also accept earlier field lines with dashes.
 - The active steer can launch a worker through the native SDK with the account selected by ZeroSub.

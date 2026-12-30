@@ -28,7 +28,7 @@ function hostFieldLabel(field: string): string {
  */
 export function createConfigLoader(
   hostSettings: HostSettingsReader | null,
-  loadPromptOptions: PromptOptionsReader = async () => ({ findingsInPrompts: true, factoryRoot: null, pluginDir: null }),
+  loadPromptOptions: PromptOptionsReader = async () => ({ findingsInPrompts: true, factoryRoot: null }),
   paseo?: Pick<PluginHandlerContext["paseo"], "config">,
 ) {
   async function loadEffectiveConfig(observed?: HostSettingsState): Promise<any> {

@@ -4,11 +4,9 @@
 // the CLI with a temporary config (validation errors only, no daemon).
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { parseRepoInput, GitHubNotFound } from '../plugin/server/core/github.mjs';
 import { STEER_TITLE, STEER_DIGIT_TITLE, steerTitleSlot, steerTitleLabelPatches } from '../plugin/server/core/discovery.mjs';
 import { resolveScope, ScopeConflict } from '../plugin/server/core/scope.mjs';
@@ -213,32 +211,6 @@ test('#2: a retired entry "checkout" is refused with a pointer to direct enrollm
 
 // ---------------------------------------------------------------- #2 retired --checkout flag (CLI validation)
 
-const CLI = fileURLToPath(new URL('../plugin/cli.mjs', import.meta.url));
-
-function runCli(_t, args) {
-  try {
-    const stdout = execFileSync('node', [CLI, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return { status: 0, stdout, stderr: '' };
-  } catch (error) {
-    return { status: error.status ?? 1, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
-  }
-}
-
-test('#2: --help omits retired bulk-provisioning flags and lists agent commands', (t) => {
-  const out = runCli(t, ['--help']);
-  assert.equal(out.status, 0);
-  assert.doesNotMatch(out.stdout, /--repos-file|--allow-fork|--checkout/);
-  assert.match(out.stdout, /status \[scope\]/);
-});
-
-test('#2: removed plan command and retired --checkout flag are rejected', (t) => {
-  let out = runCli(t, ['status', FIRMWARE, '--checkout', '/p/x']);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /checkout/i);
-  out = runCli(t, ['plan', FIRMWARE]);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /\/factory plan/);
-});
 
 // ---------------------------------------------------------------- #4 case-insensitive ids
 

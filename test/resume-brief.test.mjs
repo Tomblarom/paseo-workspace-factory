@@ -297,7 +297,7 @@ test('brief budget holds on adversarial input', () => {
     git: { branch: 'main', sha: 'a'.repeat(40), ahead: 0, behind: 0, changed: 10, paths: Array.from({ length: 10 }, (_, i) => `src/deeply/nested/module${i}/file.ts`) },
   });
   assert.ok(brief.length <= BRIEF_BUDGET);
-  assert.match(brief, /See the stored scope CHECKPOINT/);
+  assert.match(brief, /factory_status/);
   assert.match(brief, /\[…brief truncated to 6000 characters\]$/);
   assert.equal(BRIEF_BUDGET, 6000);
 });
@@ -357,7 +357,7 @@ test('handoff and refresh bound the packet while keeping the checkpoint, paths a
     assert.ok(packet.length <= (handoff ? status.checkpoint.task.length + 1200 : BRIEF_BUDGET));
     if (handoff) assert.equal(parseCheckpointBlock(packet).task, status.checkpoint.task.trim());
     assert.match(packet, /triple-backtick CHECKPOINT block.*task:, tests:, blockers:, next:/);
-    assert.match(packet, /See the stored scope CHECKPOINT/);
+    assert.match(packet, /factory_status/);
     assert.match(packet, handoff ? /optional context shortened to preserve the full task/ : /\[…brief truncated to 6000 characters\]$/);
     assert.match(packet, /src\/board\.ts/);
     assert.match(packet, /unfinished-worker/);
@@ -382,7 +382,7 @@ test('brief caps long sections without losing the tail', () => {
   d.workers = workers;
   const brief = buildResumeBrief(steerStatus(d), { agentState, scope: d.scope, now: () => NOW });
   assert.ok(brief.length <= BRIEF_BUDGET);
-  assert.match(brief, /paseo-factory status example-owner\/example-repo --json/);
+  assert.match(brief, /factory_status/);
   assert.match(brief, /… \+4 more workers/);
   assert.match(brief, /- hub:a/);
 });
@@ -585,11 +585,6 @@ test('fresh preview carries the brief when interrupted', async () => {
   assert.match(preview.packet, /You are the active steer of this scope/);
   assert.match(preview.packet, /fresh tail/);
   assert.equal(preview.packet.match(/FINDINGS\.md/g)?.length, 1);
-});
-
-test('CLI usage documents resume', () => {
-  const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
-  assert.match(out, /resume \[scope\] \[--agent <id>\] \[--json\]/);
 });
 
 test('handoff and resume recover the latest scope epoch over a more recent answer in the outgoing tab', async () => {

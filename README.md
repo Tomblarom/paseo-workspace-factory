@@ -8,6 +8,9 @@ When a coding agent hits its usage limit, another can pick up the saved task and
 
 <sub>Recorded in Paseo with scripted agents and a simulated provider limit. Waiting times are cut. [Watch the MP4](docs/media/demo.mp4)</sub>
 
+Use `/factory` or the Factory panel to manage your workspaces. Paseo gives
+Factory steers and workers the native tools for their roles.
+
 ## How it works
 
 1. **An agent hits its limit.** The coordinating agent has saved the task, tests, blockers, and next step in a checkpoint.

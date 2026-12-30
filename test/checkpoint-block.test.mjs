@@ -247,7 +247,7 @@ test('instruction docs document the status line and worker completion', () => {
   assert.ok(instructions.includes('`status: done|partial|blocked`'), 'optional status line documented');
   assert.match(instructions, /worker without a CHECKPOINT block/i, 'unfinished without CHECKPOINT');
   assert.match(instructions, /interrupted/, 'interrupted counts as unfinished');
-  assert.match(instructions, /resume <scope> --agent <worker-id> --apply/, 'resume uses Factory delivery');
+  assert.match(instructions, /\x60\/factory resume\x60 in its tab/, 'resume uses Factory delivery');
   assert.match(instructions, /resume brief/i, 'resume brief is carried');
   assert.match(instructions, /verify .* against the assignment/i, 'result checked against the task');
 });
@@ -292,7 +292,7 @@ test('any clipped checkpoint field uses whole words and names the concrete inspe
     const parsed = parseCheckpointBlock(packet);
     const clipped = [parsed[field]].flat()[0];
     assert.match(clipped, new RegExp(`^(?:${word} )+\\[…\\]$`));
-    assert.match(packet, new RegExp(`node /plugins/wsf/cli.mjs status ${REPO} --json`));
+    assert.match(packet, /factory_status/);
     assert.match(packet, /brief truncated/);
   }
 });

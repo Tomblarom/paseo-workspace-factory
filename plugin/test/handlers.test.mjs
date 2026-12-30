@@ -1,5 +1,4 @@
-// Plugin RPC handler tests for the thin CLI surface (K12b): verifies every
-// kept CLI RPC produces the same formatted output and enforces scope/caller rules.
+// Factory RPC responses, scope checks and caller authority.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -12,8 +11,7 @@ register("./ts-resolve-hooks.mjs", import.meta.url);
 const handlers = await import("../server/handlers.ts");
 const { createConfigLoader } = await import("../server/config.ts");
 const { collectSteerStates } = await import("../server/steer-feed.ts");
-const { factoryAssign, factoryAssignConfirm, factoryAssignPreview, factorySwitch, factorySwitchPreview, factoryWorkspaceResources } = await import("../shared/factory.ts");
-import { runCli } from "../cli.mjs";
+const { factoryAssign, factoryAssignPreview, factorySwitch, factorySwitchPreview, factoryWorkspaceResources } = await import("../shared/factory.ts");
 import { ASSIGNMENT_KEY } from "../server/core/assign.mjs";
 import { CHECKPOINT_KEY } from "../server/core/steer.mjs";
 import { LABEL, METADATA_KEY, PARENT_LABEL } from "../server/core/paseo.mjs";
@@ -22,8 +20,7 @@ import { acquireLock, LockBusy, withLock, workspaceLockName } from "../server/co
 import { PROFILE_HEALTH_KEY } from "../server/core/quota.mjs";
 import { configureRuntime, runtime } from "../server/core/runtime.mjs";
 import { formatStatus, scopeCandidates, scopeRows } from "../server/core/scopes-view.mjs";
-import { resolveWorkerPick, workerListRows } from "../server/core/models.mjs";
-import { formatWorkersPruneText, formatWorkersText, workersReport, WORKERS_KEY } from "../server/core/supervision.mjs";
+import { formatWorkersText, workersReport, WORKERS_KEY } from "../server/core/supervision.mjs";
 
 const ROOT = mkdtempSync(join(tmpdir(), "k12b-handlers-"));
 test.after(() => rmSync(ROOT, { recursive: true, force: true }));
@@ -205,154 +202,6 @@ test("assignment --to guards the expected active slot without moving authority",
     /Steer B is not active.*authorized domain\/hub steer to switch to B/);
   assert.deepEqual(world.workspaces, before);
   assert.deepEqual(world.sent, []);
-});
-
-function assignmentCli(world, callerId, { send } = {}) {
-  const stateDir = mkdtempSync(join(ROOT, "assign-"));
-  const context = { paseo: fakePaseo(world) };
-  if (send) {
-    const agentRef = context.paseo.agents.ref;
-    context.paseo.agents.ref = (id) => ({ ...agentRef(id), send });
-  }
-  const assignmentLoader = {
-    ...loader,
-    loadEffectiveConfig: async () => {
-      configureRuntime({ runtime: { stateDir } });
-      return loader.loadEffectiveConfig();
-    },
-  };
-  const routes = {
-    [factoryAssignPreview.name]: [factoryAssignPreview, handlers.previewAssign],
-    [factoryAssignConfirm.name]: [factoryAssignConfirm, handlers.confirmAssign],
-    [factoryAssign.name]: [factoryAssign, handlers.applyAssign],
-  };
-  return async (args, caller = callerId) => {
-    const output = [];
-    await runCli(["assign", ...args], {
-      env: caller ? { PASEO_AGENT_ID: caller } : {},
-      out: (line) => output.push(line),
-      connectRpc: async () => ({
-        async invokePluginRpc(pluginId, method, input) {
-          assert.equal(pluginId, "workspace-factory");
-          const [contract, handler] = routes[method];
-          return contract.output.parse(await handler(contract.input.parse(input), context, assignmentLoader, { getZerosub: async () => null }));
-        },
-      }),
-    });
-    return output.join("\n");
-  };
-}
-
-test("CLI confirms the saved multiline assignment and sends its exact preview packet once", async () => {
-  const world = makeWorld();
-  const cli = assignmentCli(world, "steer-a");
-  const fields = { task: "Review fixture\nsecond line", tests: ["test one\ntest two", "test three"], blockers: ["blocked\nby fixture"], next: "Next\nstep" };
-  const before = structuredClone(world.workspaces);
-  const output = await cli([
-    SCOPE, "--task", fields.task, "--test", fields.tests[0], "--test", fields.tests[1],
-    "--blocker", fields.blockers[0], "--next", fields.next, "--report-to", "steer-b",
-  ]);
-  const command = output.split("\n").at(-1);
-  assert.match(command, /^Confirm: paseo-factory assign --confirm [0-9a-f]{16}$/);
-  assert.equal(output.match(/^Confirm: /gm).length, 1);
-  assert.deepEqual(world.workspaces, before);
-  assert.deepEqual(world.sent, []);
-  const args = command.split(" ").slice(3);
-  await assert.rejects(cli(args, "steer-b"), /same caller/);
-  const [first, retry] = await Promise.allSettled([cli(args), cli(args)]);
-  const outcomes = [first, retry];
-  const success = outcomes.find(({ status }) => status === "fulfilled");
-  const refused = outcomes.find(({ status }) => status === "rejected");
-  assert.match(success?.value, /^Assigned: .* · delivered/m);
-  assert.match(refused?.reason.message, /held by another process|already used/);
-  await assert.rejects(cli(args), /already used/);
-  const packet = output.slice(output.indexOf("\n---\n") + 5, output.lastIndexOf("\n---\n"));
-  assert.deepEqual(world.sent, [["steer-a", packet]]);
-  const metadata = world.workspaces[0].metadata;
-  const checkpoint = metadata[CHECKPOINT_KEY];
-  assert.deepEqual({ task: checkpoint.task, tests: checkpoint.tests, blockers: checkpoint.blockers, next: checkpoint.next }, fields);
-  assert.equal(checkpoint.assignedBy, "steer-a");
-  assert.equal(metadata[ASSIGNMENT_KEY].by, "steer-b");
-});
-
-test("CLI rejects stale assignment epochs, holders and checkpoints before writing", async () => {
-  const scenarios = [
-    ["target epoch", /Assignment target changed/, (world) => world.workspaces[0].metadata[METADATA_KEY].epoch++],
-    ["target holder", /Assignment target changed/, (world) => { world.agents[0].id = "replacement"; }],
-    ["scope id", /Assignment target changed/, (world) => { world.workspaces[0].metadata[METADATA_KEY].scope.id = "renamed"; }],
-    ["checkpoint", /Checkpoint changed/, (world) => { world.workspaces[0].metadata[CHECKPOINT_KEY] = { task: "New work" }; }],
-  ];
-  for (const [name, reason, change] of scenarios) {
-    const world = makeWorld();
-    const cli = assignmentCli(world);
-    const { confirmationHash } = JSON.parse(await cli([SCOPE, "--task", "Continue", "--json"]));
-    change(world);
-    const before = structuredClone(world.workspaces);
-    await assert.rejects(cli(["--confirm", confirmationHash]), reason, name);
-    assert.deepEqual(world.workspaces, before, name);
-    assert.deepEqual(world.sent, [], name);
-  }
-});
-
-test("CLI refuses a stale requester epoch across workspaces", async () => {
-  const world = makeWorld();
-  const sourceDir = mkdtempSync(join(ROOT, "assignment-source-"));
-  const source = {
-    id: "wks_source", workspaceDirectory: sourceDir, workspaceKind: "local_checkout", title: "Main",
-    metadata: { [METADATA_KEY]: { main: true, activeSteer: "A", epoch: 5, scope: { id: "source", kind: "dir", locator: sourceDir } } },
-  };
-  world.workspaces.push(source);
-  world.agents.push({
-    ...world.agents[0], id: "source-a", workspaceId: source.id,
-    labels: { [LABEL.scope]: "source", [LABEL.role]: "steer", [LABEL.slot]: "A" },
-  });
-  const cli = assignmentCli(world, "source-a");
-  const { confirmationHash } = JSON.parse(await cli([SCOPE, "--task", "From source", "--json"]));
-  source.metadata[METADATA_KEY].epoch++;
-  const before = structuredClone(world.workspaces);
-  await assert.rejects(cli(["--confirm", confirmationHash]), /Assignment requester changed/);
-  assert.deepEqual(world.workspaces, before);
-  assert.deepEqual(world.sent, []);
-});
-
-test("CLI does not retry a send after a lost delivery response", async () => {
-  const world = makeWorld();
-  const cli = assignmentCli(world, null, { send: async (packet) => {
-    world.sent.push(packet);
-    throw new Error("Response lost");
-  } });
-  const { confirmationHash } = JSON.parse(await cli([SCOPE, "--task", "Continue", "--json"]));
-  const confirmed = JSON.parse(await cli(["--confirm", confirmationHash, "--json"]));
-  assert.equal(confirmed.applied, true);
-  assert.equal(confirmed.deliveryError, "Response lost");
-  await assert.rejects(cli(["--confirm", confirmationHash]), /already used/);
-  assert.equal(world.sent.length, 1);
-});
-
-test("CLI refuses unknown or altered saved assignments and preserves immediate apply", async () => {
-  const world = makeWorld();
-  const cli = assignmentCli(world, "steer-a");
-  const { confirmationHash } = JSON.parse(await cli([SCOPE, "--task", "Preview only", "--no-send", "--json"]));
-  const authorizationFile = join(runtime().planDir, "assignments", `${confirmationHash}.json`);
-  const authorization = JSON.parse(readFileSync(authorizationFile, "utf8"));
-  const modified = structuredClone(authorization);
-  modified.preview.fields.next = "Altered";
-  writeFileSync(authorizationFile, JSON.stringify(modified));
-  const before = structuredClone(world.workspaces);
-  await assert.rejects(cli(["--confirm", "ffffffffffffffff"]), /Unknown assignment preview hash/);
-  await assert.rejects(cli(["--confirm", confirmationHash]), /does not match the confirmation hash/);
-  assert.deepEqual(world.workspaces, before);
-  assert.deepEqual(world.sent, []);
-  writeFileSync(authorizationFile, JSON.stringify(authorization));
-  const silent = JSON.parse(await cli(["--confirm", confirmationHash, "--json"]));
-  assert.equal(silent.applied, true);
-  assert.equal(silent.delivered, false);
-  assert.deepEqual(world.sent, []);
-  const immediate = JSON.parse(await cli([SCOPE, "--task", "Automated", "--apply", "--json"]));
-  assert.equal(immediate.applied, true);
-  assert.equal(immediate.delivered, true);
-  assert.equal(immediate.checkpoint.task, "Automated");
-  assert.equal(world.sent.length, 1);
 });
 
 test("plan RPC normalizes one live bootstrap letter without consulting configured slots", async () => {
@@ -767,7 +616,7 @@ test("activation rechecks the scope epoch under the handover lock", async () => 
   assert.deepEqual(world.sent, []);
 });
 
-test("resume inspection without a destination stays available; advisor CLI output cannot borrow a coordinator target", async () => {
+test("resume inspection without a destination stays available; advisor output cannot borrow a coordinator target", async () => {
   const world = makeWorld();
   const [active, advisor] = world.agents;
   advisor.labels[LABEL.steerRole] = "advisor";
@@ -1213,7 +1062,7 @@ test("workspace status counts queued wakes from completed workers", async () => 
   assert.ok(status.openWorkers.every((worker) => worker.id !== "w-done"));
 });
 
-test("getStatus and getWorkers (list + prune) match core text formatting", async () => {
+test("getStatus and getWorkers match core text formatting", async () => {
   const world = makeWorld();
   const paseo = fakePaseo(world);
   const status = await handlers.getStatus({ repo: SCOPE }, { paseo }, loader);
@@ -1222,17 +1071,6 @@ test("getStatus and getWorkers (list + prune) match core text formatting", async
   const workers = await handlers.getWorkers({ repo: SCOPE }, { paseo }, loader);
   const expectedReport = workersReport(world.workspaces[0].metadata[WORKERS_KEY]).filter(({ id }) => id === "w-live");
   assert.equal(workers.text, formatWorkersText(SCOPE, 3, expectedReport));
-
-  const preview = await handlers.getWorkers({ repo: SCOPE, prune: true }, { paseo }, loader);
-  assert.equal(preview.applied, false);
-  assert.equal(preview.stale, 1);
-  assert.doesNotMatch(preview.text, /w-stale|Old job/);
-  assert.equal(preview.text, formatWorkersPruneText(SCOPE, 3, preview.stale));
-
-  const pruned = await handlers.getWorkers({ repo: SCOPE, prune: true, apply: true }, { paseo }, loader);
-  assert.equal(pruned.applied, true);
-  assert.equal(pruned.removed, 1);
-  assert.equal(world.workspaces[0].metadata[WORKERS_KEY]["w-stale"], undefined);
 });
 
 test("status and resume show the selected steer’s own account and current model windows", async () => {
@@ -1274,24 +1112,20 @@ test("status and resume show the selected steer’s own account and current mode
     /^Quota: codex \(acc-live\) 94% used$/m);
 });
 
-test("pickWorker, listWorkersModels and startWorkerRpc agree and record --failed", async () => {
+test("pickWorker and startWorkerRpc agree and record a failed route", async () => {
   const world = makeWorld();
   const paseo = fakePaseo(world);
   // No live ZeroSub state: worker selection must be deterministic in tests.
   const noZerosub = { getZerosub: async () => null, lookupReceipt: async () => null };
-  const listBefore = await handlers.listWorkersModels({ cwd: world.workspaces[0].workspaceDirectory }, { paseo }, loader, noZerosub);
   const initialPick = await handlers.pickWorker({ repo: SCOPE }, { paseo }, loader, noZerosub);
-  assert.match(initialPick.text, /--label 'wsf\.role=worker' --label 'wsf\.scope=app' --label 'wsf\.owner=A'/);
+  assert.equal(initialPick.profile, "sol");
   const explicit = await handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "sonnet" }, { paseo }, loader, noZerosub);
   assert.equal(explicit.profile, "sonnet");
   await assert.rejects(handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "unknown" }, { paseo }, loader, noZerosub), /unknown profile/);
-  const sel = resolveWorkerPick(CONFIG, world.providers, { repoPublic: listBefore.repoPublic, zerosub: null });
-  assert.equal(listBefore.chosen, sel.profile.name);
-  assert.deepEqual(listBefore.entries, workerListRows(CONFIG, world.providers, sel));
 
-  const pickAfterFail = await handlers.pickWorker({
-    repo: SCOPE, failed: "sol", reason: "429 rate limit",
-  }, { paseo }, loader, noZerosub);
+  const failed = { repo: SCOPE, failed: "sol", reason: "429 rate limit" };
+  await assert.rejects(handlers.pickWorker({ ...failed, agentId: "steer-b" }, { paseo }, loader, noZerosub), /active steer changed/i);
+  const pickAfterFail = await handlers.pickWorker({ ...failed, agentId: "steer-a" }, { paseo }, loader, noZerosub);
   assert.equal(pickAfterFail.profile, "sonnet");
   assert.match(pickAfterFail.text, /skipped "sol": recently failed/);
   await assert.rejects(handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "sol" }, { paseo }, loader, noZerosub), /recently failed/);
@@ -1327,7 +1161,8 @@ test("native profile carries mode, thinking, system prompt and options through w
   const opts = { getZerosub: async () => null, lookupReceipt: async () => null };
   const pick = await handlers.pickWorker({ repo: SCOPE, profile: profile.name }, { paseo }, nativeLoader, opts);
   assert.equal(pick.profileId, profile.id);
-  assert.match(pick.flags, /--thinking high --mode full-access/);
+  assert.equal(pick.thinking, "high");
+  assert.equal(pick.mode, "full-access");
   const started = await handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Build", profile: profile.id, apply: true }, { paseo }, nativeLoader, opts);
   assert.equal(started.profileId, profile.id);
   const expected = {
@@ -1659,7 +1494,7 @@ test("an outgoing steer can queue its own handoff until the exact checkpoint and
   }
 });
 
-test("scope suggestions default to /factory for the removed plan CLI", () => {
+test("scope suggestions point to /factory", () => {
   const candidates = scopeCandidates({
     workspaces: [
       { id: "wks_x", title: "Main", workspaceDirectory: "/tmp/x", metadata: {} },
@@ -1953,7 +1788,7 @@ test("plan by workspace ID enrolls the exact unmanaged workspace even when a sib
   assert.equal(plan.ops.find((op) => op.key === "steer.A").params.workspaceId, workspace.id);
 });
 
-test("status, scopes, plan, feed and CLI switch agree on mixed-case duplicate membership", async () => {
+test("status, scopes, plan, feed and switch RPC agree on mixed-case duplicate membership", async () => {
   const world = makeWorld();
   const [workspace] = world.workspaces;
   const [active, target] = world.agents;
@@ -1978,20 +1813,11 @@ test("status, scopes, plan, feed and CLI switch agree on mixed-case duplicate me
   await assert.rejects(handlers.previewSwitch({ workspaceId: workspace.id, to: "B" }, context, loader), duplicateWarning);
 
   const switchById = async (id) => {
-    await runCli(["switch", "APP", "--to-agent", id, "--apply", "--no-send"], {
-      env: {}, out() {},
-      connectRpc: async () => ({
-        async invokePluginRpc(_pluginId, method, input) {
-          if (method === factorySwitchPreview.name) {
-            return factorySwitchPreview.output.parse(await handlers.previewSwitch(factorySwitchPreview.input.parse(input), context, loader));
-          }
-          assert.equal(method, factorySwitch.name);
-          return factorySwitch.output.parse(await handlers.applySwitch(factorySwitch.input.parse(input), context, loader,
-            { workerHandoverCli: () => {}, getZerosub: async () => null }));
-        },
-        async close() {},
-      }),
-    });
+    const request = factorySwitchPreview.input.parse({ repo: "APP", toAgentId: id });
+    const preview = factorySwitchPreview.output.parse(await handlers.previewSwitch(request, context, loader));
+    const input = factorySwitch.input.parse({ ...request, fingerprint: preview.fingerprint, deliver: "none" });
+    assert.ok(factorySwitch.output.parse(await handlers.applySwitch(input, context, loader,
+      { workerHandoverCli: () => {}, getZerosub: async () => null })).applied);
   };
   await switchById(duplicate.id);
   assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, duplicate.id);
@@ -2037,7 +1863,7 @@ test("a vacant active slot accepts a manual checkpoint and a slot switch, with c
   assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, target.id);
 });
 
-test("panel and CLI start modes prefer explicit mode, then profile, then same-provider holder", async () => {
+test("panel and worker start modes prefer explicit mode, then profile, then same-provider holder", async () => {
   const cases = [
     { profileMode: "read-only", expected: "read-only" },
     { profileMode: "read-only", projectMode: false, expected: "read-only" },
@@ -2224,7 +2050,7 @@ test("worker pick records failure on the configured legacy helper instead of an 
   const picked = await handlers.pickWorker({ repo: SCOPE }, { paseo }, configLoader, opts);
   assert.equal(picked.profile, "helper");
   assert.equal(picked.selector, "legacy:helper");
-  const next = await handlers.pickWorker({ repo: SCOPE, failed: "helper", reason: "429 rate limit" }, { paseo }, configLoader, opts);
+  const next = await handlers.pickWorker({ repo: SCOPE, agentId: "steer-a", failed: "helper", reason: "429 rate limit" }, { paseo }, configLoader, opts);
   assert.equal(next.profile, "sonnet");
   assert.deepEqual(Object.keys(world.workspaces[0].metadata[PROFILE_HEALTH_KEY]), ["helper"]);
 });
@@ -2233,10 +2059,10 @@ test("worker failure reporting requires a stable selector when both namesakes ar
   const { paseo, configLoader, world, opts } = profileReviewFixture(() => [
     { ...reviewProfile, id: "native-helper", name: "helper" },
   ], { workerPriority: [{ legacy: "helper" }, { id: "native-helper" }, { legacy: "sonnet" }] });
-  await assert.rejects(handlers.pickWorker({ repo: SCOPE, failed: "helper", reason: "429" }, { paseo }, configLoader, opts),
+  await assert.rejects(handlers.pickWorker({ repo: SCOPE, agentId: "steer-a", failed: "helper", reason: "429" }, { paseo }, configLoader, opts),
     /ambiguous.*id:.*legacy:helper/i);
   assert.equal(world.workspaces[0].metadata[PROFILE_HEALTH_KEY], undefined);
-  const picked = await handlers.pickWorker({ repo: SCOPE, failed: "legacy:helper", reason: "429" }, { paseo }, configLoader, opts);
+  const picked = await handlers.pickWorker({ repo: SCOPE, agentId: "steer-a", failed: "legacy:helper", reason: "429" }, { paseo }, configLoader, opts);
   assert.equal(picked.selector, "id:native-helper");
   assert.deepEqual(Object.keys(world.workspaces[0].metadata[PROFILE_HEALTH_KEY]), ["helper"]);
 });

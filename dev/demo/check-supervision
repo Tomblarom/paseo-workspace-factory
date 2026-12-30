@@ -18,7 +18,10 @@ touch "$root/gate/csv"
 sleep 6
 touch "$root/gate/api"
 sleep 5
-"$D" node "$root/plugin/cli.mjs" status storefront >/dev/null
+"$D" node --input-type=module -e '
+  const { scope, close } = await import(process.argv[1]);
+  try { await scope("storefront"); } finally { await close(); }
+' "$here/acceptance-lib.mjs"
 sleep 75
 echo "worker reports delivered: $(reports) of 2"
 echo "failed supervision ticks: $("$D" paseo plugin logs workspace-factory | grep -c 'supervise tick failed' || true)"

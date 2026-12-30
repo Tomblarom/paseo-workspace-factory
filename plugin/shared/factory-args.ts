@@ -377,8 +377,7 @@ function parseAdoptPair(pair: string, into: PlanAdoptInput): void {
 
 /**
  * Splits raw --adopt values (repeatable, each comma-separated) into the
- * single-entry adoption map, exactly like the CLI. Throws plain Errors with
- * the CLI message; the parser re-raises them with usage via fail().
+ * single-entry adoption map. The parser adds command usage to errors.
  */
 function splitAdoptPairs(values: string[]): PlanAdoptInput {
   const into: PlanAdoptInput = { adopt: {} };
@@ -391,7 +390,7 @@ function splitAdoptPairs(values: string[]): PlanAdoptInput {
 /**
  * Validates structured --adopt input pair by pair, so direct RPC callers get
  * the same normalization as the slash command. Returns the runner form
- * (`'*'` is the single-entry fallback), exactly like the CLI.
+ * (`'*'` is the single-entry fallback).
  */
 export function normalizePlanAdopt(
   adopt: Record<string, string>,
@@ -409,9 +408,8 @@ export function normalizePlanAdopt(
 }
 
 /**
- * Attaches --name to the single plan entry, like the CLI: a bare address
- * becomes { repo, name }, an object entry carries it alongside. Anything but
- * one entry is rejected, like the CLI. Content validation stays with discovery.
+ * Attaches --name to the single plan entry. A bare address becomes
+ * { repo, name }, and discovery validates the entry's content.
  */
 export function applyPlanName(entries: unknown[], name: string): unknown[] {
   if (entries.length !== 1) {
@@ -428,7 +426,7 @@ export function applyPlanName(entries: unknown[], name: string): unknown[] {
 }
 
 /**
- * Attaches --main to the single plan entry, like the CLI. A blank workspace
+ * Attaches --main to the single plan entry. A blank workspace
  * id and anything but one entry are rejected.
  */
 export function applyPlanMain(entries: unknown[], main: string): unknown[] {
@@ -449,7 +447,7 @@ export function applyPlanMain(entries: unknown[], main: string): unknown[] {
 }
 
 /**
- * Attaches --domain to the single plan entry, like the CLI. An explicit empty
+ * Attaches --domain to the single plan entry. An explicit empty
  * string clears the pointer; anything but one entry is rejected. Content
  * validation stays with discovery.
  */
@@ -468,7 +466,6 @@ export function applyPlanDomain(entries: unknown[], domain: string): unknown[] {
 }
 
 function parseAdoptWorkerPair(pair: string): [string, string | null] {
-  // Same shape as the CLI: <agent-id>[@<slot>], slot uppercase, no owner.
   const match = pair.match(/^([0-9a-f-]{8,})(?:@([A-Za-z]))?$/);
   if (!match) {
     throw new Error(`--adopt-worker expects <agent-id>[@<slot>], got ${pair}`);
@@ -478,9 +475,7 @@ function parseAdoptWorkerPair(pair: string): [string, string | null] {
 
 /**
  * Splits raw --adopt-worker values (repeatable, each comma-separated) into the
- * planner form (agent id to owning slot or null), exactly like the CLI. Throws
- * plain Errors with the CLI message; the parser re-raises them with usage via
- * fail().
+ * planner form (agent id to owning slot or null).
  */
 export function splitAdoptWorkerPairs(values: string[]): Record<string, string | null> {
   const out: Record<string, string | null> = {};
@@ -494,8 +489,7 @@ export function splitAdoptWorkerPairs(values: string[]): Record<string, string |
 /**
  * Re-validates structured --adopt-worker input pair by pair, so direct RPC
  * callers get the same normalization as the slash command (slots uppercase).
- * A non-empty worker map with anything but one entry is rejected, like the
- * CLI.
+ * A non-empty worker map requires a single plan entry.
  */
 export function normalizePlanAdoptWorker(
   adoptWorker: Record<string, string | null>,

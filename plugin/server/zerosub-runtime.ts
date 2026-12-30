@@ -66,8 +66,8 @@ export interface ZerosubSource {
 }
 
 /**
- * Pure normalizer for a `zerosub-switch` row's `data` object, shared with the
- * CLI core: missing fields become null, `detail` is never parsed, unknown
+ * Pure normalizer for a `zerosub-switch` row's `data` object. Missing fields
+ * become null, `detail` is never parsed, and unknown
  * reason/family values are tolerated. A non-object returns null.
  */
 export function parseZerosubSwitchData(data: unknown): ZerosubSwitchRow | null {

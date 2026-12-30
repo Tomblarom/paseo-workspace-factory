@@ -140,8 +140,13 @@ for (const name of ['storefront', 'warehouse']) {
       '',
       'Follow the short test prompt. For a handover or worker report, acknowledge it and',
       'leave a checkpoint without running any tools. The test driver coordinates all work.',
-      'Use only the scratch checkout and the gate named in the worker prompt.',
-      'Do not start other agents, access credentials, call Paseo or use the network.',
+      ...(agentTools ? [
+        'Use Factory tools for the explicit tool test in the first task.',
+        'Use only the scratch workspaces. Do not use the shell, access credentials or use external services.',
+      ] : [
+        'Use only the scratch checkout and the gate named in the worker prompt.',
+        'Do not start other agents, access credentials, call Paseo or use the network.',
+      ]),
       '',
     ].join('\n'));
   }

@@ -259,8 +259,7 @@ export const factorySteerMenuSettings = defineSettings({
 // Worker supervision (S-B): wake cadence, watchdog, and failover.
 // Defaults mirror SUPERVISION_SETTINGS_DEFAULTS in shared/supervise.ts; {}
 // parses into a complete document. `enabled` off silences the whole
-// supervision side (registration, wakes, watchdog); the register keeps
-// whatever the CLI wrote.
+// supervision side (registration, wakes, watchdog) and preserves the register.
 export const factorySupervisionSettings = defineSettings({
   id: "factory-supervision",
   scope: "host",

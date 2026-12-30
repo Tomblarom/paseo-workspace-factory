@@ -16,7 +16,7 @@ export function parseProviderModel(spec) {
   return { provider, model };
 }
 
-/** CLI flag value: undefined keeps the stored value, "null"/"" means explicit null. */
+/** Composer option value: undefined keeps the stored value, "null"/"" means explicit null. */
 export function flagValue(value) {
   if (value === undefined) return undefined;
   if (value === 'null' || value === '') return null;
@@ -106,7 +106,7 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
   const names = Array.isArray(list) ? list : [];
   for (const [index, name] of names.entries()) {
     // The Resources RPC consumes bounded decision codes. Keep diagnostic
-    // text for CLI callers, where catalog and profile details are useful.
+    // text for the routing report, where catalog and profile details are useful.
     const skip = (code, reason) => {
       onSkip?.(index, code);
       skipped.push({ name, reason });
@@ -194,37 +194,6 @@ export function resolveWorkerPick(config, providerEntries, opts = {}) {
   return resolveProfile(config, providerEntries, workerPriority(config), { role: 'worker', ...opts });
 }
 
-/**
- * Worker list rows derived from a `resolveWorkerPick` selection, so list and
- * pick agree. Each row carries `{ position, profile, provider, model,
- * advisor, sensitive, startable, issues, chosen }`: `chosen` is the picked
- * profile, skipped rows are not startable and show the pick skip reason
- * (e.g. `accounts exhausted, earliest reset …`) as their first issue,
- * profiles past the pick keep their catalog availability as fallback info.
- */
-export function workerListRows(config, providerEntries, selection, options = null) {
-  const priority = workerPriority(config);
-  const skipByName = new Map((selection?.skipped ?? []).map((s) => [s?.name, s?.reason]));
-  const chosen = selection?.profile?.name ?? null;
-  const problems = validateProfilesAgainstCatalog(config, providerEntries, priority);
-  return priority.map((name, index) => {
-    const entry = config?.profiles?.[name];
-    const fallback = options && chosen !== name && !skipByName.has(name)
-      ? resolveProfile(config, providerEntries, [name], options).skipped[0]?.reason : null;
-    const skipReason = skipByName.get(name) ?? fallback ?? null;
-    const catalogIssues = problems[name] ?? [];
-    return {
-      position: index + 1, profile: profileLabel(config, name),
-      provider: entry?.provider ?? '?', model: entry?.model ?? '?',
-      advisor: isAdvisorProfile(config, name),
-      sensitive: isSensitiveProfile(config, name) || providerIsSensitive(config, entry?.provider),
-      startable: !skipReason && catalogIssues.length === 0,
-      issues: skipReason ? [skipReason] : [...catalogIssues],
-      chosen: chosen === name,
-    };
-  });
-}
-
 /** Resolve a creation route from host priorities or one explicit profile. */
 export function resolveSteerAdd(config, providerEntries, {
   profile = null, slot = null, accountId = null, advisorSlot = false, usedProfiles = [], repoPublic = null,
@@ -267,31 +236,11 @@ export function resolveSteerAdd(config, providerEntries, {
   return { advisorSlot: advisor, profile: picked, skipped, zerosubAccount, earliestReset };
 }
 
-/** `paseo run` flags for a resolved profile. */
-export function paseoRunFlags(profile, { scope = null, slot = null } = {}) {
-  const quote = (v) => /^[\w./:@+-]+$/.test(v) ? v : "'" + v.replaceAll("'", "'\\''") + "'";
-  const flags = ['--provider', quote(profile.provider), '--model', quote(profile.model)];
-  if (profile.thinking) flags.push('--thinking', quote(profile.thinking));
-  if (profile.mode) flags.push('--mode', quote(profile.mode));
-  if (scope && slot) {
-    for (const label of ['wsf.role=worker', `wsf.scope=${scope}`, `wsf.owner=${slot}`]) {
-      flags.push('--label', `'${label.replaceAll("'", "'\\''")}'`);
-    }
-  }
-  return flags.join(' ');
-}
-
-/**
- * Brief/handoff line for the worker model, e.g.
- * `Worker model: muse/m-1 (mode allowAll) - start workers with
- * `paseo-factory worker pick`` plus a sensitive suffix when the profile is
- * sensitive. Pass the string into brief/handoff builders (they stay pure).
- */
-export function formatWorkerModel(config, profile, { factoryCmd = 'paseo-factory' } = {}) {
+/** Worker route for the scope brief. */
+export function formatWorkerModel(config, profile) {
   const thinking = profile.thinking ? `, thinking ${profile.thinking}` : "";
   const name = profile.nativeId ? ` (${profileLabel(config, profile.name)})` : "";
-  const command = profile.nativeId ? "worker start --apply" : "worker pick";
-  let line = `Worker model: ${profile.provider}/${profile.model} (mode ${profile.mode ?? 'default'}${thinking})${name} - start workers with \`${factoryCmd} ${command}\``;
+  let line = `Worker model: ${profile.provider}/${profile.model} (mode ${profile.mode ?? 'default'}${thinking})${name} - start workers with \`factory_worker\``;
   if (providerIsSensitive(config, profile.provider)) line += ' [sensitive: give only sanitized technical tasks]';
   return line;
 }

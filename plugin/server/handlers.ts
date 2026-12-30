@@ -8,7 +8,6 @@ import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
   factoryApply,
   factoryAssign,
-  factoryAssignConfirm,
   factoryAssignPreview,
   factoryCheckpoint,
   factoryCheckpointPreview,
@@ -30,7 +29,6 @@ import {
   factorySwitchPreview,
   factorySteerAdd,
   factorySteerAddPreview,
-  factoryWorkerList,
   factoryWorkerPick,
   factoryWorkerStart,
   factoryWorkers,
@@ -60,7 +58,7 @@ import {
   storeAuthorization,
   withApplyLock,
 } from "./core/apply.mjs";
-import { AssignRefused, assignmentCheckpointHash, assignScope, saveAssignmentPreview, withAssignmentConfirmation } from "./core/assign.mjs";
+import { AssignRefused, assignScope } from "./core/assign.mjs";
 import { activeMarker, activeScopeHolder, discoveredRepoPublic, liveSlotHolders, outgoingAssignmentRecords, scopeHolderAliases } from "./core/discovery.mjs";
 import { collectCleanupCandidates } from "./core/cleanup.mjs";
 import { isAdvisorSteer, providerIsSensitive, workerPriority } from "./core/config.mjs";
@@ -68,13 +66,13 @@ import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs"
 import { createRunner } from "./core/factory.mjs";
 import { createGh } from "./core/github.mjs";
 import { createGit } from "./core/local.mjs";
-import { buildCandidate, flagValue, formatCatalog, parseProviderModel, paseoRunFlags, projectPermissionMode, resolveProfile, resolveWorkerPick, workerListRows, workerModelLine } from "./core/models.mjs";
+import { buildCandidate, flagValue, formatCatalog, parseProviderModel, projectPermissionMode, resolveProfile, resolveWorkerPick, workerModelLine } from "./core/models.mjs";
 import { QUOTA_DEFAULTS, readProfileHealth, storeProfileFailure } from "./core/quota.mjs";
 import { applySteerAdd, formatSteerAddPreview, planSteerAdd } from "./core/steer-add.mjs";
 import { planHash, WORKSPACE_REGISTRATION } from "./core/planner.mjs";
 import { defaultCreateRewindClient } from "./core/rewind.mjs";
 import { deliverSteerBrief, stageSteerBrief } from "./steer-brief.js";
-import { formatWorkersPruneText, formatWorkersText, pruneWorkerRegister, readWorkers, staleWorkerEntries, workersReport } from "./core/supervision.mjs";
+import { formatWorkersText, readWorkers, workersReport } from "./core/supervision.mjs";
 import { discoveryScopeAliases, guardScope, scopeHolder, ScopeGuardError } from "./core/scope-guard.mjs";
 import { readSteerAction } from "./core/steer-action.mjs";
 import { startScopedWorker } from "./core/workers.mjs";
@@ -135,7 +133,7 @@ function agentScopeId(agent: any): string | null {
 }
 
 /**
- * Resolves a scope address like the CLI (scope id, wks_ id, path, legacy
+ * Resolves a scope address (scope id, wks_ id, path, legacy
  * local/ alias), or the scope of the current workspace when no address is
  * given. A workspace without a scope gets a clear message plus the plan
  * call that would adopt it; anything else passes through to legacy discovery.
@@ -277,7 +275,7 @@ export async function getResume(
 ): Promise<any> {
   const agentId = input.agentId?.trim() || null;
   const { config, discovery, scope, deprecatedAlias, status, snapshot } = await discoverOne(paseo, loader, input.repo?.trim() || undefined, input.workspaceId, agentId);
-  // The CLI's reply becomes agent context. An explicit --agent changes the
+  // Tool replies become agent context. An explicit agent ID changes the
   // subject of the brief, while the calling tab still receives its output.
   const recipients = new Set([agentId, input.callerId?.trim()].filter((id): id is string => Boolean(id)));
   const checkRecipients = async () => {
@@ -774,7 +772,7 @@ export async function getPlan(
       throw new Error(`--local path ${flag} does not exist or is not a directory`);
     }
   }
-  // --hub plans a hub-kind scope, like the CLI: a directory path or a
+  // --hub plans a hub-kind scope: a directory path or a
   // worktree workspace id (workspace:<id>, worktree:<id> or bare wks_…).
   const hubEntries = hubFlags.map((flag) => {
     if (!flag?.trim()) throw new Error("--hub needs a directory path or workspace:<id>");
@@ -800,8 +798,8 @@ export async function getPlan(
     : snapshot
     ? [(await resolveEntryForAddress(paseo, undefined, input.workspaceId, snapshot)).target]
     : [...repos, ...localFlags.map((p) => ({ local: resolve(p) })), ...hubEntries];
-  // Single-entry options attach in CLI order (name, main, domain); each helper
-  // re-validates count and conflicts for direct RPC callers, like the CLI.
+  // Single-entry options attach in order (name, main, domain); each helper
+  // re-validates count and conflicts for direct RPC callers.
   if (input.name !== undefined) entries = applyPlanName(entries, input.name) as any[];
   if (input.main !== undefined) entries = applyPlanMain(entries, input.main) as any[];
   if (input.domain !== undefined) entries = applyPlanDomain(entries, input.domain) as any[];
@@ -1414,37 +1412,6 @@ export async function getWorkers(
   );
   const scopeId = discovery.scope?.id ?? status.repo;
   const epoch = discovery.mainWorkspace?.metadata?.[METADATA_KEY]?.epoch ?? null;
-  if (input.prune) {
-    const stale = (staleWorkerEntries as any)((readWorkers as any)(discovery.mainWorkspace?.metadata ?? null), discovery.agents ?? []);
-    if (!input.apply) {
-      return {
-        scope: scopeId,
-        epoch,
-        stale: stale.length,
-        applied: false,
-        deprecatedAlias,
-        scopeInfo: scope,
-        text: (formatWorkersPruneText as any)(scopeId, epoch, stale.length),
-      };
-    }
-    if (!discovery.mainWorkspace) {
-      throw new Error("workers --prune --apply needs a factory main workspace with worker state");
-    }
-    const pruned: any = await (pruneWorkerRegister as any)({
-      client: paseo,
-      workspaceId: discovery.mainWorkspace.id,
-      agents: discovery.agents ?? [],
-    });
-    return {
-      scope: scopeId,
-      epoch,
-      removed: pruned.removed.length,
-      applied: true,
-      deprecatedAlias,
-      scopeInfo: scope,
-      text: (formatWorkersPruneText as any)(scopeId, epoch, pruned.removed.length, { applied: true }),
-    };
-  }
   const agentById = new Map<string, any>((discovery.agents ?? []).map((agent: any) => [agent.id, agent]));
   const report = (workersReport as any)((readWorkers as any)(discovery.mainWorkspace?.metadata ?? null))
     .filter(({ id, reportExcerpt }: any) => reportExcerpt || isExplicitScopeWorker(agentById.get(id), scopeId));
@@ -1489,10 +1456,10 @@ async function resolveWorkerSelection(
   const exactWorkspaceId = "exactWorkspaceId" in request ? request.exactWorkspaceId : null;
   const input = "exactWorkspaceId" in request ? {} : request;
   if (input.failed !== undefined && !input.reason) {
-    throw new Error("worker pick --failed needs --reason <text>");
+    throw new Error("A failed profile needs a reason");
   }
   if (input.reason !== undefined && input.failed === undefined) {
-    throw new Error("worker pick --reason needs --failed <profile>");
+    throw new Error("A failure reason needs a profile selector");
   }
   const config = await loader.loadEffectiveConfig().catch((error) => {
     if (exactWorkspaceId === null) throw error;
@@ -1542,18 +1509,24 @@ async function resolveWorkerSelection(
   const requestedProfileKey = input.profile ? profileKey(config, input.profile) : null;
   let profileHealth = readProfileHealth((exactScope?.workspace ?? discovery?.mainWorkspace)?.metadata);
   if (input.failed !== undefined) {
-    if (!scopeAddress) throw new Error("worker pick --failed needs a scope so the failure can be recorded");
+    if (!scopeAddress) throw new Error("Reporting a profile failure requires a scope");
     const key = profileKey(config, input.failed, workerPriority(config));
     const failed = config.profiles?.[key];
     if (!failed) throw new Error(config.nativeProfileProblems?.[key] ?? `Unknown profile "${input.failed}"`);
-    if (!discovery?.mainWorkspace) {
-      throw new Error("worker pick --failed needs a factory main workspace with worker state");
+    const workspace = discovery?.mainWorkspace;
+    const state = workspace?.metadata?.[METADATA_KEY];
+    if (!scope || !workspace || !state) {
+      throw new Error("Reporting a profile failure requires a Factory workspace");
     }
+    if (!input.agentId) throw new Error("Only the active steer can report a failed profile.");
     const record: any = await (storeProfileFailure as any)({
       client: paseo,
-      workspaceId: discovery.mainWorkspace.id,
+      workspaceId: workspace.id,
       profile: { ...failed, name: key },
       text: input.reason,
+      guard: (held: any) => guardScope({ client: paseo, held, workspaceId: workspace.id,
+        scopeId: scope.id, epoch: state.epoch, agentId: input.agentId, slot: state.activeSteer,
+        aliases: discoveryScopeAliases(discovery), config }),
     });
     profileHealth = { ...(profileHealth ?? {}), [record.profile]: record };
   }
@@ -1591,12 +1564,12 @@ export async function getWorkspaceResources(
 }
 
 export async function pickWorker(
-  input: RpcInput<typeof factoryWorkerPick>,
+  input: RpcInput<typeof factoryWorkerPick> & { failed?: string; reason?: string },
   { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
-  const { config, repoPublic, selection, discovery, scope } = await resolveWorkerSelection(paseo, loader, input, extra);
+  const { config, repoPublic, selection } = await resolveWorkerSelection(paseo, loader, input, extra);
   const { profile, skipped, zerosubAccount } = selection;
   if (!profile) {
     const tried = skipped.length
@@ -1605,17 +1578,13 @@ export async function pickWorker(
     throw new Error(`No startable worker profile (tried ${tried})`);
   }
   const sensitive = providerIsSensitive(config, profile.provider);
-  const status = discovery ? (steerStatus as any)(discovery, { config }) : null;
-  const state = status?.state;
-  const active = activeScopeHolder(liveSlotHolders(status?.steers ?? [], state?.activeSteer), state);
-  const flags = (paseoRunFlags as any)(profile, active && scope?.id ? { scope: scope.id, slot: state.activeSteer } : {});
   const label = profileLabel(config, profile.name);
   const selector = profile.nativeId ? `id:${profile.nativeId}` : config.nativeProfileIds ? `legacy:${profile.name}` : profile.name;
   const text = [
     `Worker pick: "${label}" (${profile.provider}/${profile.model})${sensitive ? " [sensitive: give only sanitized technical tasks]" : ""}${zerosubAccount ? ` [quota candidate ${zerosubAccount}]` : ""}`,
-    `paseo run ${flags}`,
+    ...(profile.mode ? [`Mode: ${profile.mode}`] : []),
+    ...(profile.thinking ? [`Thinking: ${profile.thinking}`] : []),
     ...(config.nativeProfileIds ? [`Profile selector: ${selector}`] : []),
-    ...(profile.systemPrompt || profile.options ? ["Use paseo-factory worker start to apply the complete profile."] : []),
     ...skipped.map((s: any) => `skipped "${profileLabel(config, s.name)}": ${s.reason}`),
   ].join("\n");
   return {
@@ -1628,35 +1597,9 @@ export async function pickWorker(
     mode: profile.mode ?? null,
     sensitive,
     zerosubAccount: zerosubAccount ?? null,
-    flags,
     skipped: skipped.map((entry: any) => ({ ...entry, name: profileLabel(config, entry.name) })),
     repoPublic,
     text,
-  };
-}
-
-export async function listWorkersModels(
-  input: RpcInput<typeof factoryWorkerList>,
-  { paseo }: PluginHandlerContext,
-  loader: ConfigLoader,
-  extra?: ZerosubHandlerExtra,
-): Promise<any> {
-  const { config, entries, repoPublic, selection, options } = await resolveWorkerSelection(paseo, loader, input, extra);
-  const rows: any[] = (workerListRows as any)(config, entries, selection, options);
-  const priority: string[] = (workerPriority as any)(config).map((key: string) => profileLabel(config, key));
-  const lines = [`Worker priority (default "${priority[0] ?? "-"}", → currently picked):`];
-  for (const row of rows) {
-    const tags = `${row.advisor ? " [advisor]" : ""}${row.sensitive ? " [sensitive]" : ""}`;
-    lines.push(`${row.chosen ? "→" : " "} ${row.position}. ${row.profile}${tags} ${row.startable ? "✓" : "✗"} ${row.provider}/${row.model}${row.startable ? "" : ` (${row.issues.join("; ")})`}`);
-  }
-  if (!rows.length) lines.push("(no worker profiles configured)");
-  return {
-    defaultProfile: priority[0] ?? null,
-    priority,
-    chosen: selection.profile ? profileLabel(config, selection.profile.name) : null,
-    repoPublic,
-    entries: rows,
-    text: lines.join("\n"),
   };
 }
 
@@ -1832,15 +1775,7 @@ export async function previewAssign(
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
-  const { options: { discovery }, dry, fingerprint, requester, deprecatedAlias, scope } = await prepareAssign(input, paseo, loader, extra);
-  const confirmationHash = input.save ? saveAssignmentPreview({
-    workspaceId: discovery.mainWorkspace.id,
-    checkpointHash: assignmentCheckpointHash(discovery.mainWorkspace.metadata),
-    callerId: input.callerId ?? null,
-    requester,
-    send: input.save.send,
-    preview: dry,
-  }) : undefined;
+  const { dry, fingerprint, deprecatedAlias, scope } = await prepareAssign(input, paseo, loader, extra);
   return {
     scope: dry.scope,
     epoch: dry.epoch,
@@ -1858,40 +1793,8 @@ export async function previewAssign(
     deliveryError: null,
     deprecatedAlias,
     scopeInfo: scope,
-    ...(input.save ? { confirmationHash, send: input.save.send } : {}),
     fingerprint,
   };
-}
-
-export async function confirmAssign(
-  input: RpcInput<typeof factoryAssignConfirm>,
-  { paseo }: PluginHandlerContext,
-  loader: ConfigLoader,
-): Promise<any> {
-  await loader.loadEffectiveConfig(); // initialize the runtime path before looking up the saved preview
-  return withAssignmentConfirmation({
-    hash: input.hash,
-    callerId: input.callerId ?? null,
-    apply: async (saved: any, consume: () => void) => {
-      const { config, discovery, snapshot } = await discoverOne(paseo, loader, undefined, saved.workspaceId);
-      if (!isDeepStrictEqual(assignmentRequester(snapshot, saved.callerId), saved.requester)) {
-        throw new Error("Assignment requester changed since the preview; run a new preview");
-      }
-      return (assignScope as any)({
-        client: paseo,
-        discovery,
-        config,
-        ...saved.preview.fields,
-        apply: true,
-        send: saved.send,
-        assignedBy: saved.callerId,
-        requester: saved.requester,
-        reportTo: saved.preview.reportTo,
-        admitTarget: (agent: any) => readPrivacyAdmission(agent, { paseo, getConfig: () => loader.loadEffectiveConfig() }, saved.workspaceId),
-        confirmation: { ...saved, consume },
-      });
-    },
-  });
 }
 
 export async function applyAssign(

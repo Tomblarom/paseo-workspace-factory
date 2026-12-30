@@ -145,7 +145,7 @@ test('fresh keeps the advisor status when an alternative is selected explicitly'
 test('resume brief addresses advisor steers and carries the worker model', () => {
   const discovery = steerDiscovery(CONFIG);
   const status = steerStatus(discovery, { config: CONFIG });
-  const line = 'Worker model: codex/gpt-6.2-sol (mode full-access) - start workers with `paseo-factory worker pick`';
+  const line = 'Worker model: codex/gpt-6.2-sol (mode full-access) - start workers with `factory_worker`';
   const advisor = buildResumeBrief(status, { agentId: 'agent-e', config: CONFIG, workerModel: line });
   assert.match(advisor, /^Resume brief for example\/repo \(unknown\) · epoch 1 · active steer A \(agent-a\)\.\nYou are an advisor steer: answer only, never coordinate or take over\.[\s\S]*\nWorker model: codex/);
   const active = buildResumeBrief(status, { agentId: 'agent-a', config: CONFIG, workerModel: line });

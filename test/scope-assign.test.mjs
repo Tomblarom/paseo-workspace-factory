@@ -2,7 +2,6 @@
 // delivery to the active scope steer. Fakes only; no daemon, no GitHub.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { assignScope, buildAssignment, AssignRefused, ASSIGNMENT_KEY } from '../plugin/server/core/assign.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
 import { CHECKPOINT_KEY, parseCheckpointBlock } from '../plugin/server/core/steer.mjs';
@@ -225,9 +224,4 @@ test('buildAssignment is deterministic and complete', () => {
   const fields = { slot: 'B', steerId: 'steer-b', epoch: 1, task: 't', tests: [], blockers: ['b'], next: null };
   assert.equal(buildAssignment(status, fields), buildAssignment(status, fields));
   assert.match(buildAssignment(status, fields), /^next: none$/m);
-});
-
-test('CLI usage documents assign', () => {
-  const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
-  assert.match(out, /assign <scope> --task <text>/);
 });

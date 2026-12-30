@@ -2,16 +2,23 @@ import assert from 'node:assert/strict';
 import { join } from 'node:path';
 import { agent, available, close, enroll, eventually, logs, metadata, paseo, root, scope, send } from './acceptance-lib.mjs';
 
-const names = ['factory_status', 'factory_resume', 'factory_checkpoint', 'factory_worker', 'factory_steer_add', 'factory_assign', 'factory_handover'];
+const steerCalls = { factory_status: 1, factory_resume: 1, factory_checkpoint: 1, factory_worker: 2,
+  factory_steer_add: 1, factory_assign: 1, factory_handover: 1 };
 const awaiting = async (label, read) => eventually(label, read, 150);
 
 async function expectTools(id, expected) {
-  return awaiting('Codex did not call the expected Factory tools', async () => {
+  return awaiting('Codex did not complete the expected Factory calls', async () => {
     const { items } = await logs(id);
-    const calls = items.filter(({ type }) => type === 'tool_call');
-    const trace = JSON.stringify(calls);
-    if ((await agent(id))?.status === 'error') throw new Error('The scratch Codex agent entered an error state.');
-    return expected.every((name) => trace.includes(name));
+    const calls = items.filter(({ type, mcp }) => type === 'tool_call' && mcp?.server === 'paseo');
+    const missing = Object.entries(expected).filter(([name, count]) =>
+      calls.filter(({ mcp, status }) => mcp.tool === name && status === 'completed').length < count);
+    if (!missing.length) return true;
+    const current = await agent(id);
+    if (current?.status === 'error') throw new Error('The scratch Codex agent entered an error state.');
+    if (current?.status === 'idle' && calls.some(({ status }) => status === 'failed')) {
+      throw new Error(`The scratch Codex agent ended without a successful ${missing.map(([name]) => name).join(', ')} call.`);
+    }
+    return false;
   });
 }
 
@@ -33,7 +40,7 @@ try {
     'Call factory_assign with scope warehouse and task "Acknowledge this sandbox assignment without calling tools or editing files."',
     'Call factory_handover to B. End your turn with a final fenced CHECKPOINT with task: Tool smoke, tests: Factory tool calls, blockers: none, next: acknowledge the handover and worker report on separate lines.',
   ].join('\n'));
-  await expectTools(lead, names);
+  await expectTools(lead, steerCalls);
   await awaiting('Codex tool handover did not activate B', async () => (await scope('storefront')).state.activeSteer === 'B');
   await awaiting('Codex assignment did not reach the other scope', async () =>
     (await metadata(other.workspace.id))['wsf.assignment']?.by === lead);
@@ -42,7 +49,7 @@ try {
     return Object.entries(workers).find(([, worker]) => worker.task?.includes('Tool smoke worker'))?.[0];
   });
   assert.equal((await agent(workerId)).provider, 'demo-sub5');
-  await expectTools(workerId, ['factory_resume']);
+  await expectTools(workerId, { factory_resume: 1 });
   await awaiting('The Codex worker did not report', async () =>
     (await metadata(main.workspace.id))['wsf.workers']?.[workerId]?.state === 'done');
   console.log('PASS real Codex steer and worker exercised the Factory tools, assignment and handover');

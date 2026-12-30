@@ -158,9 +158,21 @@ async function matrix() {
 
 try {
   const action = process.argv[2] ?? 'all';
-  assert.ok(['all', 'setup', 'matrix', 'existing'].includes(action));
-  if (action !== 'matrix') await setup(action === 'existing');
-  if (action === 'all' || action === 'matrix') await matrix();
+  assert.ok(['all', 'setup', 'matrix', 'existing', 'restricted'].includes(action));
+  if (action === 'restricted') {
+    const page = await browserPage({ width: 390, height: 870 }, 'en-US', 'dark');
+    await openWorkspace(page, `${origin}/workspace/${process.argv[3]}`);
+    await showFactory(page);
+    const warning = dashboard(page).getByRole('alert').filter({ hasText: 'Factory agent tools are disabled or restricted' });
+    await warning.waitFor();
+    assert.match(await warning.innerText(), /Disabled tools worker.*Use this panel/);
+    const box = await dashboard(page).boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= 391, JSON.stringify(box));
+    console.log('Factory tool warning visible in the 390 px workspace panel');
+  } else {
+    if (action !== 'matrix') await setup(action === 'existing');
+    if (action === 'all' || action === 'matrix') await matrix();
+  }
 } finally {
   await close();
   await browser.close();

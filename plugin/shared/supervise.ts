@@ -124,13 +124,11 @@ export function formatScopeTakeover(args: {
   kind: "domain" | "hub";
   reason: string;
   openWorkers: readonly OpenWorkerSummary[];
-  factoryCmd?: string;
 }): string {
-  const cmd = args.factoryCmd ?? "paseo-factory";
   const tail =
     args.kind === "domain"
-      ? `check \`${cmd} status ${args.scopeId}\` and reassign the work or escalate with a \`hub:\` blocker`
-      : `check \`${cmd} status ${args.scopeId}\` and reassign the work or provision a new steer (a \`user:\` blocker only as the last step)`;
+      ? `use \`factory_assign\` to reassign the work or escalate with a \`hub:\` blocker`
+      : `use \`factory_assign\` to reassign the work or ask the user to provision a new steer (a \`user:\` blocker only as the last step)`;
   return (
     `[factory] Scope ${args.scopeId}, epoch ${String(args.epoch ?? "?")}: ` +
     `no steer answers (${args.reason}). As the ${args.kind} steer, ${tail}. ` +

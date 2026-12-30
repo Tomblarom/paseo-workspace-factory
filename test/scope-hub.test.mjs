@@ -2,7 +2,6 @@
 // an existing dir scope converts via scope.convert (metadata only). Fakes only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { normalizeEntry } from '../plugin/server/core/discovery.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
 import { applyPlans, createExecutors, createAuthorization } from '../plugin/server/core/apply.mjs';
@@ -240,8 +239,4 @@ test('convert keeps the stored id unless --name renames; other kinds refuse', as
   });
   const [refused] = await runnerFor(wt).runPlans([{ local: '/wt/x', hub: true }]);
   assert.match(refused.conflicts.find((c) => c.key === 'scope.convert').reason, /only dir scopes convert/);
-});
-
-test('CLI rejects removed plan command with /factory pointer', () => {
-  assert.throws(() => execFileSync('node', ['plugin/cli.mjs', 'plan', '--hub', '/tmp/hub'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), /\/factory plan/);
 });

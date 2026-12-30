@@ -32,8 +32,7 @@ repeat passed.
 
 ## Review regression checks
 
-- The panel and CLI both previewed a Read Only same-provider standby from a Full Access profile, and panel confirmation created it in Read Only mode. [Standby RPC test](../plugin/test/cli-handlers.test.mjs)
-- A simulated apply timeout after a committed self-takeover printed the original preview packet after status confirmed the new holder and epoch. The CLI made one apply call. [CLI timeout test](../test/cli-rpc.test.mjs)
+- The panel and RPC both previewed a Read Only same-provider standby from a Full Access profile, and panel confirmation created it in Read Only mode. [Standby RPC test](../plugin/test/handlers.test.mjs)
 - A completed foreground turn with an owned background command suppressed the incomplete-checkpoint reminder. Beyond the stale threshold, the watchdog kept the worker running with no warning. The completed result still reached the steer. [Worker reports test](../plugin/test/worker-reports.test.mjs)
 - The installed steer prompt directs checkpoint and brief references to durable repository files. The documentation uses the registered **Factory: open panel** action for the Command Center. [Role prompt test](../plugin/test/role-prompts.test.mjs) · [Setup documentation test](../plugin/test/factory-workspace-state.test.mjs)
 
@@ -78,7 +77,7 @@ requires both lists to survive the reload itself. The older parser can only
 reconstruct one value per field.
 
 If the active steer’s last reply contains the checkpoint you want to keep,
-run `paseo-factory checkpoint <scope> --from-steer <slot>` before rollback.
+run `/factory checkpoint <scope> --from-steer <slot>` before rollback.
 The candidate saves that reply with a newer checkpoint timestamp. The older
 resume handler leaves the saved lists intact while that reply remains the
 last turn. Keep a copy of the lists if new turns can intervene.
@@ -100,4 +99,40 @@ The scripted `p` case exercises native route creation and profile changes.
 clear
 dev/demo/acceptance scripted p
 DEMO_SCOPE_COUNT=30 DEMO_PLUGIN_REF="$(git rev-parse eff5510)" dev/demo/acceptance upgrade "$PWD/plugin"
+```
+
+
+### Native agent tools
+
+The scripted `t` case uses Paseo’s MCP transport to call the steer and worker
+tools, checks that a non-steer must use the human assignment preview, verifies
+a provider with tools disabled, and reports serialized schema
+sizes for the Factory tools (2,446 bytes for a steer and 229 bytes for a
+worker in the current build). Set `DEMO_TOOLS_UI=1` to check the warning
+in Chromium at 390 px. Upgrades from `main` at `9e24b3c` directly to the
+plugin-only build and through `7de3cab` passed. Both busy scripted agents
+listed the updated tools through their existing MCP connections after reload.
+Both provider processes reopened on the next prompt. Rollback restored the
+entry point, settings and pending report with the same workspace and epoch.
+
+Codex CLI 0.180.0 also exercised the full tool loop via its app-server with a
+loopback Responses fixture using the `gpt-5.3-codex` catalog entry. The fixture
+supplied the model responses. In a separate upgrade from `9e24b3c`, both
+in-flight Codex turns finished. The next prompt reopened each saved thread with
+the new role instructions and both agents called a Factory tool. The initial
+fixture request under `gpt-6.2-sol`
+lacked the Factory tool definitions even though the app-server reported the
+Paseo MCP connection ready. The subscription-backed case uses one or two
+dedicated Codex demo homes and still needs verification on the intended route.
+
+In Paseo 0.23.0, Claude builds a native Paseo MCP server from the launch
+catalog. Muse receives the session MCP server configuration on both start
+and resume. These paths were checked in the adapters. Live delivery on both
+providers remains unverified.
+
+```bash
+clear
+DEMO_TOOLS_UI=1 dev/demo/acceptance scripted t p
+DEMO_PLUGIN_REF="$(git rev-parse 9e24b3c)" dev/demo/acceptance upgrade "$PWD/plugin"
+dev/demo/acceptance tools-real
 ```

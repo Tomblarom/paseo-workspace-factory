@@ -1,12 +1,19 @@
 // Worker adoption and steer detach (S7): --adopt-worker labels, --detach op,
 // labelled workers in status. Fakes only.
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { createRunner } from '../plugin/server/core/factory.mjs';
 import { applyPlans, createExecutors, createAuthorization } from '../plugin/server/core/apply.mjs';
 import { steerStatus, buildHandoff } from '../plugin/server/core/steer.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
+import { configureRuntime } from '../plugin/server/core/runtime.mjs';
+
+const stateDir = mkdtempSync(join(tmpdir(), 'factory-worker-adopt-'));
+configureRuntime({ runtime: { stateDir } });
+test.after(() => rmSync(stateDir, { recursive: true, force: true }));
 
 const CONFIG = {
   version: 1,
@@ -337,11 +344,6 @@ test('status and handoff show the foreign worker workspace', async () => {
   assert.equal(status.workers.length, 1);
   const packet = buildHandoff(status, { from: { slot: 'A', id: steer.id }, to: { slot: 'A', id: steer.id }, epoch: 1, git: null, lastMessage: null, language: 'en' });
   assert.match(packet, new RegExp(`workspace ${foreign.id}`));
-});
-
-test('CLI usage points plan/setup to /factory', () => {
-  const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
-  assert.match(out, /\/factory in the Paseo composer/);
 });
 
 test('cross-scope adoption detaches and optionally copies the approved checkpoint as history', async () => {

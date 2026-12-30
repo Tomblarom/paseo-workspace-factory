@@ -579,50 +579,6 @@ export async function removeWorker({ client, workspaceId, workerId, lock = withL
   return updateWorkerEntry({ client, workspaceId, workerId, event: 'archived', eventDetails: { retainReport }, lock });
 }
 
-/** Register IDs absent from the live daemon list, for explicit pruning. */
-export function staleWorkerEntries(register, agents) {
-  const live = new Set((agents ?? []).filter((agent) => agent && !agent.archivedAt).map((agent) => agent.id));
-  return workersReport(register).map(({ id }) => id).filter((id) => !live.has(id));
-}
-
-/**
- * Locked removal of stale worker entries (see staleWorkerEntries): re-reads
- * the register under the workspace lock, removes every stale id through the
- * `archived` register event, writes back and verifies by re-reading.
- * Returns { removed, register }. Never touches state files directly.
- */
-export async function pruneWorkerRegister({ client, workspaceId, agents = null, lock = withLock }) {
-  if (!workspaceId) throw new Error('pruneWorkerRegister needs a workspaceId');
-  const workspace = client.workspaces.ref(workspaceId);
-  return lock(workspaceLockName(workspaceId), async (held) => {
-    const metadata = (await workspace.refresh())?.metadata ?? {};
-    const register = readWorkers(metadata);
-    const stale = staleWorkerEntries(register, agents);
-    let state = { ...register };
-    for (const id of stale) {
-      state = applyWorkerEvent(state, id, 'archived');
-    }
-    if (stale.length) {
-      held.verify(); // the lock file must still be the locked inode right before the write
-      await workspace.setMetadata({ [WORKERS_KEY]: state });
-      const written = (await workspace.refresh())?.metadata?.[WORKERS_KEY] ?? null;
-      if (!isDeepStrictEqual(written, state)) throw new Error(`Worker register not verifiable after write in workspace ${workspaceId}`);
-    }
-    return { removed: stale, register: state };
-  });
-}
-
-/** Human-readable output for `workers --prune` (dry-run preview or applied result). */
-export function formatWorkersPruneText(scopeId, epoch, stale, { applied = false, factoryCmd = 'paseo-factory' } = {}) {
-  const count = stale ?? 0;
-  const head = applied
-    ? `Workers of ${scopeId} · epoch ${epoch ?? '-'} · pruned ${count} stale entr${count === 1 ? 'y' : 'ies'}`
-    : `Workers of ${scopeId} · epoch ${epoch ?? '-'} · prune preview: ${count} stale entr${count === 1 ? 'y' : 'ies'}`;
-  if (!count) return applied ? `${head}\n(nothing to prune)` : `${head}\n(nothing to prune)`;
-  return applied ? head : `${head}\nApply: ${factoryCmd} workers ${JSON.stringify(scopeId)} --prune --apply`;
-}
-
-/** Human-readable register for `workers [scope]`, including retained reports. */
 export function formatWorkersText(scopeId, epoch, entries) {
   const list = entries ?? [];
   const open = list.filter((e) => !e.retired && isOpenWorkerState(e.state)).length;

@@ -12,7 +12,7 @@ import { planRepository } from '../plugin/server/core/planner.mjs';
 import { buildSteerCreate } from '../plugin/server/core/steer-create.mjs';
 import { applyPlans, createAuthorization, createExecutors } from '../plugin/server/core/apply.mjs';
 import { planSteerAdd } from '../plugin/server/core/steer-add.mjs';
-import { WORKERS_KEY, formatWorkersPruneText, pruneWorkerRegister, staleWorkerEntries } from '../plugin/server/core/supervision.mjs';
+import { WORKERS_KEY } from '../plugin/server/core/supervision.mjs';
 import { scopeRows } from '../plugin/server/core/scopes-view.mjs';
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
@@ -527,43 +527,6 @@ test('fresh --worker keeps the previous parent and never the calling agent', asy
 function workerEntry(task, state) {
   return { task, startedBy: 'A', startedAt: '2026-11-24T09:00:00.000Z', epoch: 1, state, status: null, resumes: 0, lastWakeAt: null, pendingWake: null };
 }
-
-test('staleWorkerEntries flags archived and unknown agents, never live ones', () => {
-  const register = { 'w-live': workerEntry('a', 'running'), 'w-arch': workerEntry('b', 'blocked'), 'w-gone': workerEntry('c', 'running') };
-  const agents = [{ id: 'w-live', archivedAt: null }, { id: 'w-arch', archivedAt: '2026-11-24T00:00:00.000Z' }];
-  assert.deepEqual(staleWorkerEntries(register, agents), [
-    'w-arch',
-    'w-gone',
-  ]);
-});
-
-test('pruneWorkerRegister removes stale entries under the lock and verifies the write', async () => {
-  const world = makeWorld();
-  provisioned(world);
-  world.workspaces[0].metadata[WORKERS_KEY] = { 'w-live': workerEntry('a', 'running'), 'w-arch': workerEntry('b', 'blocked'), 'w-gone': workerEntry('c', 'running') };
-  const agents = [{ id: 'w-live', archivedAt: null }, { id: 'w-arch', archivedAt: '2026-11-24T00:00:00.000Z' }];
-  const client = fakeClient(world);
-  const { removed, register } = await pruneWorkerRegister({ client, workspaceId: world.workspaces[0].id, agents, lock: testLock });
-  assert.deepEqual(removed, ['w-arch', 'w-gone']);
-  assert.deepEqual(Object.keys(register), ['w-live']);
-  assert.deepEqual(Object.keys(world.workspaces[0].metadata[WORKERS_KEY]), ['w-live']);
-  assert.equal(world.calls.filter((c) => c[0] === 'workspace.setMetadata').length, 1);
-  const again = await pruneWorkerRegister({ client, workspaceId: world.workspaces[0].id, agents, lock: testLock });
-  assert.deepEqual(again.removed, []);
-  assert.equal(world.calls.filter((c) => c[0] === 'workspace.setMetadata').length, 1, 'no write when nothing is stale');
-});
-
-test('formatWorkersPruneText previews and reports removals', () => {
-  const stale = ['w-arch'];
-  const preview = formatWorkersPruneText(REPO, 1, stale.length);
-  assert.match(preview, /prune preview: 1 stale entry/);
-  assert.doesNotMatch(preview, /w-arch/);
-  assert.match(preview, /--prune --apply/);
-  const applied = formatWorkersPruneText(REPO, 1, stale.length, { applied: true });
-  assert.match(applied, /pruned 1 stale entry/);
-  assert.ok(!applied.includes('--apply'));
-  assert.match(formatWorkersPruneText(REPO, 1, 0), /nothing to prune/);
-});
 
 // ------------------------------------------------------- ambiguous holders
 

@@ -3,11 +3,9 @@
 // shapes as local-mode.test.mjs; gh must never be called.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { normalizeEntry, isWorktreeWorkspace } from '../plugin/server/core/discovery.mjs';
 import { GitHubNotFound, remoteToFullName } from '../plugin/server/core/github.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
@@ -454,10 +452,6 @@ test('apply adopts the worktree with fakes and creates no project or workspace',
   assert.equal(after.status, 'complete');
 });
 
-test('CLI rejects removed plan command', () => {
-  assert.throws(() => execFileSync('node', ['plugin/cli.mjs', 'plan', 'workspace:wks_1'], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }), /\/factory plan/);
-});
-
 // --------------------------------- github --main adoption (#3): a worktree
 // workspace becomes the main workspace of a github scope; the scope id stays
 // owner/repo, no duplicate project or workspace is created.
@@ -512,17 +506,6 @@ function githubMainWorld() {
   world.checkouts[WT_DIR] = { remotes: { origin: `https://github.com/${MOBILE}.git` }, linkedWorktree: true };
   addProject(world, '/p/mobile');
   return world;
-}
-
-const CLI = fileURLToPath(new URL('../plugin/cli.mjs', import.meta.url));
-
-function runCli(_t, args) {
-  try {
-    const stdout = execFileSync('node', [CLI, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    return { status: 0, stdout, stderr: '' };
-  } catch (error) {
-    return { status: error.status ?? 1, stdout: error.stdout ?? '', stderr: error.stderr ?? '' };
-  }
 }
 
 test('--main: normalizeEntry accepts workspace refs and refuses non-github entries', () => {
@@ -639,15 +622,6 @@ test('--main: plan and status find the adopted worktree main without the flag', 
   const status = steerStatus(d);
   assert.equal(status.repo, MOBILE);
   assert.equal(status.workspace?.id, wt.id);
-});
-
-test('--main: CLI rejects removed plan and --main flag', (t) => {
-  let out = runCli(t, ['plan', MOBILE, '--main', 'workspace:wks_abc123']);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /main|\/factory plan/i);
-  out = runCli(t, ['status', MOBILE, '--main', 'workspace:wks_abc123']);
-  assert.equal(out.status, 1);
-  assert.match(out.stderr, /main/i);
 });
 
 test('live github scope resolves to its own non-worktree workspace over a sibling dir-scoped clone', async () => {

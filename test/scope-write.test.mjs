@@ -3,7 +3,6 @@
 // the non-destructive scope supplement, and scoped --adopt. Fakes only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { normalizeEntry } from '../plugin/server/core/discovery.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
 import { applyPlans, createExecutors, createAuthorization } from '../plugin/server/core/apply.mjs';
@@ -399,10 +398,4 @@ test('adopt maps by slot for the single entry ("*" fallback or exact scope id)',
   assert.equal(single.ops.find((o) => o.key === 'steer.A').params.agentId, one.id);
   const [exact] = await runnerFor(world).runPlans([{ local: '/p/one' }], { adopt: { one: { A: one.id } } });
   assert.equal(exact.ops.find((o) => o.key === 'steer.A').params.agentId, one.id);
-});
-
-test('CLI usage points plan to /factory and omits retired flags', () => {
-  const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
-  assert.match(out, /\/factory in the Paseo composer/);
-  assert.doesNotMatch(out, /--repos-file|--allow-fork|--checkout/);
 });

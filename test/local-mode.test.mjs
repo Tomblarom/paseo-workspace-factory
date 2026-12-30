@@ -2,7 +2,6 @@
 // Same fake world shapes as workspace-factory.test.mjs; gh must never be called.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -350,11 +349,6 @@ test('ambiguous local/<folder> lookup is a conflict', async () => {
   assert.equal(p.status, 'conflict');
   assert.match(p.conflicts[0].reason, /Several local directories match/);
   assert.equal(ghCalls(world).length, 0);
-});
-
-test('CLI usage points plan to /factory', () => {
-  const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
-  assert.match(out, /Setup and management commands .*\/factory/);
 });
 
 test('existing scope discovery can avoid recursive checkout roots', async () => {

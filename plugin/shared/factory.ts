@@ -448,22 +448,20 @@ export const factoryModelsList = defineRpc({
   }),
 });
 
-// Live provider catalog, rendered like the CLI `models` command.
+// Live provider catalog for the composer and Factory settings.
 export const factoryModelsCatalog = defineRpc({
   name: "factory.models.catalog",
   input: z.object({}),
   output: z.looseObject({ text: z.string() }),
 });
 
-// Worker register of one scope, rendered like the CLI `workers` command.
+// Worker register for the current scope.
 export const factoryWorkers = defineRpc({
   name: "factory.workers",
   input: z.object({
     repo: z.string().min(1).optional(),
     workspaceId: z.string().min(1).optional(),
     agentId: z.string().min(1).optional(),
-    prune: z.boolean().optional(),
-    apply: z.boolean().optional(),
   }),
   output: z.looseObject({
     scope: z.string(),
@@ -473,7 +471,7 @@ export const factoryWorkers = defineRpc({
   }),
 });
 
-// Resolved worker profile plus `paseo run` flags, like `worker pick`.
+// Resolved worker profile and availability.
 export const factoryWorkerPick = defineRpc({
   name: "factory.worker.pick",
   input: z.object({
@@ -482,8 +480,6 @@ export const factoryWorkerPick = defineRpc({
     agentId: z.string().min(1).optional(),
     cwd: z.string().min(1).optional(),
     profile: z.string().min(1).optional(),
-    failed: z.string().min(1).optional(),
-    reason: z.string().min(1).optional(),
   }),
   output: z.looseObject({
     profile: z.string(),
@@ -494,29 +490,9 @@ export const factoryWorkerPick = defineRpc({
     thinking: z.string().nullable(),
     mode: z.string().nullable(),
     sensitive: z.boolean(),
-    flags: z.string(),
     zerosubAccount: z.string().nullable(),
     skipped: z.unknown(),
     repoPublic: z.boolean().nullable().optional(),
-    text: z.string(),
-  }),
-});
-
-// Scope-aware worker priority list with availability, like `worker list`.
-export const factoryWorkerList = defineRpc({
-  name: "factory.worker.list",
-  input: z.object({
-    repo: z.string().min(1).optional(),
-    workspaceId: z.string().min(1).optional(),
-    agentId: z.string().min(1).optional(),
-    cwd: z.string().min(1).optional(),
-  }),
-  output: z.looseObject({
-    defaultProfile: z.string().nullable(),
-    priority: z.array(z.string()),
-    chosen: z.string().nullable(),
-    repoPublic: z.boolean().nullable(),
-    entries: z.array(z.unknown()),
     text: z.string(),
   }),
 });
@@ -582,7 +558,7 @@ const assignArgs = {
 
 export const factoryAssignPreview = defineRpc({
   name: "factory.assign.preview",
-  input: z.object({ ...assignArgs, save: z.object({ send: z.boolean() }).optional() }),
+  input: z.object(assignArgs),
   output: z.looseObject({
     scope: z.string(),
     epoch: z.number(),
@@ -592,7 +568,6 @@ export const factoryAssignPreview = defineRpc({
     packet: z.string(),
     packetChars: z.number(),
     fingerprint: z.string(),
-    confirmationHash: z.string().optional(),
   }),
 });
 
@@ -611,15 +586,6 @@ export const factoryAssign = defineRpc({
     ...assignArgs,
     fingerprint: z.string().min(1),
     send: z.boolean().optional(),
-  }),
-  output: assignResult,
-});
-
-export const factoryAssignConfirm = defineRpc({
-  name: "factory.assign.confirm",
-  input: z.strictObject({
-    hash: z.string().regex(/^[0-9a-f]{16}$/),
-    callerId: z.string().min(1).optional(),
   }),
   output: assignResult,
 });

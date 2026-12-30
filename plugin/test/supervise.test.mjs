@@ -918,7 +918,7 @@ test("all actionable outcomes wake immediately; simultaneous events debounce", a
   const texts = sendsTo(world, steers.A.id);
   assert.equal(texts.length, 1);
   assert.match(texts[0], /Worker \(done task\): result reported/);
-  assert.doesNotMatch(texts[0], /paseo-factory resume|Ignore if your epoch|Archive accepted|agent-\d/);
+  assert.doesNotMatch(texts[0], /factory_resume|Ignore if your epoch|Archive accepted|agent-\d/);
   assert.ok(!texts[0].includes("blocked task"));
   const pending = world.workspaces[0].metadata[WORKERS_KEY][partial.id].pendingWake;
   assert.match(pending.digest, /^[a-f0-9]{64}$/);

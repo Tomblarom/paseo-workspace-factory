@@ -105,7 +105,6 @@ const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 const MANAGED_CREATION_KEY = `${METADATA_KEY}.managedSteerCreation`;
 const OWNER_KEY = "wsf.owner";
 const BUSY_STATUSES = ["running", "initializing"];
-const FACTORY_CMD = "paseo-factory";
 
 interface SettingsSource {
   settings?: SupervisionSettings | null;
@@ -116,7 +115,6 @@ interface SettingsSource {
 export interface SuperviseDeps extends SettingsSource, ZerosubSource {
   nowIso?: string;
   nowMs?: number;
-  factoryCmd?: string;
   draining?: boolean;
   bootCheckDone?: boolean;
   lock?: (name: string, fn: (held: { verify: () => void }) => Promise<any>) => Promise<any>;
@@ -1317,7 +1315,7 @@ interface FailoverResult {
 /**
  * Annotates the scope checkpoint with the failover (source "failover",
  * previous steer, reason) so resume and handoff show the takeover. Unlike the
- * CLI writeCheckpoint this keeps task, capturedAt and the interrupted flag:
+ * writeCheckpoint this keeps task, capturedAt and the interrupted flag:
  * it annotates, it does not start a new checkpoint. Epoch-checked under the
  * workspace lock; skipped without a task checkpoint.
  */
@@ -1910,7 +1908,6 @@ export async function runFailoverCheck(
       return { action: "wait", reason: "brief-pending" };
     }
   }
-  const factoryCmd = deps.factoryCmd ?? FACTORY_CMD;
   const summary: { id: string; state: string }[] = open.map((entry: any) => ({ id: entry.id, state: entry.state }));
   let text = formatScopeTakeover({
     scopeId: scope.id,
@@ -1918,7 +1915,6 @@ export async function runFailoverCheck(
     kind: next.kind,
     reason,
     openWorkers: summary,
-    factoryCmd,
   });
   if (forkNote) text = `${text}\n${forkNote}`;
   const targetScope = findScope(scopes, factoryIdentity(byId.get(next.steerId)?.labels)?.scopeId ?? "");
@@ -1958,7 +1954,7 @@ interface WatchdogResult {
 /**
  * One watchdog pass over all scopes: backfill adopted workers without an
  * entry, drop entries of archived workers, reconcile restart marks that never
- * got a turn.after (CLI drain marks planned-restart, then the daemon
+ * got a turn.after (the drain marks planned-restart, then the daemon
  * restarts), mark idle running workers stale (queued for the batched wake),
  * and run the failover check per scope. Restart reconciliation only touches
  * idle workers whose interrupt record is still the latest word, so a recovery

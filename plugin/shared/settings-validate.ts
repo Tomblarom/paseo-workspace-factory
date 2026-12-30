@@ -101,13 +101,13 @@ export function validateQuotaSettings(values: QuotaSettingsValues): string[] {
   return errors;
 }
 
-/** Same account rule the CLI config validator uses (plugin/server/core/config.mjs). */
+/** Same account rule as the server validator (plugin/server/core/config.mjs). */
 export const GITHUB_OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 /**
  * Absolute-path check without node:path (this module stays import-free so the
  * client bundle and plain node:test use it): POSIX roots plus Windows drive
- * and UNC roots. The CLI re-checks with path.isAbsolute on its own platform.
+ * and UNC roots. The server checks with path.isAbsolute on its own platform.
  */
 export function isAbsolutePath(value: string): boolean {
   return value.startsWith("/") || value.startsWith("\\\\") || /^[A-Za-z]:[\\/]/.test(value);

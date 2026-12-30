@@ -62,11 +62,11 @@ export function readProfileHealth(metadata) {
  * only its own top-level key, so it can never roll back a concurrent
  * switch/epoch in the `wsf` scope state. Returns the stored record.
  */
-export async function storeProfileFailure({ client, workspaceId, profile, text, lock = withLock, now = Date.now(), unhealthyMinutes = PROFILE_UNHEALTHY_MINUTES }) {
+export async function storeProfileFailure({ client, workspaceId, profile, text, lock = withLock, guard = null, now = Date.now(), unhealthyMinutes = PROFILE_UNHEALTHY_MINUTES }) {
   const record = recordProfileFailure(profile, text, { now, unhealthyMinutes });
   const workspace = client.workspaces.ref(workspaceId);
   return lock(workspaceLockName(workspaceId), async (held) => {
-    const metadata = (await workspace.refresh())?.metadata ?? {};
+    const metadata = guard ? (await guard(held)).metadata : (await workspace.refresh())?.metadata ?? {};
     const state = { ...(readProfileHealth(metadata) ?? {}), [record.profile]: record };
     held.verify(); // the lock file must still be the locked inode right before the write
     await workspace.setMetadata({ [PROFILE_HEALTH_KEY]: state });

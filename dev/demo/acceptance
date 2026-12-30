@@ -39,9 +39,12 @@ if [[ "$phase" == tools-real ]]; then
   exit
 fi
 
-if [[ "$phase" == real ]]; then
+if [[ "$phase" == real || "${DEMO_TOOLS_UI:-0}" == 1 ]]; then
   npm_cli=$(readlink -f -- "$(command -v npm)")
   "$demo" node "$npm_cli" install --prefix "$DEMO_ROOT/browser" --no-save --no-audit --no-fund playwright-core@1.66.1
+fi
+
+if [[ "$phase" == real ]]; then
   "$demo" node "$here/acceptance-ui.mjs" setup
   result=0
   "$demo" node "$here/acceptance-real.mjs" || result=$?

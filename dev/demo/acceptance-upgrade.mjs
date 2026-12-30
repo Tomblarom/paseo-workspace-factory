@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import {
   agent, busy, call, close, demo, done, enroll, eventually, metadata, paseo, patchMetadata, reports, root, scope, send, setting, start, toolProbe,
@@ -41,6 +41,8 @@ function readProbe(marker) {
 
 try {
   const before = await scope(repo);
+  assert.ok(existsSync(join(root, 'plugin/cli.mjs')), 'The upgrade baseline must ship the terminal entry point');
+  const baselineHasTools = existsSync(join(root, 'plugin/server/agent-tools.ts'));
   const a = before.state.activeAgentId;
   assert.equal((await call('factory.status', { workspaceId: before.workspace.id })).state.activeSteer, 'A');
   const id = before.workspace.id;
@@ -99,13 +101,13 @@ try {
     `QA: tools ${runningMarker} ${JSON.stringify({ calls: [], gate: runningMarker })}`, 'scripted', runningMarker);
   const workerReady = await eventually('The baseline worker did not enumerate tools', () =>
     readProbe(`${runningMarker}-ready`));
-  assert.deepEqual(workerReady.before, []);
+  assert.deepEqual(workerReady.before.map(({ name }) => name), baselineHasTools ? ['factory_resume'] : []);
   const worker = await start(repo, a, `QA: hold ${marker}`, 'scripted', marker);
   writeFileSync(join(root, 'gate', marker), '');
   await eventually('Synthetic pending wake missing', async () => (await metadata(id))['wsf.workers']?.[worker]?.pendingWake);
 
   const steerProbe = await toolProbe(a, steerMarker, [], steerMarker);
-  assert.deepEqual(steerProbe.ready.before, []);
+  assert.equal(steerProbe.ready.before.length, baselineHasTools ? 7 : 0);
   assert.ok(busy(await agent(a)));
   const configBackup = readFileSync(configPath);
   // Replace only the isolated installed code. Native settings, metadata and
@@ -121,6 +123,7 @@ try {
   await demo('paseo', 'plugin', 'reload', 'workspace-factory');
 
   const after = await scope(repo);
+  assert.equal(existsSync(join(root, 'plugin/cli.mjs')), existsSync(join(candidate, 'cli.mjs')));
   assert.equal(after.workspace.id, id);
   assert.equal(after.state.activeAgentId, a);
   assert.equal(after.state.epoch, before.state.epoch);
@@ -140,6 +143,10 @@ try {
   assert.equal(activeTools.pid, steerProbe.ready.pid);
   assert.ok(activeTools.tools.some(({ name }) => name === 'factory_status'));
   await done(a);
+  const nextSteerTurn = await toolProbe(a, 'upgrade-steer-next-turn', [['factory_status', {}]]);
+  assert.notEqual(nextSteerTurn.pid, steerProbe.ready.pid, 'The next steer prompt must reopen the ACP provider');
+  assert.equal(nextSteerTurn.results[0].isError, false, nextSteerTurn.results[0].text);
+  await done(a);
   await setting(settings, (values) => ({ ...values, paused: false }));
   await eventually('Pending baseline report was not delivered by updated code', async () =>
     (await reports(a, marker)).length === 1);
@@ -149,13 +156,16 @@ try {
   assert.equal(workerTools.pid, workerReady.pid);
   assert.deepEqual(workerTools.tools.map(({ name }) => name), ['factory_resume']);
   await done(running);
+  await eventually('The original worker turn did not report after the update', async () =>
+    (await reports(a, runningMarker)).length === 1);
   const nextTurn = await toolProbe(running, 'upgrade-worker-next-turn', [['factory_resume', {}]]);
   assert.notEqual(nextTurn.pid, workerReady.pid, 'Paseo must reopen the ACP provider to update its launch contract');
   assert.equal(nextTurn.results[0].isError, false, nextTurn.results[0].text);
   await done(running);
-  console.log('i/tools PASS both running sessions saw the live MCP tool swap; the next worker prompt reopened the provider');
-  await eventually('The original running worker did not report after the update', async () =>
-    (await reports(a, runningMarker)).length >= 1);
+  console.log('i/tools PASS both running sessions saw the live MCP tool swap and reopened on their next prompt');
+  // The probe runs a second worker turn, so each turn produces its own report.
+  await eventually('The two worker turns did not report after the update', async () =>
+    (await reports(a, runningMarker)).length === 2);
   console.log('i PASS candidate reload retained the synthetic settings, epoch, checkpoint, running worker and pending report');
 
   // Manual resume while paused exercises checkpoint parsing and keeps the ACP session.
@@ -192,6 +202,7 @@ try {
   renameSync(join(root, 'plugin'), staging);
   renameSync(join(root, 'plugin-baseline'), join(root, 'plugin'));
   await demo('paseo', 'plugin', 'enable', 'workspace-factory');
+  assert.ok(existsSync(join(root, 'plugin/cli.mjs')));
   const restored = await scope(repo);
   assert.equal((await call('factory.worker.pick', { repo })).profile, 'helper');
   await checkExtraScopes();
@@ -221,7 +232,7 @@ try {
   await eventually('Candidate report was not delivered by the restored baseline', async () =>
     (await reports(a, rollbackMarker)).length === 1, 70);
   assert.equal((await reports(a, marker)).length, 1);
-  assert.equal((await reports(a, runningMarker)).length, 1);
+  assert.equal((await reports(a, runningMarker)).length, 2);
   console.log('i PASS rollback retained candidate settings, checkpoint and pending report without repeating earlier reports');
   assert.equal(resumedCheckpoint.task, rollbackTask);
   assert.equal(resumedCheckpoint.next, restored.checkpoint.next);

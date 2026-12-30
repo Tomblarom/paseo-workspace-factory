@@ -137,6 +137,6 @@ test('a 100,000-character worker assignment is an excerpt in the bounded resume 
   assert.match(brief, /Task \(excerpt\): Inspect the imports\./);
   assert.match(brief, /^> Verify the build\.$/m);
   assert.doesNotMatch(brief, /Final requirement/);
-  assert.match(brief, /See the worker register/);
+  assert.match(brief, /factory_resume/);
   assert.match(brief, /^next: Rerun E2E$/m);
 });

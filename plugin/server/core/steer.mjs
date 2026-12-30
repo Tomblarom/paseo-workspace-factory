@@ -27,7 +27,7 @@ import { formatCheckpointBlock, parseCheckpointBlock } from '../../shared/checkp
 import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, archiveSuggestions, checkpointIsStale, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
 import { readRewindPoint, rewindAndBrief } from './rewind.mjs';
-import { factoryCliCommand, STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
+import { STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
 import { findingsPassage } from './findings.mjs';
 import { readSteerAction, readStagedSteerBrief, readCleanupAction, readEffectReceipt, effectReceiptKey, actionEntry, newSteerAction, reconcileSteerSend, unsettledAccountMove } from './steer-action.mjs';
 import { actionFact } from './action-facts.mjs';
@@ -448,9 +448,9 @@ export function composeBrief(status, {
     if (checkpointHeading) lines.push(checkpointHeading);
     lines.push(quoteBrief(checkpointBlock.split('\n').slice(2, -1).join('\n')));
   }
-  const target = /^[\w./:@-]+$/.test(scope ?? '') ? scope : "'" + String(scope ?? '').replaceAll("'", "'\\''") + "'";
   const truncation = limit > budget ? '[…optional context shortened to preserve the full task]' : `[…brief truncated to ${budget} characters]`;
-  const marker = `\nSee the ${worker ? 'worker register and last saved CHECKPOINT' : 'stored scope CHECKPOINT and worker register'}. Inspect with \`${factoryCliCommand(promptOptions)} status ${target} --json\`.\n${truncation}`;
+  const inspect = worker ? 'factory_resume' : 'factory_status';
+  const marker = `\nUse \`${inspect}\` for the latest saved work.\n${truncation}`;
   if (workerAssignment) {
     const room = budget - lines.join('\n').length - marker.length - 1;
     const quoted = workerAssignment.slice(0, Math.max(0, room)).replace(/\r?\n/g, '\n> ');

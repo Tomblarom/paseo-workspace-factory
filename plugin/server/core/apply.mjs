@@ -229,7 +229,7 @@ export function memoryProgress(initial = null) {
  * @param execute       async (op, config) => verified result
  * @param progress      { load(), save(state) } persisted per authorization
  * @param guard         called right before every daemon/git call and progress write
- *                      (the CLI passes the apply lock's inode check)
+ *                      (the caller passes the apply lock's inode check)
  */
 export async function applyPlans({ authorization, config, confirm, runPlans, execute, lookupReceipt, progress = memoryProgress(), journal = () => {}, guard = () => {}, maxStepsPerRepo }) {
   if (!authorization) throw new ApplyRefused('No stored plan; run plan first and confirm its hash');

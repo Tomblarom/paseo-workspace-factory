@@ -4,9 +4,7 @@
 // signatures except an explicit opt-in. It is the single source for the quota
 // thresholds (documented: warn 93, exhausted 95), the quota sampling cadence
 // and staleness rule, the drain-marker predicate, and the built-in
-// catalog-exceptions table. It lives in plugin/shared/ so the plugin client,
-// the plugin server and the CLI (via the core in plugin/server/core/) all
-// import this single copy directly.
+// catalog-exceptions table. The plugin client and server both import it.
 //
 // Anything here must stay serializable and browser-safe: no RegExp literals
 // (patterns are strings, compiled at use), no process/env access.
@@ -50,7 +48,7 @@ export function isDrainMarkerActive(marker, nowMs = Date.now()) {
  * Settings the catalog advertises but a provider rejects when an agent is created.
  * Observed 2026-11-23: copilot/claude-sonnet-5.5 lists thinking options, yet
  * creation fails with "setReasoningEffort ... not supported".
- * Serializable shape (modelPattern is a string): both the CLI validator and
+ * Serializable shape (modelPattern is a string): both the server validator and
  * the plugin settings UI match against it.
  */
 export const KNOWN_UNSUPPORTED = [

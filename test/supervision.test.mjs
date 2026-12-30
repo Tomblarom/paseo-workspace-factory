@@ -5,7 +5,6 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { execFileSync } from 'node:child_process';
 import {
   WORKERS_KEY, TASK_MAX, SUPERVISION_DEFAULTS,
   nextWorkerState, statusForEvent, turnEndEvent, eventForRestartReason,
@@ -502,10 +501,4 @@ test('workers report sorts entries; text prints header and lines', () => {
   assert.ok(text.indexOf('w-a') < text.indexOf('w-b'));
   assert.match(text, /w-a blocked "first" · started by A epoch 3 · resumes 2 · status blocked · last wake .* · pending wake/);
   assert.match(formatWorkersText(REPO, 3, []), /\(no supervised workers\)/);
-});
-
-test('CLI usage documents workers', () => {
-  const out = execFileSync('node', ['plugin/cli.mjs', '--help'], { encoding: 'utf8' });
-  assert.match(out, /workers \[scope\] \[--prune\] \[--apply\] \[--json\]/);
-  assert.match(out, /--prune removes entries whose agent is gone/);
 });
