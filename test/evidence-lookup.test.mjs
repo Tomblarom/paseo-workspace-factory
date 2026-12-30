@@ -8,6 +8,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CREATION_SNAPSHOT_PHASES, lookupCreationReceipt, paseoBinary } from '../plugin/server/core/paseo.mjs';
+import { configureRuntime } from '../plugin/server/core/runtime.mjs';
 
 const DAEMON = { version: '0.17.4', features: { creationLifecycle: true } };
 const SNAPSHOT = { kind: 'workspace', idempotencyKey: 'key-1', revision: 3, phase: 'completed', workspaceId: 'wks_test', agentId: null, error: null };
@@ -195,8 +196,16 @@ test('SDK fallback preserves the Desktop CLI executable selection', async (t) =>
   const npm = fixture();
   t.after(desktop.cleanup);
   t.after(npm.cleanup);
+  // The fallback only applies to the default binary name; CI overrides it for all tests.
   const previousPath = process.env.PATH;
-  t.after(() => { process.env.PATH = previousPath; });
+  const previousBin = process.env.PASEO_FACTORY_PASEO_BIN;
+  delete process.env.PASEO_FACTORY_PASEO_BIN;
+  configureRuntime();
+  t.after(() => {
+    process.env.PATH = previousPath;
+    if (previousBin !== undefined) process.env.PASEO_FACTORY_PASEO_BIN = previousBin;
+    configureRuntime();
+  });
   process.env.PATH = [desktop.cliPath.slice(0, -6), npm.cliPath.slice(0, -6)].join(process.platform === 'win32' ? ';' : ':');
   assert.equal(paseoBinary('paseo'), desktop.cliPath);
   assert.deepEqual(await lookupCreationReceipt('workspace', 'key-1', { cliPath: paseoBinary() }), SNAPSHOT);
