@@ -1858,7 +1858,7 @@ export async function previewAssign(
 }
 
 export async function confirmAssign(
-  input: { hash: string; callerId: string },
+  input: { hash: string; callerId: string; workspaceId?: string },
   { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
 ): Promise<any> {
@@ -1867,6 +1867,7 @@ export async function confirmAssign(
     hash: input.hash,
     callerId: input.callerId,
     apply: async (saved: any, consume: () => void) => {
+      if (input.workspaceId && input.workspaceId !== saved.workspaceId) throw new Error("This assignment is outside your workspace.");
       const { config, discovery, snapshot } = await discoverOne(paseo, loader, undefined, saved.workspaceId);
       await coordinatorScope(paseo, saved.callerId, `workspace:${saved.workspaceId}`, snapshot);
       if (!isDeepStrictEqual(assignmentRequester(snapshot, saved.callerId), saved.requester)) {
@@ -1883,7 +1884,14 @@ export async function confirmAssign(
         requester: saved.requester,
         reportTo: saved.preview.reportTo,
         admitTarget: (agent: any) => readPrivacyAdmission(agent, { paseo, getConfig: () => loader.loadEffectiveConfig() }, saved.workspaceId),
-        confirmation: { ...saved, consume },
+        confirmation: { ...saved, consume, admitCaller: async () => {
+          const caller = (await paseo.agents.ref(input.callerId).refresh())?.agent;
+          if (!caller || caller.archivedAt || caller.background || caller.workspaceId !== saved.requester?.workspaceId) {
+            throw new Error("Assignment requester changed since the preview; run a new preview");
+          }
+          const privacy = await readPrivacyAdmission(caller, { paseo, getConfig: () => loader.loadEffectiveConfig() }, saved.workspaceId);
+          if (!privacy.allowed) throw new Error(privacy.reason ?? "Assignment requester is no longer admitted.");
+        } },
       });
     },
   });

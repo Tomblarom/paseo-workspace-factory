@@ -183,8 +183,8 @@ provider in Paseo or use the Factory panel and composer yourself.
 | `status --domain`, `scopes` | `/factory scopes` and the Factory panel |
 | `resume` | `factory_resume` for your own brief, or `/factory resume` in the recipient’s tab |
 | `checkpoint` | `factory_checkpoint` or `/factory checkpoint` |
-| `switch` | `factory_handover` or **Handover** in the Factory panel |
-| `assign` | `factory_assign` from the active steer, or preview and confirm `/factory assign` in the composer |
+| `switch` | Preview with `factory_handover`, then repeat with the same target and `confirm`, or use **Handover** in the Factory panel |
+| `assign` | Preview and confirm `factory_assign` within the active steer’s scope, or use `/factory assign` in the composer |
 | `worker pick`, `worker start` | `factory_worker` without or with a task |
 | `worker list`, `steer add` | `/factory worker list` for priority order, `factory_steer_add` or **Add Steer** for creation |
 | `plan --adopt … --detach` | `/factory plan`; confirm the plan in Paseo |
@@ -214,7 +214,7 @@ composer with `/factory assign <scope> --task "…"`.
 | `assign <scope> --to <slot> --expect-epoch <n>`, `assign --confirm <hash>` | `factory_assign` with `scope`, `task`, `to` and `expectEpoch`, then call again with only `confirm`. The receipt belongs to the requesting tab and can be used once. |
 | `checkpoint <scope> --from-agent <id>` | `factory_checkpoint` with `scope` and `fromAgent` pointing to the active steer |
 | `resume <scope> [--agent <id>] [--apply]` | `factory_resume` with `scope`, optional `agent`, and `resume: true` to continue an interrupted worker |
-| `switch <scope> --to <slot>` or `--to-agent <id>` | `factory_handover` with `scope` and either `to` or `agent` |
+| `switch <scope> --to <slot>` or `--to-agent <id>` | `factory_handover` with `scope` and either `to` or `agent`, then repeat with `confirm` from the preview |
 | `steer add <scope>` | `factory_steer_add` with `scope` and the desired `slot` and route |
 
 For worker start and steer creation, pass a profile or `model` in
@@ -223,6 +223,8 @@ For worker start and steer creation, pass a profile or `model` in
 `demo-local/some-model`.
 
 ### Tool rollout for running scopes
+
+Keep the CLI-bearing build until every returning tab has successfully called its required Factory tools on its intended provider route, or its provider session has closed for a controlled reopen. A required tool disabled by provider policy blocks CLI removal for that route. Transfer its work to a verified tab or to a human in the Factory panel before cutover.
 
 1. The native-profile build can ship independently. Run the Codex
    `dev/demo/acceptance tools-real` case and the cross-scope
@@ -243,7 +245,8 @@ For worker start and steer creation, pass a profile or `model` in
    `factory_status` from the steer and `factory_resume` from the worker on
    the routes used by those tabs. Check the Factory panel for restrictions.
    This transitional build checks the base tools. The coordinator toolset
-   must already have passed the separate demo in step 1.
+   must already have passed the separate demo in step 1. This transitional
+   build alone cannot establish coordinator readiness for CLI removal.
 4. At another idle boundary, replace that directory with the plugin-only build
    and reload again. Paseo can refresh a live MCP tool list on its next access.
    The next prompt after the turn and background work finish reopens a session
@@ -254,7 +257,12 @@ For worker start and steer creation, pass a profile or `model` in
    other routes that cannot use their tools, use the panel. Unpause once
    each continuing route has a working procedure. If a steer needs to start
    workers and its provider cannot use the tools, hand over to a tool-enabled
-   standby before removing the old package.
+   standby before removing the old package. For any returning tab with no
+   verified tool call, save its checkpoint and verify the provider session is
+   closed before replacing the CLI-bearing build. Hold supervision, schedules and ordinary prompts
+   while opening it for a tool probe. Verify its registration and, for workers,
+   the native owner link. If the probe fails, restore the CLI-bearing package
+   while the work remains paused.
 5. To roll back, pause again and wait for an idle boundary. Disable the
    plugin, restore the previous package and its matching settings backup,
    then enable it. Restore the pre-v5 settings for the original build.

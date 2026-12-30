@@ -137,6 +137,7 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
     if (confirmation && assignmentCheckpointHash(metadata) !== confirmation.checkpointHash) {
       throw new AssignRefused('Checkpoint changed since the assignment preview; run a new preview');
     }
+    await confirmation?.admitCaller?.();
     const stamp = now().toISOString();
     const checkpoint = { ...fields, epoch: fresh.epoch, updatedAt: stamp, source: 'assign', assignedBy, capturedAt: stamp, interrupted: null };
     held.verify(); // the lock file must still be the locked inode right before the write
@@ -172,7 +173,7 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
       }
       const admission = admitTarget ? await admitTarget(live) : steerPrivacyAdmission(config, live, discoveredRepoPublic(discovery));
       if (!admission.allowed) throw new AssignRefused(admission.reason);
-      await client.agents.ref(target.id).send(packet);
+      await client.agents.ref(target.id).send(packet, { activeTurnBehavior: 'queue' });
       result.delivered = true;
     } catch (error) {
       result.deliveryError = error.message; // the assignment stands; resend the packet manually

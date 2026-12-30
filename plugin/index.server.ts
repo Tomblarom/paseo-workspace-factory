@@ -1,6 +1,7 @@
 import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
 import { createFactoryTools } from "./server/agent-tools.js";
 import { createCoordinatorTools } from "./server/coordinator-tools.js";
+import { readToolAdmission } from "./server/agent-tool-admission.js";
 import { createConfigLoader } from "./server/config.js";
 import { registerPromptSettings } from "./server/prompt-settings.js";
 import {
@@ -301,8 +302,13 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       }
     }
     const identity = request.workspaceId && !request.background ? factoryIdentity(labels) : null;
+    const config = identity || labels?.["wsf.role"] === "steer" ? await loader.loadEffectiveConfig().catch(() => null) : null;
+    const admission = identity && await readToolAdmission(context.paseo, { ...request, id: request.agentId, labels },
+      config, request.reason === "create").catch(() => null);
+    const eligible = admission && !providerIsSensitive(config, request.provider);
+    if (identity && !eligible) unavailableTools.add(request.agentId);
     if (labels?.["wsf.role"] === "worker") {
-      const attached = identity ? attachTools(request, factoryTools.worker) : request;
+      const attached = eligible && admission.role === "worker" ? attachTools(request, factoryTools.worker) : request;
       const additions = (workerEnvAdditions as unknown as (args: { labels: unknown; purpose: unknown; env: unknown }) => Record<string, string> | null)({
         labels, purpose: request.purpose, env: request.env,
       });
@@ -316,7 +322,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
         ...(identity && instruction ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), instruction] } : {}) };
     }
     if (labels?.["wsf.role"] !== "steer") return;
-    const config = await loader.loadEffectiveConfig().catch(() => null);
     const role = labels["wsf.steer-role"] ?? request.metadata?.["wsf.steer-role"];
     let isAdvisor = role !== "coordinator";
     if (role === undefined && labels["wsf.slot"] && config) isAdvisor = isAdvisorSteer(config, labels);
@@ -329,9 +334,9 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     if (!text) return;
     const shortId = (shortHolderId as unknown as (id: unknown) => string)(request.agentId);
     console.log(`[factory] role prompt ${ROLE_RULES_ID} appended: agent ${shortId}, reason ${request.reason}, role ${isAdvisor ? "advisor" : "steer"}`);
-    const coordinator = !!identity && !isAdvisor && !!request.workspaceId &&
+    const coordinator = !!eligible && !isAdvisor && !!request.workspaceId &&
       await hasCoordinatorTools(context.paseo, request.workspaceId).catch(() => false);
-    const attached = identity && !isAdvisor ? attachTools(request, coordinator ? coordinatorTools : factoryTools.steer) : request;
+    const attached = eligible && admission.role === "steer" && !isAdvisor ? attachTools(request, coordinator ? coordinatorTools : factoryTools.steer) : request;
     const guidance = identity && !isAdvisor && unavailableTools.has(request.agentId) ? [toolsUnavailablePrompt] : [];
     if (coordinator) guidance.push("Use factory_scopes to find the scopes you coordinate. Pass scope to operate across workspaces. Preview with factory_assign, then confirm using its receipt.");
     return { ...attached, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}),

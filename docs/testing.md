@@ -107,7 +107,7 @@ DEMO_SCOPE_COUNT=30 DEMO_PLUGIN_REF="$(git rev-parse eff5510)" dev/demo/acceptan
 The scripted `t` case uses Paseo’s MCP transport to call the steer and worker
 tools, checks that a non-steer must use the human assignment preview, verifies
 a provider with tools disabled, and reports serialized schema
-sizes for the Factory tools (2,500 bytes for a scope steer and 229 bytes for a
+sizes for the Factory tools (2,553 bytes for a scope steer and 229 bytes for a
 worker in the current build). Set `DEMO_TOOLS_UI=1` to check the warning
 in Chromium at 390 px. Upgrades from `main` at `9e24b3c` directly to the
 plugin-only build and through `7de3cab` passed. Both busy scripted agents
@@ -116,7 +116,7 @@ Both provider processes reopened on the next prompt. Rollback restored the
 entry point, settings and pending report with the same workspace and epoch.
 
 The scripted `x` case adopts an existing chat from a separate project as the
-hub steer. Its nine tools serialize to 3,751 bytes. It lists scopes, reads
+hub steer. Its nine tools serialize to 3,825 bytes. It lists scopes, reads
 status as text and JSON, reads the worker register and both kinds of brief,
 lists and picks worker routes, starts remote workers, saves the active steer’s
 checkpoint, and adds and switches to a remote standby. It previews an

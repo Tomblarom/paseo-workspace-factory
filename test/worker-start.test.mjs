@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
+import { LABEL, METADATA_KEY, PARENT_LABEL, WORKER_CREATOR_KEY } from '../plugin/server/core/paseo.mjs';
 import { WORKER_ROLE_PROMPT } from '../plugin/server/core/role-prompts.mjs';
 import { startScopedWorker } from '../plugin/server/core/workers.mjs';
 import { createExecutors } from '../plugin/server/core/apply.mjs';
@@ -52,12 +52,12 @@ test('worker start previews quota evidence and leaves native creation unpinned',
   assert.deepEqual(request.labels, {
     [LABEL.scope]: 'example/project', [LABEL.role]: 'worker', [LABEL.owner]: 'B',
   });
-  assert.equal(request.metadata, undefined);
+  assert.deepEqual(request.metadata, { [WORKER_CREATOR_KEY]: 'example-steer' });
   assert.equal(request.config.modeId, 'full-access');
   assert.ok(request.prompt.startsWith(`${options.prompt}\n\n`));
   assert.match(request.prompt, /FINDINGS\.md/);
   await startScopedWorker({ ...options, accountId: null, apply: true });
-  assert.equal(requests[1].metadata, undefined);
+  assert.deepEqual(requests[1].metadata, request.metadata);
   assert.equal(requests[1].idempotencyKey, request.idempotencyKey);
 });
 
@@ -68,7 +68,7 @@ test('worker start uses live quota without sending a planned or live pin', async
     getZerosub: async () => ({ accounts: [{ id: 'live-account', family: 'codex', exhausted: false, windows: [], maxUsedPct: 10 }] }),
   });
   const result = await startScopedWorker({ ...options, apply: true, execute });
-  assert.equal(requests[0].metadata, undefined);
+  assert.deepEqual(requests[0].metadata, { [WORKER_CREATOR_KEY]: 'example-steer' });
   assert.equal(result.accountId, null);
 });
 

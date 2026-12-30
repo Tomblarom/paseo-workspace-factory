@@ -11,7 +11,7 @@ import { createHash } from 'node:crypto';
 import { withLock, workspaceLockName } from './lock.mjs';
 import { adoptionCheckpointHash, enrollmentAdoptionProblem, enrollmentHolder, enrollmentRole, enrollmentRuntime, enrollmentState, enrollmentTabs, enrollmentTabSnapshot, planHash, WORKSPACE_REGISTRATION } from './planner.mjs';
 import { checkedCreationReceipt, confirmCreationReceipt, lookupCreation, verifySteerPlacement } from './steer-create.mjs';
-import { CHECKPOINT_KEY, LABEL, METADATA_KEY, parentOf, readPaseoAgents } from './paseo.mjs';
+import { CHECKPOINT_KEY, LABEL, METADATA_KEY, WORKER_CREATOR_KEY, parentOf, readPaseoAgents } from './paseo.mjs';
 import { sameScopeId, validScope } from './scope.mjs';
 import { activeMarker, isWorktreeWorkspace, markSteerTitle, steerTitleSlot } from './discovery.mjs';
 import { scopeHolder } from './scope-guard.mjs';
@@ -404,6 +404,8 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
           otherMetadata[LABEL.steerRole] = originalRole;
         }
         if (existing.metadata?.[ACCOUNT_METADATA_KEY]) otherMetadata[ACCOUNT_METADATA_KEY] = existing.metadata[ACCOUNT_METADATA_KEY];
+        if (existing.metadata?.[WORKER_CREATOR_KEY]) otherMetadata[WORKER_CREATOR_KEY] = existing.metadata[WORKER_CREATOR_KEY];
+        else delete otherMetadata[WORKER_CREATOR_KEY];
         return Object.keys(otherMetadata).length ? otherMetadata : null;
       }
     }

@@ -16,11 +16,11 @@ The plugin wakes the active steer for worker results, stale work and pending rec
 
 Use the wake details directly when your context covers the work. A Resume Brief restores work state after context renewal. A Handover Brief transfers work and coordination to a new holder. Read the register when you need authoritative state or an agent ID to act.
 
-If a failed steer leaves you a takeover request, call `factory_handover` with your own slot in `to`. Paseo identifies the caller and the tool returns the brief. Stop if the tool refuses the request. Keep checkpoint pointers in durable task files.
+If a failed steer leaves you a takeover request, preview `factory_handover` with your own slot in `to`. Repeat with the confirmation to receive the brief. Stop if the tool refuses the request. Keep checkpoint pointers in durable task files.
 
 Record decisions and approvals in the existing task document with the source, date and exact scope. Link the record from `task:` and put outstanding decisions in `blockers:`. An approval applies to the specific action and scope recorded there.
 
-Calling `factory_assign` records you as requester. Factory reports the destination steer’s `done` or `blocked` CHECKPOINT back to you. Record verified progress at each package boundary and before handoff. Continue any ready authorized work in the same turn. When progress depends on a result or report, write a CHECKPOINT and let the factory wake you.
+Confirm a `factory_assign` preview to record the assignment. Hub and domain steers can assign work across their managed scopes. Factory reports the destination steer’s `done` or `blocked` CHECKPOINT back to the requester when the assignment targets another tab. Record verified progress at each package boundary and before handoff. Continue any ready authorized work in the same turn. When progress depends on a result or report, write a CHECKPOINT and let the factory wake you.
 
 ## Cold resume
 

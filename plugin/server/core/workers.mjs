@@ -1,7 +1,7 @@
 // Scoped worker creation plus the git-state reader the archive guards use.
 // Accepted workers are archived natively in Paseo (`paseo archive`); there is
 // Paseo owns agent archiving.
-import { createPaseoCli, LABEL, METADATA_KEY, PARENT_LABEL, parentOf } from './paseo.mjs';
+import { createPaseoCli, LABEL, METADATA_KEY, PARENT_LABEL, WORKER_CREATOR_KEY, parentOf } from './paseo.mjs';
 import { liveSlotHolders, steerTitleSlot } from './discovery.mjs';
 import { idempotencyKey, profileAgentConfig, requestDigest } from './steer-create.mjs';
 import { findingsPassage } from './findings.mjs';
@@ -103,7 +103,8 @@ export async function startScopedWorker({ client, status, callerId, aliases = []
   const created = await retryOnLockBusy(() => withWorkspaceLock(workspace.id, async (held) => {
     await guardScope({ client, held, workspaceId: workspace.id, scopeId, epoch: state.epoch, agentId: parent.id, aliases });
     held.verify();
-    const created = await run({ key, kind: 'paseo.agent.createWorker', params: { ...request, workspaceId: workspace.id, idempotencyKey: key } }, config);
+    const created = await run({ key, kind: 'paseo.agent.createWorker', params: { ...request, workspaceId: workspace.id,
+      metadata: { [WORKER_CREATOR_KEY]: parent.id }, idempotencyKey: key } }, config);
     if (!created?.agentId) throw new Error('Worker creation returned no agent id');
     // A provider can fail before Paseo puts the opening prompt in the timeline.
     // Keep the assignment in the existing worker register for the retry brief.

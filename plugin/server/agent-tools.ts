@@ -1,9 +1,10 @@
 import { defineAgentTool, type AgentToolContext, type AgentToolDefinition } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { ConfigLoader, HostSettingsReader } from "./config.js";
+import { guardFactoryTools } from "./agent-tool-admission.js";
 import { retryOnLockBusy } from "./core/lock.mjs";
 import {
-  applyAssign, applySteerAddRpc, applySwitch, getResume, getStatus, pickWorker,
+  applySteerAddRpc, applySwitch, confirmAssign, coordinatorScope, getResume, getStatus, pickWorker,
   previewAssign, previewCheckpoint, previewSteerAdd, previewSwitch, startWorkerRpc, writeCheckpointRpc,
 } from "./handlers.js";
 import { readPrivacyAdmission } from "./steer-admission.js";
@@ -35,7 +36,8 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
     description: "Read this agent’s saved work and continuation brief.",
     input: z.object({}),
     async execute(_, ctx) {
-      const result = await getResume({ ...workspace(ctx), agentId: ctx.agent.id, callerId: ctx.agent.id }, ctx, loader, delivery);
+      const { workspaceId } = workspace(ctx);
+      const result = await getResume({ repo: `workspace:${workspaceId}`, agentId: ctx.agent.id, callerId: ctx.agent.id }, ctx, loader, delivery);
       return { text: result.brief };
     },
   });
@@ -101,13 +103,15 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
     }),
     defineAgentTool({
       name: "factory_handover",
-      description: "Hand over this scope to a steer slot. A standby can request its own slot.",
-      input: z.object({ to: slot }),
-      async execute({ to }, ctx) {
+      description: "Preview a handover to a slot. Repeat with confirm from the preview to apply.",
+      input: z.object({ to: slot, confirm: text.optional() }),
+      async execute({ to, confirm }, ctx) {
         const input = { ...workspace(ctx), to, callerId: ctx.agent.id };
-        const preview = await previewSwitch(input, ctx, loader, delivery);
-        checkCancelled(ctx);
-        const result = await applySwitch({ ...input, fingerprint: preview.fingerprint }, ctx, loader, delivery);
+        if (!confirm) {
+          const preview = await previewSwitch(input, ctx, loader, delivery);
+          return { text: `Steer ${preview.from} → ${preview.to} · epoch ${preview.epoch}. Confirm with ${preview.fingerprint}` };
+        }
+        const result = await applySwitch({ ...input, fingerprint: confirm }, ctx, loader, delivery);
         if (result.queued) return { text: `Handover to Steer ${to} is queued. End this turn with your CHECKPOINT.` };
         const summary = `Steer ${result.to ?? to} · epoch ${result.epoch}.${result.deliveryError ? ` ${result.deliveryError}` : ""}`;
         if (!result.applied || !result.selfTakeover) return { text: summary };
@@ -117,17 +121,24 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
     }),
     defineAgentTool({
       name: "factory_assign",
-      description: "Assign work to the active steer of an enrolled scope and receive its report.",
-      input: z.object({ scope: text, task: text, next: text.optional() }),
-      async execute({ scope, task, next }, ctx) {
-        workspace(ctx);
-        const input = { repo: scope, task, next, callerId: ctx.agent.id };
-        const preview = await previewAssign(input, ctx, loader, delivery);
-        checkCancelled(ctx);
-        const result = await applyAssign({ ...input, fingerprint: preview.fingerprint }, ctx, loader, delivery);
-        return { text: `Assigned ${result.scope} to Steer ${result.slot}.${result.deliveryError ? ` ${result.deliveryError}` : ""}` };
+      description: "Preview work in this scope. Call again with only confirm to assign it.",
+      input: z.object({ scope: text.optional(), task: text.optional(), next: text.optional(), confirm: text.optional() }),
+      async execute({ scope, task, next, confirm }, ctx) {
+        const { workspaceId } = workspace(ctx);
+        if (confirm) {
+          if (scope || task || next) throw new Error("Pass only the confirmation from the preview.");
+          const result = await confirmAssign({ hash: confirm, callerId: ctx.agent.id, workspaceId }, ctx, loader);
+          return { text: `Assigned ${result.scope} to Steer ${result.slot}.${result.deliveryError ? ` ${result.deliveryError}` : ""}`,
+            isError: !!result.deliveryError };
+        }
+        if (!task) throw new Error("Provide a task to preview.");
+        if (scope && (await coordinatorScope(ctx.paseo, ctx.agent.id, scope)).target.workspaceId !== workspaceId) {
+          throw new Error("A scope steer can assign only in its own workspace.");
+        }
+        const preview = await previewAssign({ workspaceId, task, next, callerId: ctx.agent.id, save: { send: true } }, ctx, loader, delivery);
+        return { text: `${preview.scope}, Steer ${preview.slot}, epoch ${preview.epoch}\n${preview.packet}\nConfirm with ${preview.confirmationHash}` };
       },
     }),
   ];
-  return { steer, worker: [resume] } satisfies Record<string, AgentToolDefinition[]>;
+  return { steer: guardFactoryTools(steer, "steer", loader), worker: guardFactoryTools([resume], "worker", loader) } satisfies Record<string, AgentToolDefinition[]>;
 }

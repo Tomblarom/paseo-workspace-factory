@@ -18,6 +18,7 @@ export const LABEL = {
 export const PARENT_LABEL = 'paseo.parent-agent-id';
 export const METADATA_KEY = 'wsf';
 export const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
+export const WORKER_CREATOR_KEY = `${METADATA_KEY}.workerCreator`;
 
 const SILENT = { debug() {}, info() {}, warn() {}, error() {} };
 

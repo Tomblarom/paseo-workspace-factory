@@ -125,7 +125,12 @@ class Demo {
         const results = [];
         for (const [name, args] of script.calls) {
           assert.ok(client, 'Paseo did not attach its MCP server');
-          const result = await client.callTool({ name, arguments: args });
+          const confirmation = args.confirm === '$confirm' && results.at(-1)?.text.match(/Confirm with (\S+)$/)?.[1];
+          if (args.confirm === '$confirm' && !confirmation) {
+            results.push({ name, isError: true, text: `Missing confirmation from previous call: ${results.at(-1)?.text}` });
+            continue;
+          }
+          const result = await client.callTool({ name, arguments: confirmation ? { ...args, confirm: confirmation } : args });
           results.push({ name, isError: result.isError ?? false, text: result.content.map((item) => item.text ?? '').join('\n') });
         }
         writeFileSync(join(root, 'gate', `${marker}-tools`), JSON.stringify({ before, tools, results, pid: process.pid }));

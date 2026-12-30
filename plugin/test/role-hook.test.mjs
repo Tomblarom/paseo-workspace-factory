@@ -33,13 +33,13 @@ const CONFIG = {
   workers: { priority: ['sol'], defaultProfile: 'sol' },
 };
 
-function setup(t) {
+function setup(t, { sensitive = false } = {}) {
   const pluginDir = mkdtempSync(join(tmpdir(), 'factory-role-hook-'));
   t.after(() => rmSync(pluginDir, { recursive: true, force: true }));
   const hooks = new Map();
   const hostValues = {
     ...factoryConfigSettings.schema.parse({
-      profiles: CONFIG.profiles,
+      profiles: { ...CONFIG.profiles, sol: { ...CONFIG.profiles.sol, sensitive } },
       slots: CONFIG.steers.slots,
       workerPriority: CONFIG.workers.priority,
     }),
@@ -95,6 +95,38 @@ function openRequest(overrides = {}) {
     ...overrides,
   };
 }
+
+function enrolled(paseo, request) {
+  const active = { id: 'registered', workspaceId: 'ws', title: 'Steer A', provider: 'codex',
+    labels: { 'wsf.scope': 'example/repo', 'wsf.role': 'steer', 'wsf.slot': 'A' } };
+  const agent = { ...active, id: request.agentId, title: request.title, labels: request.labels };
+  const ws = { id: 'ws', metadata: { wsf: { main: true, epoch: 1, activeSteer: 'A', activeAgentId: active.id,
+    scope: { id: 'example/repo', kind: 'dir' } } } };
+  const agents = agent.id === active.id ? [agent] : [active, agent];
+  paseo.agents = { list: async () => ({ entries: agents.map((agent) => ({ agent })), pageInfo: {} }),
+    ref: (id) => ({ refresh: async () => ({ agent: agents.find((agent) => agent.id === id) }) }) };
+  paseo.workspaces = { list: async () => ({ entries: [ws], pageInfo: {} }), ref: () => ({ refresh: async () => ws }) };
+  return ws;
+}
+
+test('a labelled but unregistered standby receives no Factory tools', async (t) => {
+  const { open, paseo } = setup(t);
+  const request = openRequest({ workspaceId: 'ws', title: 'Steer C', labels: {
+    'wsf.scope': 'example/repo', 'wsf.role': 'steer', 'wsf.slot': 'C', 'wsf.steer-role': 'coordinator',
+  } });
+  enrolled(paseo, request);
+  assert.deepEqual((await open({ request }, { paseo }))?.tools ?? [], []);
+});
+
+test('a registered sensitive steer receives no Factory write tools', async (t) => {
+  const { open, paseo } = setup(t, { sensitive: true });
+  const request = openRequest({ agentId: 'registered', workspaceId: 'ws', title: 'Steer A', labels: {
+    'wsf.scope': 'example/repo', 'wsf.role': 'steer', 'wsf.slot': 'A', 'wsf.steer-role': 'coordinator',
+  } });
+  enrolled(paseo, request);
+  const tools = (await open({ request }, { paseo }))?.tools ?? [];
+  assert.ok(tools.every(({ name }) => ['factory_status', 'factory_resume'].includes(name)));
+});
 
 test('interactive steer open appends the steer text and logs one line', async (t) => {
   const { open, paseo, lines } = setup(t);
@@ -159,14 +191,14 @@ test('continuations get the origin role before their labels are persisted', asyn
   paseo.agents = { list: async () => ({ entries: [origin, continued], pageInfo: { hasMore: false } }) };
   const request = openRequest({ agentId: 'child', workspaceId: 'ws', labels: continued.labels });
   const result = await open({ request }, { paseo });
-  assert.ok(result.appendSystemPrompt[0].includes('Factory role rules'));
+  assert.ok(result.appendSystemPrompt.some((prompt) => prompt.includes('Factory role rules')));
   assert.deepEqual(continued.labels, { 'zerosub.continued-from': 'origin' });
   continued.workspaceId = 'different';
   assert.equal(await open({ request }, { paseo }), undefined);
   continued.workspaceId = 'ws';
   continued.labels['wsf.role'] = 'steer';
   const partial = openRequest({ agentId: 'child', workspaceId: 'ws', labels: continued.labels });
-  assert.ok((await open({ request: partial }, { paseo })).appendSystemPrompt[0].includes('Factory role rules'));
+  assert.ok((await open({ request: partial }, { paseo })).appendSystemPrompt.some((prompt) => prompt.includes('Factory role rules')));
   delete continued.labels['wsf.role'];
   origin.labels['wsf.role'] = 'worker';
   const worker = await open({ request }, { paseo });
@@ -176,16 +208,19 @@ test('continuations get the origin role before their labels are persisted', asyn
 test('interactive Factory agents receive only their role’s available tools', async (t) => {
   const { open, paseo } = setup(t);
   const request = openRequest({
-    workspaceId: 'ws', tools: [],
+    agentId: 'registered', workspaceId: 'ws', title: 'Steer A', tools: [],
     capabilities: { tools: true, disabledTools: ['factory_assign'], appendSystemPrompt: true, mcpServers: true },
-    labels: { 'wsf.scope': 'example/repo', 'wsf.role': 'steer', 'wsf.steer-role': 'coordinator' },
+    labels: { 'wsf.scope': 'example/repo', 'wsf.role': 'steer', 'wsf.steer-role': 'coordinator', 'wsf.slot': 'A' },
   });
+  enrolled(paseo, request);
   const result = await open({ request }, { paseo });
   assert.deepEqual(result.tools.map(({ name }) => name), [
     'factory_status', 'factory_resume', 'factory_checkpoint', 'factory_worker', 'factory_steer_add', 'factory_handover',
   ]);
   assert.match(result.appendSystemPrompt[0], /use the Factory panel/);
-  const worker = { ...request, labels: { 'wsf.scope': 'example/repo', 'wsf.role': 'worker' } };
+  const worker = { ...request, agentId: 'worker-id', title: 'Sample worker', labels: { 'wsf.scope': 'example/repo',
+    'wsf.role': 'worker', 'wsf.owner': 'A', 'paseo.parent-agent-id': 'registered' } };
+  enrolled(paseo, worker).metadata['wsf.workers'] = { 'worker-id': { startedBy: 'A' } };
   assert.deepEqual((await open({ request: worker }, { paseo })).tools.map(({ name }) => name), ['factory_resume']);
   worker.capabilities = { ...request.capabilities, tools: false };
   const restricted = await open({ request: worker }, { paseo });

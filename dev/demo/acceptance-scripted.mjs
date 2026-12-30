@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import {
@@ -390,24 +390,40 @@ async function profileRouting() {
 }
 
 async function agentToolRouting() {
+  const foreign = await toolProbe(a, 'scope-foreign-assignment', [
+    ['factory_assign', { scope: other, task: 'Review the sample export' }],
+  ]);
+  assert.equal(foreign.results[0].isError, true);
+  assert.equal((await metadata(extra))['wsf.assignment'], undefined);
+  await done(a);
+  const local = await toolProbe(a, 'scope-local-assignment', [
+    ['factory_assign', { scope: repo, task: 'Review the sample export', next: 'Report the review' }],
+    ['factory_assign', { confirm: '$confirm' }],
+  ]);
+  assert.equal(local.results[1].isError, false, local.results[1].text);
+  await eventually('Assignment did not carry its next step', async () => (await logs(a)).items.some(
+    ({ type, text }) => type === 'user_message' && text.startsWith('Assignment for storefront') && text.includes('next: Report the review')));
+  await done(a);
   const steerCalls = [
     ['factory_status', {}],
     ['factory_resume', {}],
     ['factory_checkpoint', { task: 'Tool checkpoint', next: 'start worker' }],
     ['factory_worker', {}],
+    ['factory_worker', { task: 'QA: tools worker-first-turn {"calls":[["factory_resume",{}]]}', title: 'First-turn worker' }],
     ['factory_worker', { task: 'QA: hold tool-worker', title: 'Tool worker', profile: 'id:scripted' }],
     ['factory_steer_add', { slot: 'C', profile: 'id:checks' }],
-    ['factory_assign', { scope: other, task: 'Review the sample export', next: 'Report the review' }],
     ['factory_handover', { to: 'C' }],
+    ['factory_handover', { to: 'C', confirm: '$confirm' }],
   ];
   const checked = await toolProbe(a, 'steer-tool-roundtrip', steerCalls);
   assert.deepEqual(checked.results.map(({ name }) => name), steerCalls.map(([name]) => name));
   for (const result of checked.results) assert.equal(result.isError, false, `${result.name}: ${result.text}`);
+  const firstTurn = await eventually('The first-turn worker did not call its resume tool', () => {
+    const path = join(root, 'gate', 'worker-first-turn-tools');
+    return existsSync(path) && JSON.parse(readFileSync(path, 'utf8'));
+  });
+  assert.equal(firstTurn.results[0].isError, false, firstTurn.results[0].text);
   await eventually('The scripted tool handover did not settle', async () => (await scope(repo)).state.activeSteer === 'C');
-  await eventually('The assignment tool did not reach the other scope', async () =>
-    (await metadata(extra))['wsf.assignment']?.by === a && (await scope(other)).checkpoint?.task === 'Review the sample export');
-  await eventually('Assignment did not carry its next step', async () => (await logs(second)).items.some(
-    ({ type, text }) => type === 'user_message' && text.includes('next: Report the review')));
   const register = (await metadata(ws))['wsf.workers'];
   const workerId = Object.keys(register).find((id) => register[id].task.includes('tool-worker'));
   assert.ok(workerId);
@@ -415,9 +431,11 @@ async function agentToolRouting() {
   await eventually('The standby did not finish its handover reply', async () =>
     (await logs(target)).items.some(({ type, text }) => type === 'assistant_message' && text.includes('Ready to continue from the handover.')));
   await done(target);
-  const takeover = await toolProbe(a, 'standby-tool-takeover', [['factory_handover', { to: 'A' }]]);
-  assert.equal(takeover.results[0].isError, false, takeover.results[0].text);
-  assert.match(takeover.results[0].text, /Resume brief for storefront/);
+  const takeover = await toolProbe(a, 'standby-tool-takeover', [
+    ['factory_handover', { to: 'A' }], ['factory_handover', { to: 'A', confirm: '$confirm' }],
+  ]);
+  assert.equal(takeover.results[1].isError, false, takeover.results[1].text);
+  assert.match(takeover.results[1].text, /Resume brief for storefront/);
   assert.equal((await scope(repo)).state.activeAgentId, a);
   release('tool-worker');
   await done(workerId);
@@ -538,7 +556,10 @@ async function coordinatorRouting() {
 
   await done(second);
   const backup = beforeHandoff.steers.find(({ slot }) => slot === 'D');
-  await probe('switch', [['factory_handover', { ...target, agent: backup.id }]]);
+  await probe('switch', [
+    ['factory_handover', { ...target, agent: backup.id }],
+    ['factory_handover', { ...target, agent: backup.id, confirm: '$confirm' }],
+  ]);
   const switched = await scope(other);
   assert.equal(switched.state.activeAgentId, backup.id);
   assert.equal(switched.state.epoch, beforeHandoff.state.epoch + 1);

@@ -1,6 +1,7 @@
 import { defineAgentTool, type AgentToolContext } from "@getpaseo/plugin/server";
 import { z } from "zod";
 import type { ConfigLoader, HostSettingsReader } from "./config.js";
+import { guardFactoryTools } from "./agent-tool-admission.js";
 import { retryOnLockBusy, withWorkspaceLock } from "./core/lock.mjs";
 import { METADATA_KEY } from "./core/paseo.mjs";
 import { guardScope } from "./core/scope-guard.mjs";
@@ -61,7 +62,7 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
     }));
   }
 
-  return [
+  return guardFactoryTools([
     defineAgentTool({
       name: "factory_status", description: "Read status for a coordinated scope. Set json for structured data.",
       input: z.object({ scope, json: z.boolean().optional() }),
@@ -171,16 +172,18 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
       },
     }),
     defineAgentTool({
-      name: "factory_handover", description: "Hand a coordinated scope to a steer slot or agent ID.",
-      input: z.object({ scope, to: slot.optional(), agent: text.optional() }),
-      async execute({ scope, to, agent }, ctx) {
+      name: "factory_handover", description: "Preview a handover to a slot or agent. Repeat with confirm from the preview to apply.",
+      input: z.object({ scope, to: slot.optional(), agent: text.optional(), confirm: text.optional() }),
+      async execute({ scope, to, agent, confirm }, ctx) {
         const workspaceId = scope ? (await access(ctx, scope)).workspaceId : ownWorkspace(ctx);
         const input = { workspaceId, to, toAgentId: agent, callerId: ctx.agent.id };
-        const preview = await previewSwitch(input, ctx, loader, delivery);
-        checkCancelled(ctx);
-        const result = await applySwitch({ ...input, fingerprint: preview.fingerprint }, ctx, loader, delivery);
-        if (result.queued) return { text: `Handover to Steer ${preview.to} is queued.` };
-        const summary = `Steer ${result.to ?? preview.to} · epoch ${result.epoch}.${result.deliveryError ? ` ${result.deliveryError}` : ""}`;
+        if (!confirm) {
+          const preview = await previewSwitch(input, ctx, loader, delivery);
+          return { text: `Steer ${preview.from} → ${preview.to} · epoch ${preview.epoch}. Confirm with ${preview.fingerprint}` };
+        }
+        const result = await applySwitch({ ...input, fingerprint: confirm }, ctx, loader, delivery);
+        if (result.queued) return { text: `Handover to Steer ${result.to} is queued. End your turn with a CHECKPOINT.` };
+        const summary = `Steer ${result.to} · epoch ${result.epoch}.${result.deliveryError ? ` ${result.deliveryError}` : ""}`;
         if (!result.applied || !result.selfTakeover) return { text: summary };
         const { brief } = await getResume({ workspaceId, agentId: ctx.agent.id, callerId: ctx.agent.id }, ctx, loader, delivery);
         return { text: `${summary}\n\n${brief}` };
@@ -202,5 +205,5 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
         });
       },
     }),
-  ];
+  ], "steer", loader);
 }

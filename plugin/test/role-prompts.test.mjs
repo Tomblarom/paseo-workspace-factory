@@ -145,8 +145,8 @@ test('the installed steer prompt keeps checkpoint and brief pointers in durable 
 });
 
 test('steer and advisor texts end with the stable role-rules identifier', () => {
-  assert.equal(ROLE_RULES_ID, 'wsf-role-17');
-  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-17'));
+  assert.equal(ROLE_RULES_ID, 'wsf-role-18');
+  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-18'));
   assert.doesNotMatch(STEER_ROLE_PROMPT, /status <owner>\/<repo>/);
   assert.match(STEER_ROLE_PROMPT, /factory_status`/);
   assert.match(STEER_ROLE_PROMPT, /factory_resume/);

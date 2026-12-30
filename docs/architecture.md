@@ -48,7 +48,8 @@ The client entry registers the one-page workspace panel, composer commands and
 pills, and settings. The server entry binds the same RPC contracts to handlers,
 native hooks and subscriptions. At interactive agent open, the server attaches a small
 native tool set for the Factory role and binds each invocation to the agent
-and workspace. The same RPC handlers enforce authority, freshness and privacy
+and workspace. Live registration, role, privacy and worker ownership determine
+whether Factory can expose or run a tool. The same RPC handlers enforce authority, freshness and privacy
 for the composer, panel and tools. Hub and domain steers receive the coordinator
 toolset. It resolves remote scopes from live Paseo state and requires the source
 steer to be active. A confirmed assignment binds the preview to the requesting

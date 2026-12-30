@@ -9,6 +9,8 @@ import { join } from "node:path";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const handlers = await import("../server/handlers.ts");
+const { createFactoryTools } = await import("../server/agent-tools.ts");
+const { createCoordinatorTools } = await import("../server/coordinator-tools.ts");
 const { createConfigLoader } = await import("../server/config.ts");
 const { collectSteerStates } = await import("../server/steer-feed.ts");
 const { factoryAssign, factoryAssignPreview, factorySwitch, factorySwitchPreview, factoryWorkspaceResources } = await import("../shared/factory.ts");
@@ -159,6 +161,100 @@ const loader = {
   loadEffectiveConfig: async () => structuredClone(CONFIG),
   loadPromptOptions: async () => ({ findingsInPrompts: false, factoryRoot: null }),
 };
+
+function toolWorld() {
+  const world = makeWorld();
+  const [main] = world.workspaces;
+  main.metadata[METADATA_KEY].activeAgentId = 'steer-a';
+  main.metadata[CHECKPOINT_KEY] = { task: 'Sample checkpoint', epoch: 3 };
+  world.agents[1].status = 'idle';
+  world.agents[1].metadata = { [LABEL.steerRole]: 'coordinator' };
+  const dir = join(ROOT, 'destination');
+  mkdirSync(dir, { recursive: true });
+  const foreign = { ...main, id: 'wks_destination', workspaceDirectory: dir, metadata: {
+    [METADATA_KEY]: { main: true, activeSteer: 'A', activeAgentId: 'steer-foreign', epoch: 1,
+      scope: { id: 'destination', kind: 'dir', locator: dir } },
+  } };
+  world.workspaces.push(foreign);
+  world.agents.push({ ...world.agents[0], id: 'steer-foreign', workspaceId: foreign.id, provider: 'claude',
+    labels: { [LABEL.scope]: 'destination', [LABEL.role]: 'steer', [LABEL.slot]: 'A' } });
+  const paseo = fakePaseo(world);
+  const config = structuredClone(CONFIG);
+  const liveLoader = { ...loader, loadEffectiveConfig: async () => config };
+  const delivery = { getConfig: liveLoader.loadEffectiveConfig, getZerosub: async () => null, workerHandoverCli: () => {} };
+  const factory = createFactoryTools(liveLoader, {}, delivery);
+  const coordinator = createCoordinatorTools(liveLoader, {}, delivery);
+  const execute = (tools, name, input, id = 'steer-a') => tools.find((tool) => tool.name === name).execute(input, {
+    paseo, agent: { id, workspaceId: MAIN }, signal: new AbortController().signal,
+  });
+  return { world, main, foreign, paseo, config, liveLoader, delivery, factory, coordinator, execute };
+}
+
+test('a stale Factory status tool rejects a label-only tab in an enrolled workspace', async () => {
+  const { world, factory, execute } = toolWorld();
+  const owner = world.agents[0];
+  world.agents.push({ ...owner, id: 'unregistered', title: 'Steer C', labels: { ...owner.labels, [LABEL.slot]: 'C', [LABEL.steerRole]: 'coordinator' } });
+  await assert.rejects(execute(factory.steer, 'factory_status', {}, 'unregistered'), /registered|verified/i);
+});
+
+test('a worker resume rejects a stale native link to its registered steer', async () => {
+  const { world, factory, execute } = toolWorld();
+  world.agents[2].labels[PARENT_LABEL] = 'steer-b';
+  await assert.rejects(execute(factory.worker, 'factory_resume', {}, 'w-live'), /registered|owner|parent/i);
+  world.agents[2].labels[LABEL.owner] = 'B';
+  await assert.rejects(execute(factory.worker, 'factory_resume', {}, 'w-live'), /registered|owner|parent/i);
+});
+
+test('scope assignment refuses foreign scopes, then queues local work only on confirmation', async () => {
+  const { world, main, foreign, factory, execute, paseo } = toolWorld();
+  const foreignAttempt = await execute(factory.steer, 'factory_assign', { scope: 'destination', task: 'Sample work' })
+    .catch((error) => ({ isError: true, text: error.message }));
+  assert.equal(foreignAttempt.isError, true);
+  assert.equal(foreign.metadata[CHECKPOINT_KEY], undefined);
+  const preview = await execute(factory.steer, 'factory_assign', { scope: SCOPE, task: 'Sample work' });
+  assert.match(preview.text, /Confirm with [\da-f]{16}/);
+  assert.equal(main.metadata[CHECKPOINT_KEY].task, 'Sample checkpoint');
+  assert.deepEqual(world.sent, []);
+  const ref = paseo.agents.ref;
+  let sendOptions;
+  paseo.agents.ref = (id) => ({ ...ref(id), send: async (packet, options) => {
+    sendOptions = options;
+    await ref(id).send(packet);
+  } });
+  const confirm = preview.text.match(/Confirm with ([\da-f]{16})/)?.[1];
+  const result = await execute(factory.steer, 'factory_assign', { confirm });
+  assert.equal(result.isError, false);
+  assert.equal(main.metadata[CHECKPOINT_KEY].task, 'Sample work');
+  assert.deepEqual(sendOptions, { activeTurnBehavior: 'queue' });
+});
+
+for (const kind of ['scope', 'coordinator']) {
+  test(`${kind} handover requires an explicit confirmation before switching`, async () => {
+    const { main, factory, coordinator, execute } = toolWorld();
+    if (kind === 'coordinator') main.metadata[METADATA_KEY].scope.kind = 'hub';
+    const tools = kind === 'scope' ? factory.steer : coordinator;
+    const preview = await execute(tools, 'factory_handover', { to: 'B' });
+    assert.match(preview.text, /Confirm with \S+/);
+    assert.equal(main.metadata[METADATA_KEY].activeSteer, 'A');
+  });
+}
+
+test('assignment confirmation rechecks caller privacy against the destination', async () => {
+  const { main, foreign, config, coordinator, execute, liveLoader, paseo } = toolWorld();
+  main.metadata[METADATA_KEY].scope.kind = 'hub';
+  const preview = await execute(coordinator, 'factory_assign', { scope: 'destination', task: 'Sample work' });
+  const confirm = preview.text.match(/Confirm with ([\da-f]{16})/)?.[1];
+  assert.ok(confirm);
+  config.profiles.sol.sensitive = true;
+  await assert.rejects(handlers.confirmAssign({ hash: confirm, callerId: 'steer-a' }, { paseo }, liveLoader), /sensitive runtime/i);
+  assert.equal(foreign.metadata[CHECKPOINT_KEY], undefined);
+});
+
+test('rollout keeps the terminal entry point until each continuing tab passes readiness', () => {
+  const guide = readFileSync(new URL('../../docs/configuration.md', import.meta.url), 'utf8');
+  assert.match(guide, /Keep the CLI-bearing build until every returning tab has successfully called its required Factory tools/);
+  assert.match(guide, /A required tool disabled by provider policy blocks CLI removal/);
+});
 
 test("assignment suggests a nearby workspace scope for an obsolete folder-based address", async () => {
   const world = makeWorld();
