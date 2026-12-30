@@ -37,10 +37,10 @@ interface ModelSettingsProps extends Appearance {
   update: UpdateSettings;
 }
 
-const ROLE_PRIORITIES: readonly { key: PriorityKey; role: string; info: string }[] = [
-  { key: "steerPriority", role: "Steer", info: "Preference order for future coordinating steers." },
-  { key: "advisorPriority", role: "Advisor", info: "Preference order for future second opinions." },
-  { key: "workerPriority", role: "Worker", info: "The factory starts workers using the first available profile in this order." },
+const ROLE_PRIORITIES: readonly { key: PriorityKey; role: string }[] = [
+  { key: "steerPriority", role: "Steer" },
+  { key: "advisorPriority", role: "Advisor" },
+  { key: "workerPriority", role: "Worker" },
 ];
 
 export function ModelSettingsSections(props: ModelSettingsProps) {
@@ -51,7 +51,7 @@ export function ModelSettingsSections(props: ModelSettingsProps) {
   return (
     <>
       <ProfilesSection {...props} />
-      <SettingsSection title="Routing" info="Priorities apply to future model routes. Use an agent’s native model controls to change its current route.">
+      <SettingsSection title="Routing">
         <SettingsCard>
           <SettingsSelect
             label="Routing strategy"
@@ -79,13 +79,13 @@ export function ModelSettingsSections(props: ModelSettingsProps) {
           <SettingsSaveError error={saveErrors.Routing} />
         </SettingsCard>
       </SettingsSection>
-      {ROLE_PRIORITIES.map(({ key, role, info }) => {
+      {ROLE_PRIORITIES.map(({ key, role }) => {
         const roleName = role.toLowerCase();
         const priority = draft[key];
         const eligible = names.filter((name) => fitsPriorityRole(draft.profiles[name], key));
         const choices = eligible.filter((name) => !priority.includes(name));
         return (
-          <SettingsSection key={key} title={`${role} priority`} info={info}>
+          <SettingsSection key={key} title={`${role} priority`}>
             <SettingsCard>
               {priority.length === 0 ? <SettingsRow label={`No ${roleName} profiles in this list`} /> : null}
               {priority.map((name, index) => {
@@ -176,7 +176,6 @@ function ProfilesSection({ draft, catalog, catalogProblems, fieldErrors, saveErr
   return (
     <SettingsSection
       title="Profiles"
-      info="Profiles store provider, model, thinking level and permission mode. Edits apply to future runs. The Factory panel and /factory plan show differences for running steers."
       trailing={<IconButton {...appearance} icon="Plus" label="Add profile" showLabel onPress={() => setDialog({ kind: "add" })} />}
     >
       <SettingsCard>

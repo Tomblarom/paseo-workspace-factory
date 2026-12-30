@@ -30,15 +30,6 @@ import { percentage, type SettingsEdit } from "./settings-edit.js";
 import { ModelSettingsSections, type CatalogState } from "./settings-profiles.js";
 import { usedProfileNames } from "./settings-routing.js";
 
-const EFFECTIVE_INFO =
-  "Availability is checked against the saved profiles and role priorities.";
-
-const HOST_INFO =
-  "Both fields are required. Fill in the GitHub owner and the checkout root to run the factory on this host.";
-
-const QUOTA_INFO =
-  "View sampled usage with /factory quota. Warnings favor other pools and exhausted pools are skipped.";
-
 export function FactorySettings(props: PluginSurfaceProps) {
   return (
     <View style={{ gap: props.layout.compact ? 12 : 16 }}>
@@ -160,7 +151,7 @@ export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<P
 
   return (
     <View style={styles.screen}>
-      <SettingsSection title="Host" info={HOST_INFO}>
+      <SettingsSection title="Host">
         <SettingsCard>
           <AutosaveInput
             label="GitHub owner"
@@ -208,7 +199,7 @@ export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<P
         </SettingsCard>
       ) : (
         <>
-          <SettingsSection title="Configured routes" info={EFFECTIVE_INFO}>
+          <SettingsSection title="Configured routes">
             <SettingsCard>
               <SettingsRow label="Route availability">
                 {effective === null ? (
@@ -222,7 +213,7 @@ export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<P
             </SettingsCard>
           </SettingsSection>
 
-          <SettingsSection title="Quota" info={QUOTA_INFO}>
+          <SettingsSection title="Quota">
             <SettingsCard>
               {([
                 { key: "warnPct", label: "Warn at (percent)", hint: "Default 75." },

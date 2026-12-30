@@ -11,14 +11,12 @@ import { AutosaveInput, SettingsSaveError, useAutosave } from "./settings-autosa
 import { commaSeparated, wholeNumber } from "./settings-edit.js";
 
 const SECTION_TITLE = "Idle agents";
-const SECTION_INFO =
-  "Long-idle agents lose their provider cache. The next message can then use a large share of quota. Cleanup keeps the agent tab so it can continue from its checkpoint with /factory resume.";
 
 export function CleanupSettingsSection() {
   const { state, change, errors } = useAutosave(factoryCleanupSettings);
   if (state.status !== "ready") {
     return (
-      <SettingsSection title={SECTION_TITLE} info={SECTION_INFO}>
+      <SettingsSection title={SECTION_TITLE}>
         <SettingsCard>
           {state.status === "loading" ? (
             <SettingsRow label="Loading idle-agent settings…" />
@@ -35,11 +33,11 @@ export function CleanupSettingsSection() {
   const needsAcknowledgement = values.mode === "clear" && !values.clearAcknowledged;
 
   return (
-    <SettingsSection title={SECTION_TITLE} info={SECTION_INFO}>
+    <SettingsSection title={SECTION_TITLE}>
       <SettingsCard>
         <SettingsSelect
           label="What to do with idle agents"
-          hint="Off shows an “Idle chat” hint. Compact shrinks the chat with a small model turn. Clear uses a new chat in the same tab after you acknowledge it below."
+          hint="Long-idle agents lose their provider cache, so the next message can use much quota. Off shows an “Idle chat” hint. Compact shrinks the chat with a small model turn. Clear uses a new chat in the same tab after you acknowledge it below."
           value={values.mode}
           options={[
             { label: "Off – only show a hint", value: "off" },

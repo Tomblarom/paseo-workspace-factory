@@ -10,14 +10,12 @@ import { factorySteerMenuSettings } from "../shared/settings.js";
 import { SettingsSaveError, useAutosave } from "./settings-autosave.js";
 
 const SECTION_TITLE = "Steer menu";
-const SECTION_INFO =
-  "Post-reset continuation and chat history for steers.";
 
 export function SteerMenuSettingsSection() {
   const { state, change, errors } = useAutosave(factorySteerMenuSettings);
   if (state.status !== "ready") {
     return (
-      <SettingsSection title={SECTION_TITLE} info={SECTION_INFO}>
+      <SettingsSection title={SECTION_TITLE}>
         <SettingsCard>
           {state.status === "loading" ? (
             <SettingsRow label="Loading steer menu settings…" />
@@ -38,7 +36,7 @@ export function SteerMenuSettingsSection() {
   const save = change(SECTION_TITLE);
 
   return (
-    <SettingsSection title={SECTION_TITLE} info={SECTION_INFO}>
+    <SettingsSection title={SECTION_TITLE}>
       <SettingsCard>
         <SettingsSelect
           label="After reset"
