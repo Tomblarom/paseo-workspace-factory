@@ -29,17 +29,22 @@ is sensitive.
 Factory reads Paseo on each routing operation and saves references by ID. A
 rename takes effect automatically. A deleted or incomplete profile stays in its
 list with an explanation and is skipped. A profile needs a name, provider and
-model. Mode and thinking are optional, and Factory checks selected values
-against the live provider catalog. For example, Copilot's Claude models need
+model. If the Paseo catalog cannot be read, native references are unavailable.
+Factory can still read legacy routes. When a sensitivity marker cannot be
+resolved during an outage, private routing waits for provider evidence.
+Mode and thinking are optional. Factory checks selected values against the
+live provider catalog. For example, Copilot's Claude models need
 the thinking option unset. Existing tabs use their own live agent settings.
 
 Use `/factory worker list` and `/factory steer list` to inspect routing.
 `paseo-factory worker pick --profile <name-or-id>`, `worker start --profile` and
-`steer add --profile` accept a native ID or name. Use the ID for duplicate
-names. Explicit choices report when the selected profile cannot start. A
-`legacy:<name>` selector is available for a legacy profile still used in a
-priority or slot preset. A deleted Paseo profile cannot resolve to a legacy
-profile with the same name.
+`steer add --profile` accept a native ID or name. Use `id:<id>` to resolve
+duplicate names or a name that matches another profile’s ID. Explicit choices
+report when the selected profile cannot start. Use the selector returned by
+`worker pick` with `--failed` to identify the profile that was picked. Use
+`legacy:<name>` for a legacy profile still used in a priority list or slot
+preset. A deleted Paseo profile cannot resolve to a legacy profile of the same
+name.
 
 Factory passes the selected mode, thinking, system prompt and provider options
 to Paseo when creating an agent. The provider controls how it applies them.
@@ -70,14 +75,10 @@ does not write or copy Paseo profiles. Existing account pins on legacy routes
 remain readable during the transition. Native profiles use current account
 routing, and an individual steer launch can still request an account.
 
-To roll back, run `paseo plugin disable workspace-factory` for the target
-daemon, restore the backup to the original `factory-config.json` location
-and reinstall the previous plugin package. For a directory install, put the
-previous plugin files back in the same directory and run
-`paseo plugin enable workspace-factory`. Leave Paseo's workspace and session
-data in place. Inspect
-the active steer, worker register and priorities after loading the old
-version. Native profiles created in Paseo remain available in Paseo.
+Rollback requires the pre-upgrade `factory-config.json` backup because the
+previous plugin version cannot read v5 settings. Disable Workspace Factory,
+restore the backup in its original location, then install the previous
+package or restore the previous directory files and enable the plugin.
 
 ## Scopes
 
