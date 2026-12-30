@@ -1,6 +1,8 @@
 export interface NativeProfile {
   id: string;
   name: string;
+  icon?: string;
+  color?: string;
   provider: string;
   model?: string;
   modeId?: string;

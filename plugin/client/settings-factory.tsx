@@ -39,7 +39,7 @@ export function FactorySettings(props: PluginSurfaceProps) {
   );
 }
 
-export function FactoryConfigSections({ layout, onContinueSetup }: Pick<PluginSurfaceProps, "theme" | "layout"> & {
+export function FactoryConfigSections({ layout, theme, host, onContinueSetup }: Pick<PluginSurfaceProps, "theme" | "layout" | "host"> & {
   onContinueSetup?: () => void;
 }) {
   const { state: configState, change, errors: saveErrors } = useAutosave(factoryConfigSettings);
@@ -72,13 +72,17 @@ export function FactoryConfigSections({ layout, onContinueSetup }: Pick<PluginSu
     });
   }
 
+  const profiles = <ProfileSettingsSections values={draft} save={saveProfile} theme={theme} host={host}
+    errors={{ ...saveErrors, ...(profileError ? { [profileError.section]: profileError.error } : {}) }} />;
+
   return (
-    <View style={{ gap: layout.compact ? 12 : 16 }}>
+    <View style={{ gap: layout.compact ? 8 : 12 }}>
+      {onContinueSetup ? null : profiles}
       <SettingsSection title="Host">
         <SettingsCard>
           <AutosaveInput
             label="GitHub owner"
-            hint="Account that owns the forks."
+            hint="Owner of the forks."
             placeholder="octocat"
             stored={draft.githubOwner ?? ""}
             save={change("Host")}
@@ -90,7 +94,7 @@ export function FactoryConfigSections({ layout, onContinueSetup }: Pick<PluginSu
           />
           <AutosaveInput
             label="Checkout root"
-            hint="Absolute directory where the factory clones repositories."
+            hint="Absolute path for repository checkouts."
             placeholder="/home/you/projects"
             stored={draft.checkoutRoot ?? ""}
             save={change("Host")}
@@ -104,8 +108,7 @@ export function FactoryConfigSections({ layout, onContinueSetup }: Pick<PluginSu
         </SettingsCard>
       </SettingsSection>
 
-      <ProfileSettingsSections values={draft} save={saveProfile}
-        errors={{ ...saveErrors, ...(profileError ? { [profileError.section]: profileError.error } : {}) }} />
+      {onContinueSetup ? profiles : null}
 
       <SettingsSection title="Routing">
         <SettingsCard>

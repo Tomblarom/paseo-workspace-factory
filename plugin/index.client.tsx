@@ -217,6 +217,8 @@ export default function contribute(client: PluginClientContext) {
     },
   };
 
+  const openSettings = () => client.openSettings(SETTINGS_SCREEN_ID);
+
   function FactoryWorkspacePanel(props: PluginWorkspacePanelProps) {
     const request = useSyncExternalStore(subscribeToReset, getResetRequest, getResetRequest);
     const close = () => {
@@ -225,7 +227,7 @@ export default function contribute(client: PluginClientContext) {
     return (
       <>
         <FactoryPanel key={props.workspaceId} {...props} steerFeed={panelSteers}
-          results={workspaceResults(props.workspaceId)} composers={client.composers} />
+          results={workspaceResults(props.workspaceId)} composers={client.composers} openSettings={openSettings} />
         {request?.workspaceId === props.workspaceId ? (
           <Modal open title="Reset Steer" onOpenChange={(open) => { if (!open) close(); }}>
             <Modal.Content>
@@ -361,7 +363,7 @@ export default function contribute(client: PluginClientContext) {
     id: "factory",
     title: "Workspace Factory",
     Component: (props) => (
-      <FactorySidebarItem {...props} openSettings={() => client.openSettings(SETTINGS_SCREEN_ID)} />
+      <FactorySidebarItem {...props} openSettings={openSettings} />
     ),
   });
   client.addTimelineRenderer({
