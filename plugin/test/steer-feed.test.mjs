@@ -79,19 +79,19 @@ test("the handover feed exposes only the live ZeroSub account alias while a move
   assert.match(moved.handoverRoute, / private@example\.com$/);
 });
 
-test("title labels use the injected writer and update only the selected snapshot agent", async () => {
+test("title labels use Paseo agent.update and update only the selected snapshot agent", async () => {
   const state = paseoState([
     agent("candidate", { title: "Steer C", labels: { other: "kept" } }),
     agent("other", { title: "Steer B", labels: {} }),
   ], { wsf: { main: true } });
   const writes = [];
-  const applied = await applySteerTitleLabels(state, {
-    agentId: "candidate",
-    write: async (id, labels) => { writes.push([id, labels]); },
-  });
+  const paseo = { agents: { ref: (id) => ({
+    update: async (patch) => { writes.push([id, patch]); },
+  }) } };
+  const applied = await applySteerTitleLabels(paseo, state, { agentId: "candidate" });
   const labels = { "wsf.role": "steer", "wsf.slot": "C", "wsf.scope": SCOPE, "wsf.repo": SCOPE };
   assert.equal(applied, 1);
-  assert.deepEqual(writes, [["candidate", labels]]);
+  assert.deepEqual(writes, [["candidate", { labels }]]);
   assert.deepEqual(state.agents[0].labels, { other: "kept", ...labels });
   assert.deepEqual(state.agents[1].labels, {});
 });
@@ -101,14 +101,14 @@ test("renaming a legacy advisor preserves its role through a model change and a 
   const state = paseoState([agent("reviewer", { title: "Steer B" })], { wsf: { main: true } });
   const writes = [];
   const write = async (id, patch) => { writes.push({ id, patch }); };
-  await applySteerTitleLabels(state, { config, write });
+  await applySteerTitleLabels(null, state, { config, write });
   assert.equal(writes.length, 1);
   assert.equal(writes[0].patch["wsf.slot"], "B");
   assert.equal(writes[0].patch["wsf.steer-role"], "advisor");
   state.agents[0].model = "new-model";
   config.profiles.review.advisor = false;
   assert.equal(feed(state, { config })[0].advisor, true);
-  assert.equal(await applySteerTitleLabels(state, { config, write }), 0);
+  assert.equal(await applySteerTitleLabels(null, state, { config, write }), 0);
 });
 
 test("a live steer projects a warm row with identity and flags", () => {
@@ -122,7 +122,7 @@ test("a live steer projects a warm row with identity and flags", () => {
     title: "Steer A",
     provider: "codex",
     model: "gpt-6.2-sol",
-    handoverRoute: "GPT-6.2 Sol, Default thinking, ZeroSub account unknown",
+    handoverRoute: "GPT-6.2 Sol, Default thinking",
     liveStatus: "idle",
     advisor: false,
     active: true,
@@ -412,4 +412,12 @@ test("the steer event defaults worker attention and accepts only slotless rows",
   };
   assert.deepEqual(factorySteers.event.parse({ ...snapshot, attention: [row] }).attention, [row]);
   assert.equal(factorySteers.event.safeParse({ ...snapshot, attention: [{ ...row, slot: "A" }] }).success, false);
+});
+
+test("the first error snapshot of a usage-limited turn is limited before the hook writes metadata", () => {
+  const failed = agent("steer-a", { status: "error", lastError: "You've hit your 5-hour usage limit." });
+  const [limited] = feed(paseoState([failed]));
+  assert.equal(limited.limited, true);
+  assert.equal(feed(paseoState([{ ...failed, lastError: "Connection lost" }]))[0].limited, false);
+  assert.equal(feed(paseoState([{ ...failed, status: "idle" }]))[0].limited, false);
 });

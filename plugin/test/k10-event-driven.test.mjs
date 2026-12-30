@@ -130,8 +130,8 @@ function subscribeFeed(serve, paseo, deps) {
   const pushes = [];
   const controller = new AbortController();
   serve(
-    null,
-    { paseo, push: async (event) => { pushes.push(structuredClone(event)); }, signal: controller.signal },
+    paseo,
+    { push: async (event) => { pushes.push(structuredClone(event)); }, signal: controller.signal },
     deps,
   );
   return { pushes, abort: () => controller.abort() };

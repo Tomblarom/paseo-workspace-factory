@@ -7,15 +7,15 @@ import { useMemo, useSyncExternalStore } from "react";
 import { ScrollView, Text, View } from "react-native";
 import {
   ResultView,
-  type FactoryResultActions,
   type FactoryResultStyles,
 } from "./factory-panel.js";
 import type { FactoryResultStore } from "./factory-store.js";
+import type { FactoryResultActions } from "./factory-result-card.js";
 import { resultPillId } from "./steer-pill.js";
 
 const RESULT_PILL_TTL_MS = 60_000;
 
-export const READONLY_FACTORY_RESULT_ACTIONS: FactoryResultActions = {
+const READONLY_FACTORY_RESULT_ACTIONS: FactoryResultActions = {
   busy: true,
   apply: () => {},
   confirmCheckpoint: () => {},

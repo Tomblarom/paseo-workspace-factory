@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -68,7 +67,7 @@ import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs"
 import { createRunner } from "./core/factory.mjs";
 import { createGh } from "./core/github.mjs";
 import { createGit } from "./core/local.mjs";
-import { formatCatalog, paseoRunFlags, resolveProfile, resolveWorkerPick, workerListRows, workerModelLine } from "./core/models.mjs";
+import { buildCandidate, flagValue, formatCatalog, parseProviderModel, paseoRunFlags, projectPermissionMode, resolveProfile, resolveWorkerPick, workerListRows, workerModelLine } from "./core/models.mjs";
 import { QUOTA_DEFAULTS, readProfileHealth, storeProfileFailure } from "./core/quota.mjs";
 import { applySteerAdd, formatSteerAddPreview, planSteerAdd } from "./core/steer-add.mjs";
 import { planHash, WORKSPACE_REGISTRATION } from "./core/planner.mjs";
@@ -83,14 +82,12 @@ import {
   LABEL,
   METADATA_KEY,
   createPaseoCli,
-  daemonPassword,
   lookupCreationReceipt,
   parentOf,
-  paseoBinary,
   readPaseoAgents,
   readPaseoState,
 } from "./core/paseo.mjs";
-import { daemonHost, runtime } from "./core/runtime.mjs";
+import { runtime } from "./core/runtime.mjs";
 import { applyResume } from "./resume-apply.js";
 import { deliverSteer, finishSteerDelivery, type SteerDeliveryDeps } from "./steer-delivery.js";
 import { activationQuotaAdmission, readAdmissionSnapshot, readPrivacyAdmission, scopePublic, steerQuotaAdmission } from "./steer-admission.js";
@@ -108,7 +105,6 @@ import {
   readGitBrief,
   requireFreshPrivacy,
   resolveTargetEntry,
-  restartInterruptions,
   SwitchRefused,
   steerStatus,
   switchSteer,
@@ -153,7 +149,7 @@ async function resolveEntryForAddress(
   const address = repo?.trim() || (workspaceId ? `workspace:${workspaceId}` : "");
   if (!address) {
     throw new Error(
-      "Which project? Pass a scope address (owner/repo, scope id, wks_… or folder path), or run the command inside a workspace.",
+      "Which project? Pass a scope address (owner/repo, scope id, wks_…, folder path or unique folder/project name), or run the command inside a workspace.",
     );
   }
   const paseoState: any = state ?? (await readPaseoState(paseo));
@@ -167,7 +163,7 @@ async function resolveEntryForAddress(
     if (ws) {
       const title = ws.title ?? ws.name ?? ws.id;
       const suggestion =
-        scopeCandidates(paseoState, { factoryCmd: "/factory" }).find((c: any) => c.workspaceId === ws.id)?.suggestedPlan ??
+        scopeCandidates(paseoState).find((c: any) => c.workspaceId === ws.id)?.suggestedPlan ??
         `/factory plan workspace:${ws.id}`;
       throw new Error(
         `Workspace "${title}" is not managed by the factory yet. To set it up, preview a plan: ${suggestion}`,
@@ -175,7 +171,7 @@ async function resolveEntryForAddress(
     }
     // A bare name can only be a managed scope. In particular, a recreated
     // worktree can have a suffixed folder or now use the parent@branch id.
-    if (/^[\w-][\w.@-]*$/.test(address)) {
+    if (/^[\w-][\w.@ -]*$/.test(address)) {
       const name = address.toLowerCase();
       const nearby = listScopes(paseoState)
         .filter((scope) => {
@@ -254,7 +250,7 @@ export async function getScopeCandidates(
   _input: RpcInput<typeof factoryScopesCandidates>,
   { paseo }: PluginHandlerContext,
 ): Promise<any> {
-  return { rows: scopeCandidates(await readPaseoState(paseo), { factoryCmd: "/factory" }) };
+  return { rows: scopeCandidates(await readPaseoState(paseo)) };
 }
 
 export async function getCleanup(
@@ -734,26 +730,13 @@ export async function openHistory(
     throw new Error(`Agent ${agentId} has no saved earlier chat to open (nothing was cleared yet).`);
   }
   const provider = typeof agent.provider === "string" && agent.provider ? agent.provider : "claude";
-  // CLI import on click only (manual, additive: a new tab). Env mirrors the
-  // factory CLI wrapper: no sender identity is inherited.
-  const env = { ...process.env };
-  delete env.PASEO_AGENT_ID;
-  const password = daemonPassword();
-  if (password) env.PASEO_PASSWORD = password;
-  let output: string;
-  try {
-    output = execFileSync(
-      paseoBinary(),
-      ["--host", daemonHost(), "agent", "import", sessionId, "--provider", provider],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], env, timeout: 120_000 },
-    );
-  } catch (error) {
-    const detail = error instanceof Error
-      ? String((error as any).stderr ?? error.message).trim()
-      : String(error);
-    throw new Error(`paseo agent import failed: ${detail}`);
-  }
-  return { agentId, sessionId, imported: true, detail: output.trim().slice(0, 500) };
+  const workspace = state.workspaces.find((candidate: any) => candidate.id === agent.workspaceId && !candidate.archivedAt);
+  const cwd = agent.cwd ?? workspace?.workspaceDirectory;
+  if (!workspace || !cwd) throw new Error(`The workspace for ${agentId} is unavailable.`);
+  const imported = await paseo.agents.import({
+    providerId: provider, providerHandleId: sessionId, workspaceId: workspace.id, cwd, timeoutMs: 120_000,
+  });
+  return { agentId, sessionId, imported: true, detail: `Opened saved chat in agent ${imported.id}.` };
 }
 
 function checkedEnrollmentSlots(raw: string[] | undefined): string[] | undefined {
@@ -1467,7 +1450,7 @@ export async function getWorkers(
   };
 }
 
-export interface ZerosubHandlerExtra extends QuotaDisplaySource {
+interface ZerosubHandlerExtra extends QuotaDisplaySource {
   getZerosub?: () => Promise<any>;
   lookupReceipt?: (kind: string, key: string) => Promise<any>;
 }
@@ -1659,6 +1642,11 @@ export async function listWorkersModels(
   };
 }
 
+function projectModeHolder(discovery: any, status: any) {
+  const holder = activeScopeHolder(liveSlotHolders(status.steers, status.state?.activeSteer), status.state);
+  return discovery.agents?.find((agent: any) => agent.id === holder?.id) ?? null;
+}
+
 export async function startWorkerRpc(
   input: RpcInput<typeof factoryWorkerStart>,
   { paseo }: PluginHandlerContext,
@@ -1669,9 +1657,23 @@ export async function startWorkerRpc(
   if (!input.callerId?.trim()) throw new Error("Run worker start from the active steer");
   const { config, discovery, selection: defaultSelection, entries, options } = await resolveWorkerSelection(paseo, loader, input, extra);
   if (!discovery) throw new Error("worker start needs a Factory scope");
-  const selection = input.profile
-    ? (resolveProfile as any)(config, entries, [input.profile], { ...options, role: "worker" })
-    : defaultSelection;
+  if (input.profile && input.spec) throw new Error("Use either --model or --profile");
+  const status = (steerStatus as any)(discovery, { config });
+  const base = input.profile ? config.profiles?.[input.profile] : defaultSelection.profile;
+  const target = input.spec ? parseProviderModel(input.spec) : base;
+  const mode = input.mode === undefined
+    ? (input.spec ? undefined : base?.mode ?? undefined) ?? projectPermissionMode(projectModeHolder(discovery, status), target?.provider)
+    : flagValue(input.mode);
+  const overridden = target && (input.spec || input.thinking !== undefined || mode !== undefined && mode !== base?.mode);
+  const name = input.spec ?? input.profile ?? base?.name;
+  const selection = overridden
+    ? (resolveProfile as any)({
+      ...config, profiles: { ...config.profiles, [name]: {
+        ...(buildCandidate as any)(input.spec ? null : base, target.provider, target.model, flagValue(input.thinking), mode, { providerEntries: entries }),
+        ...(!input.spec && base?.options ? { options: base.options } : {}),
+      } },
+    }, entries, [name], { ...options, role: "worker", liveProviderPrivacy: Boolean(input.spec) })
+    : input.profile ? (resolveProfile as any)(config, entries, [input.profile], { ...options, role: "worker" }) : defaultSelection;
   const { profile, skipped, zerosubAccount } = selection;
   if (!profile) {
     const tried = skipped.length
@@ -1681,7 +1683,8 @@ export async function startWorkerRpc(
   }
   const result: any = await (startScopedWorker as any)({
     client: paseo,
-    status: (steerStatus as any)(discovery, { config }),
+    status,
+    bindRoute: Boolean(overridden),
     callerId: input.callerId,
     aliases: (discoveryScopeAliases as any)(discovery),
     profile,
@@ -1695,7 +1698,7 @@ export async function startWorkerRpc(
   });
   const text = result.agentId
     ? `Started worker ${result.agentId} (${result.provider}) in ${result.scope}`
-    : `Dry-run: worker in ${result.scope} (${result.provider})${result.accountId ? ` · quota candidate ${result.accountId}` : ""}; add --apply to start`;
+    : `Dry-run: worker in ${result.scope} (${result.provider}${profile.thinking ? ` · thinking ${profile.thinking}` : ""}${profile.mode ? ` · mode ${profile.mode}` : ""})${result.accountId ? ` · quota candidate ${result.accountId}` : ""}; add --apply to start`;
   return { ...result, text };
 }
 
@@ -1760,16 +1763,11 @@ function assignmentRequester(snapshot: any, callerId: string | null | undefined)
   return activeCallerAuthority(snapshot, callerId, "assign");
 }
 
-export async function previewAssign(
-  input: RpcInput<typeof factoryAssignPreview>,
-  { paseo }: PluginHandlerContext,
-  loader: ConfigLoader,
-  extra?: ZerosubHandlerExtra,
-): Promise<any> {
+async function prepareAssign(input: RpcInput<typeof factoryAssignPreview>, paseo: any, loader: ConfigLoader, extra?: ZerosubHandlerExtra) {
   const { config, discovery, scope, deprecatedAlias, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
   const requester = assignmentRequester(snapshot, input.callerId);
   const zerosub = await readHandlerZerosub(extra);
-  const dry: any = await (assignScope as any)({
+  const options = {
     client: paseo,
     discovery,
     config,
@@ -1779,15 +1777,30 @@ export async function previewAssign(
     tests: input.tests ?? [],
     blockers: input.blockers ?? [],
     next: input.next ?? null,
-    apply: false,
     assignedBy: input.callerId ?? null,
     reportTo: input.reportTo ?? input.callerId ?? null,
     workerModel: await liveWorkerModelLine(config, discovery, { ...extra, zerosub }),
     quotaSnapshot: getQuotaSnapshot(),
     quotaWarnPct: config.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct,
     zerosub,
-    ...(input.expectEpoch !== undefined ? { expectEpoch: input.expectEpoch } : {}),
+    expectEpoch: input.expectEpoch,
+    toSlot: input.to === undefined ? undefined : checkedSlot(input.to, "--to"),
+  };
+  const dry: any = await (assignScope as any)(options);
+  const fingerprint = assignFingerprint({
+    scope: dry.scope, epoch: dry.epoch, steerId: dry.steerId,
+    task: dry.fields.task, tests: dry.fields.tests, blockers: dry.fields.blockers, next: dry.fields.next,
   });
+  return { options, dry, fingerprint, requester, deprecatedAlias, scope };
+}
+
+export async function previewAssign(
+  input: RpcInput<typeof factoryAssignPreview>,
+  { paseo }: PluginHandlerContext,
+  loader: ConfigLoader,
+  extra?: ZerosubHandlerExtra,
+): Promise<any> {
+  const { options: { discovery }, dry, fingerprint, requester, deprecatedAlias, scope } = await prepareAssign(input, paseo, loader, extra);
   const confirmationHash = input.save ? saveAssignmentPreview({
     workspaceId: discovery.mainWorkspace.id,
     checkpointHash: assignmentCheckpointHash(discovery.mainWorkspace.metadata),
@@ -1814,15 +1827,7 @@ export async function previewAssign(
     deprecatedAlias,
     scopeInfo: scope,
     ...(input.save ? { confirmationHash, send: input.save.send } : {}),
-    fingerprint: assignFingerprint({
-      scope: dry.scope,
-      epoch: dry.epoch,
-      steerId: dry.steerId,
-      task: dry.fields.task,
-      tests: dry.fields.tests,
-      blockers: dry.fields.blockers,
-      next: dry.fields.next,
-    }),
+    fingerprint,
   };
 }
 
@@ -1863,69 +1868,20 @@ export async function applyAssign(
   loader: ConfigLoader,
   extra?: ZerosubHandlerExtra,
 ): Promise<any> {
-  const { config, discovery, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
-  const promptOptions = await loader.loadPromptOptions(paseo);
-  const zerosub = await readHandlerZerosub(extra);
-  const workerModel = await liveWorkerModelLine(config, discovery, { ...extra, zerosub });
-  const quotaSnapshot = getQuotaSnapshot();
-  const quotaWarnPct = config.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct;
-  const dry: any = await (assignScope as any)({
-    client: paseo,
-    discovery,
-    config,
-    promptOptions,
-    cwd: input.cwd,
-    task: input.task,
-    tests: input.tests ?? [],
-    blockers: input.blockers ?? [],
-    next: input.next ?? null,
-    apply: false,
-    assignedBy: input.callerId ?? null,
-    reportTo: input.reportTo ?? input.callerId ?? null,
-    workerModel,
-    quotaSnapshot,
-    quotaWarnPct,
-    zerosub,
-    ...(input.expectEpoch !== undefined ? { expectEpoch: input.expectEpoch } : {}),
-  });
-  const fresh = assignFingerprint({
-    scope: dry.scope,
-    epoch: dry.epoch,
-    steerId: dry.steerId,
-    task: dry.fields.task,
-    tests: dry.fields.tests,
-    blockers: dry.fields.blockers,
-    next: dry.fields.next,
-  });
-  if (fresh !== input.fingerprint) {
+  const { options, dry, fingerprint, requester } = await prepareAssign(input, paseo, loader, extra);
+  if (fingerprint !== input.fingerprint) {
     throw new Error(
       "Something changed since the assign preview (for example a switch). Run /factory assign again and confirm the new preview.",
     );
   }
-  const requester = assignmentRequester(snapshot, input.callerId);
-  const applied: any = await (assignScope as any)({
-    client: paseo,
-    discovery,
-    config,
-    promptOptions,
-    cwd: input.cwd,
-    task: input.task,
-    tests: input.tests ?? [],
-    blockers: input.blockers ?? [],
-    next: input.next ?? null,
+  return (assignScope as any)({
+    ...options,
     apply: true,
     send: input.send !== false,
-    admitTarget: (agent: any) => readPrivacyAdmission(agent, { paseo, getConfig: () => loader.loadEffectiveConfig() }, discovery.mainWorkspace?.id),
+    admitTarget: (agent: any) => readPrivacyAdmission(agent, { paseo, getConfig: () => loader.loadEffectiveConfig() }, options.discovery.mainWorkspace?.id),
     expectEpoch: input.expectEpoch ?? dry.epoch,
-    assignedBy: input.callerId ?? null,
     requester,
-    reportTo: input.reportTo ?? input.callerId ?? null,
-    workerModel,
-    quotaSnapshot,
-    quotaWarnPct,
-    zerosub,
   });
-  return applied;
 }
 
 export async function previewSteerAdd(
@@ -1959,6 +1915,7 @@ export async function previewSteerAdd(
     thinking: input.thinking,
     accountId: input.accountId,
     mode: input.mode,
+    projectHolder: projectModeHolder(discovery, status),
     profile: input.profile,
     scopeId,
     workspaceId,
@@ -2058,6 +2015,7 @@ export async function applySteerAddRpc(
       thinking: input.thinking,
       accountId: input.accountId,
       mode: input.mode,
+      projectHolder: projectModeHolder(discovery, status),
       profile: input.profile,
       scopeId: discovery.scope?.id ?? discovery.forkName,
       workspaceId: status.workspace.id,

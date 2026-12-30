@@ -218,7 +218,7 @@ const steerMenuSchema = z.object({
  * later -> wait, and missing -> composer. v1 hosts keep keepChatHistory off
  * unless explicitly stored.
  */
-export function migrateFactorySteerMenu(values: unknown, fromVersion: number): unknown {
+function migrateFactorySteerMenu(values: unknown, fromVersion: number): unknown {
   if (fromVersion >= 3 || !values || typeof values !== "object" || Array.isArray(values)) return values;
   const old = values as Record<string, unknown>;
   const afterReset = old.afterReset === "continue" || old.afterReset === "composer" || old.afterReset === "wait"
@@ -253,6 +253,8 @@ export const factorySteerMenuSettings = defineSettings({
 export const factorySupervisionSettings = defineSettings({
   id: "factory-supervision",
   scope: "host",
+  // Keep v1 readable in both directions. The schema strips the obsolete quota
+  // thresholds on read/write, and older versions supply defaults on read.
   version: 1,
   schema: z.object({
     enabled: z.boolean().default(true),
@@ -264,10 +266,6 @@ export const factorySupervisionSettings = defineSettings({
     staleMinutes: z.number().int().min(1).default(60),
     answerMinutes: z.number().int().min(1).default(10),
     maxAutoResumes: z.number().int().min(0).default(2),
-    quota: z.object({
-      exhaustedPct: z.number().min(0).max(100).default(QUOTA_DEFAULTS.exhaustedPct),
-      warnPct: z.number().min(0).max(100).default(QUOTA_DEFAULTS.warnPct),
-    }).default({ exhaustedPct: QUOTA_DEFAULTS.exhaustedPct, warnPct: QUOTA_DEFAULTS.warnPct }),
     quotaSampleMinutes: z.number().int().min(10).default(10),
   }),
 });

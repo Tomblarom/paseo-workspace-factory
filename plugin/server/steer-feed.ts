@@ -1,6 +1,6 @@
 import { actionFact } from "./core/action-facts.mjs";
 import { readStagedSteerBrief, readSteerAction } from "./core/steer-action.mjs";
-// Host-wide steer-state feed (docs/design/steer-menu.md, step 1): one small
+// Host-wide steer-state feed: one small
 // projection per known steer tab for the persistent composer pill (the pill
 // itself subscribes in step 2). Read-only: local metadata reads plus the
 // reused quota sampling, no timeline fetches, no provider calls, no
@@ -10,7 +10,7 @@ import type { PluginSubscriptionContext } from "@getpaseo/plugin/server";
 import { isAdvisorSteer } from "./core/config.mjs";
 import { activeScopeHolder, resolveScopeHolders, scopeHolderAliases, scopeHolderWarnings, steerTitleSlot } from "./core/discovery.mjs";
 import { METADATA_KEY, parentOf, readPaseoState } from "./core/paseo.mjs";
-import { QUOTA_DEFAULTS } from "./core/quota.mjs";
+import { classifyProfileFailure, QUOTA_DEFAULTS } from "./core/quota.mjs";
 import { listScopes } from "./core/scope.mjs";
 import { quotaAdmission } from "./steer-admission.js";
 import type { QuotaConfirmation } from "../shared/factory.js";
@@ -22,7 +22,7 @@ import {
   isNeedsResumeReason,
   type CleanupSettings,
 } from "../shared/idle-cleanup.js";
-import { captureSweepPaseo, collectWorkerAttention } from "./cold-sweep.js";
+import { collectWorkerAttention } from "./cold-sweep.js";
 import { agentContextInputs } from "./agent-context.js";
 import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
@@ -39,7 +39,7 @@ function finiteNumber(value: unknown): number | null {
   return typeof value === "number" && Number.isFinite(value) ? value : null;
 }
 
-export interface SettingsTupleRow {
+interface SettingsTupleRow {
   provider: string | null;
   model: string | null;
   thinking: string | null;
@@ -98,7 +98,7 @@ export interface SteerFeedRow {
   baseline: SettingsTupleRow | null;
 }
 
-export interface SteerFeedDeps {
+interface SteerFeedDeps {
   /** Null falls back to CLEANUP_DEFAULTS (read-only feed, no send gate). */
   settings: CleanupSettings | null;
   config?: unknown;
@@ -229,6 +229,8 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
       const accountName = typeof accountLabel === "string" ? accountLabel.trim().replace(/\s+/g, " ") : "";
       const models = paseoState.providers?.find((entry: any) => entry.provider === provider)?.models;
       const route = steerRouteNames(model, liveThinking, models);
+      // The daemon can publish the failed turn before the turn hook records its quota flag.
+      const failure = status === "error" ? classifyProfileFailure(agent.lastError) : null;
       rows.push({
         scopeId: scope.id,
         workspaceId: reads.mainId,
@@ -238,7 +240,7 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
         provider,
         model,
         ...(accountAlias ? { accountAlias } : {}),
-        handoverRoute: `${route.modelName}, ${route.thinkingName}, ${accountName || (accountAlias ? `ZeroSub ${accountAlias}` : "ZeroSub account unknown")}`,
+        handoverRoute: [route.modelName, route.thinkingName, accountName || (accountAlias ? `ZeroSub ${accountAlias}` : null)].filter(Boolean).join(", "),
         liveStatus: status,
         advisor: slot !== null && isAdvisorSteer(deps.config, agent.labels, agent.metadata),
         active,
@@ -252,7 +254,7 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
         tokens: projection.tokens,
         ...(projection.windowFraction !== null ? { windowFraction: projection.windowFraction } : {}),
         large: projection.large,
-        limited: admission.confirmation === "depleted",
+        limited: admission.confirmation === "depleted" || failure === "limit" || failure === "quota",
         quotaConfirmation: admission.confirmation,
         resetAt: projection.quota.resetAt,
         resetUnknown: projection.quota.resetUnknown,
@@ -278,7 +280,7 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
   return { rows, warnings };
 }
 
-export interface SteerServeDeps {
+interface SteerServeDeps {
   readSettings: () => Promise<CleanupSettings | null>;
   getConfig?: () => Promise<unknown>;
   readSupervision?: () => Promise<{ quotaSampleMinutes?: unknown } | null>;
@@ -297,7 +299,7 @@ let refreshPending = false;
 
 /** Fields whose native updates can change the pill without a completed turn. */
 function steerAgentObservation(agent: any): string {
-  return JSON.stringify([agent.title, agent.status, agent.activeTurn, agent.pendingPermissions,
+  return JSON.stringify([agent.title, agent.status, agent.lastError, agent.activeTurn, agent.pendingPermissions,
     agent.provider, agent.model, agent.effectiveThinkingOptionId, agent.thinkingOptionId,
     agent.options, agent.persistence?.sessionId, agent.lastUsage, agent.labels]);
 }
@@ -352,7 +354,7 @@ async function pushSteerFeed(): Promise<void> {
     const quotaSampleMinutes = finiteNumber(supervision?.quotaSampleMinutes) ?? undefined;
     const zerosub = deps.getZerosub ? await resolveZerosub({ getZerosub: deps.getZerosub }) : null;
     const paseoState = await readPaseoState(paseo);
-    if (config) await applySteerTitleLabels(paseoState, { config });
+    if (config) await applySteerTitleLabels(paseo, paseoState, { config });
     const nowMs = Date.now();
     const { rows, warnings } = collectSteerFeed(paseoState, {
       nowMs,
@@ -395,19 +397,18 @@ export function notifySteerFeed(): void {
  * ticks stay local to the pill (step 2), which re-renders at nextBoundaryAt.
  */
 export function serveSteerSubscription(
-  _input: unknown,
+  paseo: PluginSubscriptionContext["paseo"],
   context: PluginSubscriptionContext<any>,
   deps: SteerServeDeps,
 ): void {
-  captureSweepPaseo(context.paseo);
-  steerPaseo = context.paseo;
+  steerPaseo = paseo;
   steerDeps = deps;
   const push = context.push;
   steerPushes.add(push);
   notifySteerFeed();
   if (!steerTimer) {
     agentWatch = new AbortController();
-    void watchSteerAgents(context.paseo, agentWatch.signal);
+    void watchSteerAgents(steerPaseo, agentWatch.signal);
     steerTimer = setInterval(notifySteerFeed, deps.intervalMs ?? CACHE_CHECK_INTERVAL_MS);
     if (typeof (steerTimer as unknown as { unref?: unknown }).unref === "function") {
       (steerTimer as unknown as { unref: () => void }).unref();
@@ -422,6 +423,8 @@ export function serveSteerSubscription(
         steerTimer = null;
         agentWatch?.abort();
         agentWatch = null;
+        steerPaseo = null;
+        steerDeps = null;
       }
     },
     { once: true },

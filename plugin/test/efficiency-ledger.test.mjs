@@ -207,10 +207,10 @@ test("turn hook observes existing data and a cached quota sample without adding 
   t.after(resetQuotaForTests);
   let sampled = 0;
   const sampledAt = stamp(Date.now() - 90_000);
-  await sampleQuotaAsync(() => {
+  await sampleQuotaAsync({ list: async () => {
     sampled++;
-    return JSON.stringify([{ sourceId: "claude", fetchedAt: sampledAt, report: { windows: [{ id: "5h", usedPct: 78 }] } }]);
-  });
+    return { reports: [{ sourceId: "claude", fetchedAt: sampledAt, report: { windows: [{ id: "5h", usedPct: 78 }] } }] };
+  } });
   const options = { action: { kind: "fresh-delivery", phase: "done", wakeId: "private-receipt", packet: SECRET } };
   const off = turnFixture(options);
   await off.complete(undefined);

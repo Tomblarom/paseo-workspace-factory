@@ -7,7 +7,6 @@ import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const menu = await import("../client/steer-menu.ts");
-const results = await import("../client/steer-results.ts");
 const pill = await import("../client/steer-pill.ts");
 
 test("one native activation press sends exactly one RPC even when the menu is rebuilt", async () => {
@@ -167,7 +166,7 @@ test("handover reasons cover depleted quota with reset details", () => {
   const byId = Object.fromEntries(targets.map((t) => [t.agentId, t]));
   assert.equal(byId["steer-b"].eligible, false);
   assert.equal(byId["steer-b"].reason, "Quota depleted (waiting for reset)");
-  assert.equal(byId["steer-c"].reason, "Quota depleted (reset unknown)");
+  assert.equal(byId["steer-c"].reason, "Quota depleted");
 });
 
 test("a destination that needs recovery stays eligible with a recovery flag", () => {
@@ -255,48 +254,6 @@ test("expired-preview detection rejects delivery and validation errors", () => {
 });
 
 // ---------------------------------------------------------------------------
-// Per-agent results
-// ---------------------------------------------------------------------------
-
-test("result keys separate hosts and agents", () => {
-  assert.equal(menu.steerResultKey("h1", "agt_a"), "h1::agt_a");
-  assert.notEqual(menu.steerResultKey("h1", "agt_a"), menu.steerResultKey("h1", "agt_b"));
-  assert.notEqual(menu.steerResultKey("h1", "agt_a"), menu.steerResultKey("h2", "agt_a"));
-});
-
-test("per-agent results store, notify and clear per key", () => {
-  const first = { kind: "info", at: iso(NOW), text: "one" };
-  const second = { kind: "info", at: iso(NOW), text: "two" };
-  assert.equal(results.getSteerResult("h1", "agt_a"), null);
-  let calls = 0;
-  const stop = results.subscribeSteerResult("h1", "agt_a", () => {
-    calls += 1;
-  });
-  results.setSteerResult("h1", "agt_a", first);
-  results.setSteerResult("h1", "agt_b", second);
-  assert.deepEqual(results.getSteerResult("h1", "agt_a"), first);
-  assert.deepEqual(results.getSteerResult("h1", "agt_b"), second);
-  assert.equal(calls, 1);
-  results.clearSteerResult("h1", "agt_a");
-  assert.equal(results.getSteerResult("h1", "agt_a"), null);
-  assert.deepEqual(results.getSteerResult("h1", "agt_b"), second);
-  assert.equal(calls, 2);
-  stop();
-  results.setSteerResult("h1", "agt_a", first);
-  assert.equal(calls, 2);
-  results.clearSteerResult("h1", "agt_a");
-  results.clearSteerResult("h1", "agt_b");
-});
-
-test("the host registration defaults and updates", () => {
-  assert.equal(typeof results.currentSteerHost(), "string");
-  results.registerSteerHost("host-7");
-  assert.equal(results.currentSteerHost(), "host-7");
-  results.registerSteerHost("");
-  assert.equal(results.currentSteerHost(), "host-7");
-});
-
-// ---------------------------------------------------------------------------
 // Feed parsing for the new flags
 // ---------------------------------------------------------------------------
 
@@ -322,12 +279,12 @@ test("the active steer menu lists direct handover targets in slot order with con
     handoverRoute: "GPT-6.2 Sol, High, Work Codex" });
   const items = menu.describeSteerMenu(active, [active, recovery, warmup]);
   assert.deepEqual(items.map((entry) => entry.title ?? entry.kind), [
-    "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown (Busy (turn running))",
+    "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking (Busy (turn running))",
     "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Reset Steer", "separator", "Copy current brief", "Open Factory",
   ]);
   const [busy, eligible, reset] = items;
   assert.deepEqual(busy, {
-    kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking, ZeroSub account unknown (Busy (turn running))",
+    kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking (Busy (turn running))",
     icon: "ArrowRight", disabled: true, target: { slot: "B", agentId: "steer-b" },
   });
   assert.deepEqual(eligible, {
@@ -335,6 +292,13 @@ test("the active steer menu lists direct handover targets in slot order with con
     icon: "ArrowRight", disabled: false, target: { slot: "C", agentId: "steer-c" },
   });
   assert.deepEqual(reset, { kind: "reset", id: "reset", title: "Reset Steer", disabled: false, icon: "ListRestart" });
+});
+
+test("handover omits unavailable context, model and account from its menu title", () => {
+  const active = self();
+  const standby = row("steer-b", { slot: "B", model: null, warmth: "unknown" });
+  const handover = menu.describeSteerMenu(active, [active, standby]).find(({ kind }) => kind === "handover");
+  assert.equal(handover.title, "Handover to Steer B · Default thinking");
 });
 
 test("the active running steer can restore its marker without quota confirmation", () => {
@@ -347,15 +311,12 @@ test("the active running steer can restore its marker without quota confirmation
   assert.deepEqual(activation.activationAlternatives, []);
 });
 
-test("standby menus have a visible, disabled Handover action", () => {
+test("standby menus omit handover and still offer activation and recovery", () => {
   const standby = row("steer-b", { slot: "B", activationEpoch: 3, state: "needs-resume" });
   const items = menu.describeSteerMenu(standby, [self(), standby, row("steer-c", { slot: "C" })]);
   assert.deepEqual(items.map((entry) => entry.title ?? entry.kind), [
-    "Activate Steer", "Handover", "Reset Steer", "separator", "Copy current brief", "Open Factory",
+    "Activate Steer", "Reset Steer", "separator", "Copy current brief", "Open Factory",
   ]);
-  assert.deepEqual(items[1], {
-    kind: "handover", id: "handover", title: "Handover", icon: "ArrowRightLeft", disabled: true, target: null,
-  });
 });
 
 test("activation offers the own standby at its observed epoch, and an active receipt offers retry", () => {
@@ -384,13 +345,14 @@ test("depleted and unknown quota both leave Reset and Activate reachable with th
     assert.equal(activate.disabled, false);
     assert.equal(activate.quotaConfirmation, quotaConfirmation);
     assert.equal(entries.find(({ kind }) => kind === "reset").disabled, false);
-    assert.match(menu.quotaConfirmationText(quotaConfirmation, own), new RegExp(`Quota is ${quotaConfirmation}`));
+    assert.equal(menu.quotaConfirmationText(quotaConfirmation, own),
+      quotaConfirmation === "unknown" ? "The provider may reject a new turn." : "Quota is depleted.");
   }
 });
 
 test("Reset Steer states unknown quota in one exact sentence and keeps depleted wording", () => {
-  assert.equal(menu.resetQuotaConfirmationText("unknown"), "Quota is unknown.");
-  assert.match(menu.resetQuotaConfirmationText("depleted"), /^Quota is depleted\. The reset time is unknown\./);
+  assert.equal(menu.resetQuotaConfirmationText("unknown"), "Quota could not be verified.");
+  assert.match(menu.resetQuotaConfirmationText("depleted"), /^Quota is depleted\./);
 });
 
 test("unrelated target state changes do not rebuild the open menu", () => {

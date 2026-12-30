@@ -1,4 +1,4 @@
-/** Quota pools and the deliberately lenient `paseo usage --json` adapter. */
+/** Quota pools and the native usage report projection. */
 import { isDeepStrictEqual } from 'node:util';
 import { withLock, workspaceLockName } from './lock.mjs';
 import { METADATA_KEY } from './paseo.mjs';
@@ -178,7 +178,7 @@ export function quotaExhausted(snapshot, pool, exhaustedPct = QUOTA_DEFAULTS.exh
   return evaluation.limited || evaluation.unavailableReason !== null;
 }
 
-export function quotaPools(config, { includeAdvisors = true } = {}) {
+function quotaPools(config, { includeAdvisors = true } = {}) {
   const pools = [];
   for (const [slot, name] of Object.entries(config?.steers?.slots ?? {})) {
     const profile = config?.profiles?.[name];
@@ -189,7 +189,7 @@ export function quotaPools(config, { includeAdvisors = true } = {}) {
   return pools;
 }
 
-export function preferredQuotaPool(config, currentPool, snapshot = null) {
+function preferredQuotaPool(config, currentPool, snapshot = null) {
   const pools = quotaPools(config, { includeAdvisors: false }).filter((pool) => pool !== currentPool);
   if (!pools.length) return null;
   const available = pools.find((pool) => !quotaExhausted(snapshot, pool));
@@ -225,16 +225,6 @@ function findReport(record) {
   return record?.lastSuccessful?.report ?? record?.report ?? null;
 }
 
-function usageRecords(input) {
-  let value = input;
-  if (typeof input === 'string') {
-    try { value = JSON.parse(input); } catch { return []; }
-  }
-  if (Array.isArray(value)) return value;
-  if (Array.isArray(value?.sources)) return value.sources;
-  return [];
-}
-
 function windowText(window) {
   return `${window?.id ?? ''} ${window?.label ?? ''} ${window?.shortLabel ?? ''}`;
 }
@@ -263,14 +253,14 @@ function usagePoolOf(record) {
 }
 
 /**
- * Converts the JSON emitted by `paseo usage --json` to { [pool]: quota }.
+ * Projects the host's structured usage reports to { [pool]: quota }.
  * Each source can emit one report per account. Omit a pool when multiple
  * reports share its key, including reports without usable metrics, because
  * the pool key alone cannot identify the relevant account.
  */
-export function parseUsageJson(input) {
+export function parseUsageReports(reports) {
   const pools = new Map();
-  for (const record of usageRecords(input)) {
+  for (const record of reports) {
     const pool = usagePoolOf(record);
     const report = findReport(record);
     if (!pool || !report || typeof report !== 'object') continue;
@@ -294,5 +284,3 @@ export function parseUsageJson(input) {
   }
   return Object.fromEntries([...pools].filter(([, entry]) => entry !== null));
 }
-
-export const parseUsageSnapshot = parseUsageJson;

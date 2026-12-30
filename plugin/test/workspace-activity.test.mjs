@@ -3,7 +3,8 @@ import { register } from 'node:module';
 import test from 'node:test';
 
 register('./ts-resolve-hooks.mjs', import.meta.url);
-const { getWorkspaceActivity, projectWorkspaceActivity, WORKSPACE_ACTIVITY_LIMIT } = await import('../server/workspace-activity.ts');
+const { WORKSPACE_ACTIVITY_LIMIT } = await import("../shared/workspace-activity.ts");
+const { getWorkspaceActivity, projectWorkspaceActivity } = await import('../server/workspace-activity.ts');
 const { factoryWorkspaceActivity } = await import('../shared/workspace-activity.ts');
 
 const workspaceId = 'wks_main';

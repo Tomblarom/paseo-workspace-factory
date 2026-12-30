@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { daemonStartedAt, isRestartReason, restartMessage } from '../plugin/server/core/paseo.mjs';
 import { isHeuristicRestart, restartInterruptions, steerStatus, buildResumeBrief, CHECKPOINT_KEY } from '../plugin/server/core/steer.mjs';
-import { scopeRows, formatScopeRows } from '../plugin/server/core/scopes-view.mjs';
+import { scopeRows, formatStatus } from '../plugin/server/core/scopes-view.mjs';
 import { AGENTS_KEY } from '../plugin/server/core/agent-state.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
 
@@ -174,7 +174,7 @@ function scopeStateWith({ checkpoint, agents, agentStatus = 'idle' }) {
   };
 }
 
-test('scopes rows carry interrupted JSON and format the restart line', () => {
+test('scope rows carry stored and inferred interruptions', () => {
   const state = scopeStateWith({
     checkpoint: { task: 't', tests: [], blockers: [], next: 'n', epoch: 3, updatedAt: OLD_CP, interrupted: { agentId: 'steer-a', at: OLD_CP, reason: 'daemon-restart' } },
     agents: { 'steer-a': { interrupted: { at: OLD_CP, reason: 'daemon-restart' } } },
@@ -182,15 +182,54 @@ test('scopes rows carry interrupted JSON and format the restart line', () => {
   const [row] = scopeRows(state, { now: () => NOW });
   assert.deepEqual(row.checkpoint.interrupted, { agentId: 'steer-a', at: OLD_CP, reason: 'daemon-restart' });
   assert.deepEqual(row.restartInterrupted, [{ agentId: 'steer-a', reason: 'daemon-restart', at: OLD_CP, heuristic: false }]);
-  assert.match(formatScopeRows([row]), /Agent steer-a durch Neustart unterbrochen \(daemon-restart\)/);
   const plain = scopeRows(scopeStateWith({ checkpoint: { task: 't', tests: [], blockers: [], next: null, epoch: 3, updatedAt: OLD_CP } }), { now: () => NOW })[0];
   assert.equal(plain.restartInterrupted, undefined);
   assert.equal(plain.checkpoint.interrupted, undefined);
-  assert.ok(!formatScopeRows([plain]).includes('Neustart'));
   const guessed = scopeRows(
     scopeStateWith({ checkpoint: { task: 't', tests: [], blockers: [], next: null, epoch: 3, updatedAt: OLD_CP, capturedAt: OLD_CP } }),
     { now: () => NOW, daemonStartedAt: DAEMON, lastTurnCheckpoints: { 'steer-a': false } },
   )[0];
   assert.equal(guessed.restartInterrupted[0].heuristic, true);
-  assert.match(formatScopeRows([guessed]), /vermutet/);
+});
+
+test('a live steer turn supersedes older interruption markers in both status views', () => {
+  const interruption = { at: OLD_CP, reason: 'daemon-restart' };
+  const checkpoint = { task: 't', epoch: 3, updatedAt: OLD_CP, interrupted: { agentId: 'steer-a', ...interruption } };
+  const agents = { 'steer-a': { interrupted: interruption } };
+  const d = discoveryWith({ checkpoint, agents, steers: [steerAgent('steer-a', 'running')], workers: [] });
+  const result = steerStatus(d);
+  assert.equal(result.steers[0].status, 'running');
+  assert.equal(result.steers[0].interrupted, undefined);
+  assert.equal(result.checkpoint.interrupted, null);
+  assert.equal(result.restartInterrupted, undefined);
+  assert.deepEqual(d.mainWorkspace.metadata[CHECKPOINT_KEY], checkpoint);
+
+  const [row] = scopeRows(scopeStateWith({ checkpoint, agents, agentStatus: 'running' }));
+  assert.equal(row.active.status, 'running');
+  assert.equal(row.checkpoint.interrupted, undefined);
+  assert.equal(row.restartInterrupted, undefined);
+});
+
+test('status groups only old closed tabs with finished work and preserves the agent list', () => {
+  const old = '2026-10-01T10:00:00Z';
+  const d = discoveryWith({
+    checkpoint: { task: 'finished', status: 'done', epoch: 3 },
+    steers: [steerAgent('active', 'closed'), {
+      ...steerAgent('standby', 'closed'), title: 'Steer B', updatedAt: old,
+      labels: { ...steerAgent('standby').labels, [LABEL.slot]: 'B' },
+    }],
+    workers: [
+      { ...workerAgent('finished', 'closed'), updatedAt: old },
+      { ...workerAgent('pending', 'closed'), updatedAt: old },
+    ],
+  });
+  d.mainWorkspace.metadata['wsf.workers'] = { finished: { state: 'done' }, pending: { state: 'partial' } };
+  const status = steerStatus(d, { now: () => NOW });
+  assert.deepEqual(status.archiveSuggestions, ['finished', 'standby']);
+  assert.deepEqual(status.workers.map(({ id }) => id), ['finished', 'pending']);
+  const rendered = formatStatus(status);
+  assert.match(rendered, /2 old closed agents with finished work.*archiving in Paseo/);
+  assert.doesNotMatch(rendered, /worker finished|Steer B +standby/);
+  assert.match(rendered, /worker pending/);
+  assert.match(rendered, /Steer A +active/);
 });

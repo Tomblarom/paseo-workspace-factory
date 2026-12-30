@@ -82,20 +82,21 @@ test('role texts are static and name the real CLI', () => {
     assert.ok(text.length > 100, 'role text is not empty');
     assert.doesNotMatch(text, /<factory>/, 'no placeholder left');
   }
-  assert.match(STEER_ROLE_PROMPT, /Exactly one steer coordinates/);
+  assert.match(STEER_ROLE_PROMPT, /verify you are the active holder/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);
-  assert.match(ADVISOR_ROLE_PROMPT, /never coordinate or take over/);
-  assert.match(WORKER_ROLE_PROMPT, /do not coordinate/);
+  assert.match(ADVISOR_ROLE_PROMPT, /Do not edit, start workers, coordinate or take over/);
+  assert.match(WORKER_ROLE_PROMPT, /Do not coordinate/);
   assert.match(WORKER_ROLE_PROMPT, /CHECKPOINT/);
 });
 
-test('steer review guidance lists the triggers and fits the static prompt budget', () => {
-  const reviewLine = STEER_ROLE_PROMPT.split('\n').find((line) => line.includes('Seek independent review')) ?? '';
-  for (const trigger of ['`review:` requests', 'security/privacy/data/migration', 'hard-to-reverse changes', 'state machines', 'repeated fixes']) {
+test('steer review triggers are documented outside the static role prompt', () => {
+  const instructions = readFileSync(new URL('../../docs/steer-instructions.md', import.meta.url), 'utf8');
+  const reviewLine = instructions.split('\n').find((line) => line.startsWith('Seek independent review')) ?? '';
+  for (const trigger of ['`review:` requests', 'security, privacy, data or migrations', 'hard-to-reverse changes', 'state machines', 'repeated fixes']) {
     assert.ok(reviewLine.includes(trigger), `missing review trigger: ${trigger}`);
   }
   assert.match(reviewLine, /Otherwise use normal checks\./);
-  assert.ok(STEER_ROLE_PROMPT.length <= 4675, `steer prompt exceeds 4675 characters (${STEER_ROLE_PROMPT.length})`);
+  assert.doesNotMatch(STEER_ROLE_PROMPT, /Seek independent review/);
 });
 
 function setup() {
@@ -104,8 +105,10 @@ function setup() {
   const parentId = 'example-steer';
   const state = { activeSteer: 'B', epoch: 3, scope: { id: scope } };
   const requests = [];
+  const metadata = { [METADATA_KEY]: state };
   const workspace = {
-    refresh: async () => ({ metadata: { [METADATA_KEY]: state } }),
+    refresh: async () => ({ metadata }),
+    setMetadata: async (patch) => Object.assign(metadata, structuredClone(patch)),
     agents: {
       create: async (request) => {
         requests.push(request);
@@ -150,9 +153,14 @@ test('checkpoint instructions apply only to the final reply of a turn', () => {
   assert.match(WORKER_ROLE_PROMPT, /`status:` \(done, partial or blocked\)/);
 });
 
+test('the installed steer prompt keeps checkpoint and brief pointers in durable repository files', () => {
+  const prompt = rolePromptForOpen({ labels: STEER, purpose: 'interactive' });
+  assert.match(prompt, /CHECKPOINTs and briefs.*durable repository files.*never.*`\/tmp`/);
+});
+
 test('steer and advisor texts end with the stable role-rules identifier', () => {
-  assert.equal(ROLE_RULES_ID, 'wsf-role-12');
-  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-12'));
+  assert.equal(ROLE_RULES_ID, 'wsf-role-14');
+  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-14'));
   assert.doesNotMatch(STEER_ROLE_PROMPT, /status <owner>\/<repo>/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory status`/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);

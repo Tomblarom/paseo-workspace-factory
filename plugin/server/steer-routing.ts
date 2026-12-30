@@ -5,7 +5,7 @@ import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacySco
 import { collectSteerStates, type SteerFeedRow } from "./steer-feed.js";
 import { isClaudeProvider, mayResumeClear, type CleanupSettings, type ResumeClearSettings } from "../shared/idle-cleanup.js";
 
-export interface RoutingDeps extends AdmissionDeps {
+interface RoutingDeps extends AdmissionDeps {
   getCleanupSettings?: () => Promise<CleanupSettings | null>;
   getResumeSettings?: () => Promise<ResumeClearSettings | null>;
   keepChatHistory?: () => Promise<boolean>;

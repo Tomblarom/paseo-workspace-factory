@@ -134,3 +134,25 @@ test('resolveTargetEntry passes unknown addresses through and maps known ones', 
   const idObj = resolveTargetEntry({ workspace: gh.id }, s);
   assert.deepEqual(idObj.entry, github.entry);
 });
+
+test('unique folder and project names resolve without overriding canonical addresses', () => {
+  const main = ws({ id: 'wks_demo00000000001', dir: '/p/renamed-directory', projectId: 'prj_demo',
+    metadata: mainMeta({ scope: { id: 'example/demo', kind: 'github', locator: 'example/demo' } }) });
+  const branch = ws({ id: 'wks_demo00000000002', dir: '/worktrees/fix', projectId: 'prj_demo',
+    metadata: mainMeta({ scope: { id: 'demo@fix', kind: 'workspace', locator: 'wks_demo00000000002' } }) });
+  const snapshot = state({ workspaces: [main] });
+  snapshot.projects.push({ projectId: 'prj_demo', projectRootPath: '/p/demo-root', projectDisplayName: 'Demo Project' });
+  assert.equal(resolveScope('renamed-directory', snapshot).id, 'example/demo');
+  assert.equal(resolveScope('demo project', snapshot).workspaceId, main.id);
+  assert.equal(resolveScope('demo-root', snapshot).workspaceId, main.id);
+  snapshot.workspaces.push(branch);
+  assert.equal(resolveScope('fix', snapshot).id, 'demo@fix');
+  assert.throws(() => resolveScope('Demo Project', snapshot), (error) => {
+    assert.match(error.message, /"example\/demo".*"demo@fix".*workspace:<id>/);
+    assert.deepEqual(error.candidates.map((candidate) => candidate.workspaceId), [main.id, branch.id]);
+    return true;
+  });
+  assert.equal(resolveScope('example/demo', snapshot).workspaceId, main.id);
+  branch.metadata[METADATA_KEY].retired = true;
+  assert.equal(resolveScope('Demo Project', snapshot).workspaceId, main.id);
+});

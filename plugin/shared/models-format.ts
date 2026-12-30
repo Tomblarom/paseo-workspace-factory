@@ -19,7 +19,7 @@ interface ListRow {
 }
 
 /** Badges after a profile: [advisor] and [sensitive: sanitized tasks only]. */
-export function profileBadges(row: { advisor: boolean; sensitive: boolean }): string {
+function profileBadges(row: { advisor: boolean; sensitive: boolean }): string {
   return `${row.advisor ? " [advisor]" : ""}${row.sensitive ? " [sensitive: sanitized tasks only]" : ""}`;
 }
 

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { LABEL, PARENT_LABEL } from '../server/core/paseo.mjs';
 import {
-  findArchiveCandidates, findReusableSteer, MAX_MANAGED_STEER_ATTEMPTS,
+  findReusableSteer, MAX_MANAGED_STEER_ATTEMPTS,
   reconcileManagedSteerCreation, reserveManagedSteerCreation,
 } from '../server/core/managed-steer.mjs';
 import { buildSteerCreate, MANAGED_STEER_PROVENANCE_KEY, requestDigest, steerCreateKey } from '../server/core/steer-create.mjs';
@@ -196,107 +196,4 @@ test('a known pre-dispatch error requires an explicit absent receipt to settle',
   assert.equal(failed.state.failureReason, preDispatchFailure);
   assert.equal(reserve({ state: failed.state, now: NOW }).reason, 'backoff');
   assert.equal(reserve({ state: failed.state, cycleKey: 'changed', now: NOW }).action, 'create');
-});
-
-const ACTIVE = steer('active', 'A', { metadata: {} });
-const STANDBY = steer('standby', 'B');
-
-function archive(overrides = {}) {
-  return findArchiveCandidates({
-    steers: [ACTIVE, STANDBY], activeSlot: 'A', agentEntries: {}, workers: [], permissions: [], stagedBriefs: [],
-    pendingReports: [], uncertainOps: [], reservedDeliveries: [], eligibleLiveSteerIds: ['active'], ...overrides,
-  });
-}
-
-test('archive evaluation returns a managed idle standby and its retained coverage', () => {
-  assert.deepEqual(archive(), {
-    candidates: [{ agentId: 'standby', coveredBy: 'active', reasons: ['covered-by-eligible-steer'] }],
-    kept: [{ agentId: 'active', reasons: ['manual-steer', 'active-authority'] }],
-  });
-  const result = archive({ eligibleLiveSteerIds: [] });
-  assert.deepEqual(result.candidates, []);
-  assert.deepEqual(result.kept.find(({ agentId }) => agentId === 'standby').reasons, ['no-eligible-cover']);
-});
-
-test('archive evaluation never nominates manual or advisor steers', () => {
-  const steers = [ACTIVE, steer('manual', 'B', { metadata: {} }), steer('legacy-advisor', 'C'),
-    steer('advisor', 'D', { metadata: { ...STANDBY.metadata, [LABEL.steerRole]: 'advisor' } }),
-    steer('manual-marker', 'E', { metadata: { 'wsf.createdBy': 'manual' } })];
-  const result = archive({ steers, config: { profiles: { review: { advisor: true } }, steers: { slots: { C: 'review' } } } });
-  assert.deepEqual(result.candidates, []);
-  assert.deepEqual(result.kept.slice(1).map(({ reasons }) => reasons), [['manual-steer'], ['advisor'], ['advisor'], ['manual-steer']]);
-});
-
-const guards = [
-  ['active slot', { activeSlot: 'B' }, 'active-authority'],
-  ['active holder despite slot mismatch', { activeSlot: { activeSteer: 'A', activeAgentId: 'standby' } }, 'active-authority'],
-  ['open assignment', { agentEntries: { standby: { openAssignment: true } } }, 'open-assignment'],
-  ['direct worker dependency', { workers: [{ labels: { [PARENT_LABEL]: 'standby' }, status: 'closed' }] }, 'dependent-worker'],
-  ['detached worker owner slot', { workers: [{ labels: { [LABEL.owner]: 'B' } }] }, 'dependent-worker'],
-  ['continuation parent alias', { workers: [{ parent: 'other', parentContinuedFrom: 'standby' }] }, 'dependent-worker'],
-  ['permission', { permissions: ['standby'] }, 'pending-permission'],
-  ['staged brief', { stagedBriefs: ['standby'] }, 'staged-brief'],
-  ['pending report', { pendingReports: new Set(['standby']) }, 'pending-report'],
-  ['uncertain operation', { uncertainOps: ['standby'] }, 'uncertain-operation'],
-  ['reserved delivery', { reservedDeliveries: ['standby'] }, 'pending-delivery'],
-  ['open turn', { agentEntries: { standby: { openTurnId: 'current', lastTurnId: 'older' } } }, 'not-idle'],
-  ['recovery action', { agentEntries: { standby: { action: { phase: 'rewinding' } } } }, 'uncertain-operation'],
-  ['staged action', { agentEntries: { standby: { action: { phase: 'staged' } } } }, 'staged-brief'],
-  ['staged brief beside another action', { agentEntries: { standby: { action: { phase: 'done' }, stagedBrief: {} } } }, 'staged-brief'],
-  ['sent action awaiting reconciliation', { agentEntries: { standby: { action: { phase: 'sent' } } } }, 'pending-delivery'],
-  ['unknown authority', { activeSlot: undefined }, 'incomplete-snapshot'],
-  ['undefined recorded authority', { activeSlot: { activeSteer: undefined } }, 'incomplete-snapshot'],
-  ['unavailable report projection', { pendingReports: null }, 'incomplete-snapshot'],
-];
-
-for (const [name, input, reason] of guards) {
-  test(`archive guard keeps a standby with ${name}`, () => {
-    const result = archive(input);
-    assert.deepEqual(result.candidates, []);
-    assert.ok(result.kept.find(({ agentId }) => agentId === 'standby').reasons.includes(reason));
-  });
-}
-
-test('live runtime changes veto a previous archive candidate', () => {
-  assert.equal(archive().candidates.length, 1);
-  const cases = [
-    [{ status: 'running' }, 'not-idle'], [{ status: 'initializing' }, 'not-idle'], [{ status: undefined }, 'not-idle'],
-    [{ activeTurn: {} }, 'not-idle'], [{ pendingPermissions: [{}] }, 'pending-permission'], [{ superseded: true }, 'not-live'],
-  ];
-  for (const [changes, reason] of cases) {
-    const result = archive({ steers: [ACTIVE, { ...STANDBY, ...changes }] });
-    assert.deepEqual(result.candidates, []);
-    assert.ok(result.kept.find(({ agentId }) => agentId === 'standby').reasons.includes(reason));
-  }
-  assert.equal(archive({
-    workers: [{ parent: 'standby', archivedAt: 'today' }, { parent: 'active', owner: 'B' }],
-    agentEntries: { standby: { openTurnId: 'ended', lastTurnId: 'ended', action: { phase: 'done' } } },
-    pendingReports: ['other'],
-  }).candidates.length, 1);
-});
-
-test('coverage must be eligible, live, coordinating and in the same scope', () => {
-  const alternatives = [
-    steer('other-workspace', 'C', { workspaceId: 'elsewhere' }),
-    steer('other-scope', 'D', { labels: { ...STANDBY.labels, [LABEL.scope]: 'other' } }),
-    steer('closed', 'E', { status: 'closed' }), steer('archived', 'F', { archivedAt: 'today' }),
-    steer('advisor', 'G', { advisor: true }), steer('superseded', 'H', { superseded: true }),
-  ];
-  const result = archive({ steers: [STANDBY, ...alternatives], activeSlot: null, eligibleLiveSteerIds: ['standby', ...alternatives.map(({ id }) => id)] });
-  assert.ok(!result.candidates.some(({ agentId }) => agentId === 'standby'));
-  assert.equal(result.kept[0].reasons[0], 'retained-for-coverage');
-});
-
-test('the result retains coverage when several idle managed steers cover each other', () => {
-  const steers = [steer('first', 'A'), steer('second', 'B'), steer('third', 'C')];
-  const eligibleLiveSteerIds = steers.map(({ id }) => id);
-  const inputs = { steers, activeSlot: null, eligibleLiveSteerIds };
-  const before = structuredClone(inputs);
-  const result = archive(inputs);
-  assert.deepEqual(result.kept, [{ agentId: 'first', reasons: ['retained-for-coverage'] }]);
-  assert.deepEqual(result.candidates.map(({ agentId, coveredBy }) => [agentId, coveredBy]), [['second', 'first'], ['third', 'first']]);
-  const withBusyCover = archive({ ...inputs, steers: [...steers.slice(0, 2), { ...steers[2], status: 'running' }] });
-  assert.deepEqual(withBusyCover.kept, [{ agentId: 'third', reasons: ['not-idle'] }]);
-  assert.ok(withBusyCover.candidates.every(({ coveredBy }) => coveredBy === 'third'));
-  assert.deepEqual(inputs, before);
 });

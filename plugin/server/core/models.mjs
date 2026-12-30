@@ -25,6 +25,12 @@ export function flagValue(value) {
   return value;
 }
 
+/** Inherit the active steer’s actual mode only for the same provider. */
+export function projectPermissionMode(holder, provider) {
+  return holder?.provider === provider && typeof holder?.currentModeId === 'string' && holder.currentModeId
+    ? holder.currentModeId : undefined;
+}
+
 /** Human-readable catalog listing, or JSON with { json: true }. */
 export function formatCatalog(providerEntries, { json = false } = {}) {
   const entries = providerEntries ?? [];
@@ -269,8 +275,9 @@ export function paseoRunFlags(profile, { scope = null, slot = null } = {}) {
   if (profile.thinking) flags.push('--thinking', quote(profile.thinking));
   if (profile.mode) flags.push('--mode', quote(profile.mode));
   if (scope && slot) {
-    const labels = `wsf.role=worker,wsf.scope=${scope},wsf.owner=${slot}`;
-    flags.push('--label', `'${labels.replaceAll("'", "'\\''")}'`);
+    for (const label of ['wsf.role=worker', `wsf.scope=${scope}`, `wsf.owner=${slot}`]) {
+      flags.push('--label', `'${label.replaceAll("'", "'\\''")}'`);
+    }
   }
   return flags.join(' ');
 }
@@ -496,7 +503,7 @@ export function planWorkerRemove(config, n) {
  * creates a minimal profile (thinking null) with the tag; matching several is
  * ambiguous and rejected.
  */
-export function planProfileTag(config, providerEntries, { flag, spec, on }) {
+function planProfileTag(config, providerEntries, { flag, spec, on }) {
   if (flag !== 'advisor' && flag !== 'sensitive') throw new Error(`Unknown profile flag ${JSON.stringify(flag)} (expected advisor or sensitive)`);
   if (typeof spec !== 'string' || !spec.trim()) throw new Error(`model ${flag} needs <profile|provider/model>`);
   const trimmed = spec.trim();

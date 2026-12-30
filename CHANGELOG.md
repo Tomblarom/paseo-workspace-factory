@@ -1,7 +1,37 @@
 # Changelog
 
-## Unreleased
+## 0.1.0
 
+- First versioned preview of Workspace Factory for Paseo 0.23.0. A standby can take over from a saved checkpoint while workers keep their sessions and deliver reports to the active steer.
+- Added a scripted handover demo, desktop and phone screenshots, and a shorter setup guide.
+
+- Factory opens to one page with the coordinating steer, current work, requests for your attention, and worker chats. Open it in a workspace tab or in the Explorer next to chat. Usage, activity, and diagnostics expand on demand.
+
+- Factory alerts the active steer once per worker turn that runs past the stale threshold.
+
+- Factory reports workers interrupted by a daemon restart even when Paseo retains the previous start time.
+
+- Factory sessions receive shorter role prompts with the same checkpoint and recovery commands.
+
+- Factory uses native Paseo APIs to read quota reports, open saved chats and synchronize steer labels.
+
+- `assign --apply` announces its target before delivery. Use `--to` to require a specific active steer slot.
+
+- Factory commands accept a unique folder or project name. When a name is shared, the error lists the matching scopes and workspace IDs.
+
+- `steer add` and `worker start` accept model and thinking overrides. Permission mode comes from the explicit override, then the chosen profile, then the active steer if it uses the same provider, and finally the provider default. `worker pick` emits one flag per label so Paseo registers the worker correctly.
+
+- After a switch RPC timeout, the CLI checks whether the handoff finished or was queued. Queued handoffs show what they are waiting for.
+
+- Status shows running steers as active even with earlier interruption markers. Status and scope lists group agents closed for at least seven days with finished work and suggest reviewing them for archiving.
+
+- Workers can continue once after a transient provider, network or quota failure. Waiting on their own background work no longer triggers an incomplete-checkpoint reminder.
+
+- A handover waits briefly for a busy workspace lock instead of failing right after a worker start.
+
+- Checkpoints preserve bulleted blockers and tests. Handoffs keep the full task and shorten the quoted previous answer as needed.
+
+- Factory requires Paseo 0.23.0. Startup checks, supervision, idle cleanup and the steer feed use the server's persistent daemon connection.
 - Legacy removal: the one-time `migrate` tool, the `ari.wsf.*` label/metadata readers, the K7 old per-agent field folding, the nested `profileHealth` fallback, the `labels` audit (`factory.labels` RPC, `/factory labels`, `labels.set`/`labels.migrate` ops) and the old delivery shapes are gone; lingering duplicate `ari.wsf.*` agent labels are ignored. Other installs must run `migrate --apply` from commit `fc118f6` before upgrading past this change.
 - Assignment reports: `assign` records the requester (`--report-to`, default the calling agent) and the plugin sends the assigned steer's done/blocked CHECKPOINT back to it once; assignment packets carry the exact CHECKPOINT format; the parser also reads `## CHECKPOINT` / `**CHECKPOINT**` headings.
 - Configuration outside the repository (`--config`, `$PASEO_FACTORY_CONFIG`, XDG path) with `config.example.json`; host settings (state dir, daemon URL, `paseo` binary, password file) in `runtime` or environment variables.
@@ -44,6 +74,6 @@
 - Domain follow-ups: `relocate` carries the scope's domain pointer (shown in the preview), and `plan` can create a domain scope and its child in the same run (domain first).
 - [Installation and updates](docs/getting-started.md#quickstart-in-paseo) for Git checkouts and built release directories. The optional findings reminder targets the Factory checkout and is available for checkout installs.
 
-## 0.0.0 – initial import
+## Initial import
 
 Discovery, hash-confirmed apply with stored authorizations, receipt-based recovery, flock locks, steer checkpoints and switching, worker previews, offline and gated live tests.

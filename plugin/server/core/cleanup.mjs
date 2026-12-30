@@ -186,29 +186,3 @@ export function collectCleanupCandidates(paseoState, { git = null, existsDir = d
 
   return candidates;
 }
-
-function formatGitLoss(git) {
-  if (!git) return 'git n/a';
-  const parts = [];
-  if (!git.dirty && !git.untracked) parts.push('clean');
-  if (git.dirty) parts.push('dirty');
-  if (git.untracked) parts.push(`+${git.untracked} untracked`);
-  if (git.ignored) {
-    const shown = (git.ignoredPaths ?? []).slice(0, 5);
-    parts.push(`+${git.ignored} ignored${shown.length ? ` (${shown.join(', ')}${git.ignored > shown.length ? ', …' : ''})` : ''}`);
-  }
-  if (git.detached) parts.push('detached');
-  parts.push(git.ahead === null || git.ahead === undefined ? 'upstream unknown' : git.ahead === 0 ? 'up to date' : `${git.ahead} ahead`);
-  return `git ${parts.join(', ')}`;
-}
-
-export function formatLoss(loss) {
-  return `agents ${loss.agents} (${loss.running} running) · worktree ${loss.worktree ? 'yes' : 'no'} · ${formatGitLoss(loss.git)}`;
-}
-
-/** One compact line per candidate. */
-export function formatCandidate(candidate) {
-  const head = candidate.title ? `${candidate.kind} ${candidate.id} "${candidate.title}"` : `${candidate.kind} ${candidate.id}`;
-  const where = candidate.path ? ` ${candidate.path}` : '';
-  return `${head}${where} · ${candidate.detail} · ${formatLoss(candidate.loss)} · → ${candidate.action}`;
-}

@@ -8,6 +8,7 @@ register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const { factoryConfigSettings, migrateFactoryConfig } = await import("../shared/settings.ts");
 const { validateFactorySettings, configFromSettings, settingsFromConfig } = await import("../shared/settings-validate.ts");
+const { factoryModelsSet } = await import("../shared/factory.ts");
 const { listModels, setModels, resetCatalogCache } = await import("../server/models-rpc.ts");
 const { formatModelList, formatModelChange } = await import("../shared/models-format.ts");
 
@@ -183,11 +184,11 @@ test("factory.models.set: worker-set returns a new settings document, no write",
   assert.match(formatModelChange(out, false), /Preview only/);
 });
 
-test("factory.models.set: legacy steer edits stop before loading or writing settings", async () => {
-  const f = fixture();
-  const forbidden = { read: () => assert.fail("legacy edit must not load settings") };
-  await assert.rejects(setModels({ action: "steer-set", n: "B", spec: "antigravity/g2" }, f.ctx, f.loader, forbidden), /Factory settings.*live steers/);
-  await assert.rejects(setModels({ action: "steer-rm", n: "A" }, f.ctx, f.loader, forbidden), /Factory settings.*live steers/);
+test("factory.models.set accepts worker and profile edits only", () => {
+  for (const action of ["steer-set", "steer-rm"]) {
+    assert.equal(factoryModelsSet.input.safeParse({ action, n: "B", spec: "anti" }).success, false);
+  }
+  assert.equal(factoryModelsSet.input.safeParse({ action: "worker-set", n: "1", spec: "codex" }).success, true);
 });
 
 test("factory.models.set: advisor and sensitive flip tags", async () => {

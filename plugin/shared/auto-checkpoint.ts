@@ -4,8 +4,8 @@
 // server/turn-hook.ts, which applies the returned decision.
 
 export const MAX_EXCERPT = 1500;
-export const MAX_ERROR = 300;
-export const MAX_NOTE = 1500;
+const MAX_ERROR = 300;
+const MAX_NOTE = 1500;
 /** Stored fresh-hint reason cap (same bound as errors). */
 export const MAX_FRESH_REASON = 300;
 /** Warm compactions before the C5 decision recommends fresh instead. */
@@ -13,7 +13,7 @@ export const MAX_WARM_COMPACTIONS = 2;
 /** Post-compact base above this recommends fresh instead of compacting again. */
 export const FRESH_BASE_TOKENS = 60_000;
 /** Stored compaction counter cap (metadata stays bounded). */
-export const COMPACTIONS_STORED_MAX = 99;
+const COMPACTIONS_STORED_MAX = 99;
 
 // Label keys mirror LABEL in core paseo.mjs (shared/ must not import server/).
 const SCOPE_KEY = "wsf.scope";
@@ -75,7 +75,7 @@ export function serializeNote(block: CheckpointBlock): string {
   return truncate(lines.join("\n"), MAX_NOTE);
 }
 
-export interface TurnGit {
+interface TurnGit {
   branch: string;
   sha: string;
   changes: number;
@@ -98,7 +98,7 @@ export interface CleanupEffect {
   turnReadable: boolean;
 }
 
-export interface TurnDecisionInput {
+interface TurnDecisionInput {
   agentId: string;
   slot: string | null;
   role: string;
@@ -122,7 +122,7 @@ export interface TurnDecisionInput {
   now: string;
 }
 
-export interface TurnDecision {
+interface TurnDecision {
   /** Fields merged into wsf.agents[agentId]; null when the entry is dropped. */
   entryUpdate: Record<string, unknown> | null;
   /** Full wsf.checkpoint replacement, or undefined to leave it. */
@@ -141,7 +141,7 @@ export interface TurnDecision {
 }
 
 /** Grace window for turn.before landing slightly ahead of live Paseo status. */
-export const OPEN_TURN_RACE_MS = 15_000;
+const OPEN_TURN_RACE_MS = 15_000;
 
 /**
  * The turn recorded by turn.before that turn.after has not ended yet, or null.
@@ -255,7 +255,7 @@ export function decideTurnUpdate(input: TurnDecisionInput): TurnDecision {
         log: `cleanup turn ${input.outcome}; pending ${kind} → lastActionFailed`,
       };
     }
-    const verdict = verifyCleanupEffect(kind, input.previous, input.effect);
+    const verdict = verifyCleanupEffect(kind, input.effect);
     if (verdict !== "verified") {
       return {
         entryUpdate: {
@@ -381,7 +381,6 @@ export function decideTurnUpdate(input: TurnDecisionInput): TurnDecision {
  */
 export function verifyCleanupEffect(
   kind: string,
-  previous: Record<string, unknown> | null,
   effect: CleanupEffect | null,
 ): "verified" | "unverifiable" | "failed" {
   if (kind === "compact") {
@@ -405,21 +404,6 @@ function interruptedOf(
     excerpt: input.lastAnswer ? tail(input.lastAnswer, MAX_EXCERPT) : null,
     git: input.git ? { branch: input.git.branch, sha: input.git.sha, changes: input.git.changes } : null,
   };
-}
-
-/** Epoch/active-steer race check under the lock; null means proceed. */
-export function checkRace(
-  expected: { activeSteer: unknown; epoch: unknown },
-  fresh: { activeSteer: unknown; epoch: unknown } | null,
-): string | null {
-  if (!fresh) return "scope state is gone";
-  if (fresh.epoch !== expected.epoch) {
-    return `epoch moved ${String(expected.epoch)} → ${String(fresh.epoch)}`;
-  }
-  if (fresh.activeSteer !== expected.activeSteer) {
-    return `active steer moved ${String(expected.activeSteer)} → ${String(fresh.activeSteer)}`;
-  }
-  return null;
 }
 
 /** Drops archived agents' entries from a wsf.agents record. */

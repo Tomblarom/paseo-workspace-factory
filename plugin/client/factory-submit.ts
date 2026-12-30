@@ -40,7 +40,7 @@ const CURRENT_WORKSPACE = "(current workspace)";
  * previews with a confirm button), a transient composer pill (read results),
  * or neither (resume applies; the brief arrives in the timeline).
  */
-export interface FactorySubmitOutcome {
+interface FactorySubmitOutcome {
   openPanel: boolean;
   /** Short summary after "Factory: ", shown on the transient pill. */
   pill: string | null;
@@ -68,9 +68,9 @@ export async function submitFactoryCommand(
   const parsed = parseFactoryArgs(args);
   const at = new Date().toISOString();
   if (parsed.command === "help") {
+    if (!args.trim()) return PANEL;
     setFactoryResult({ kind: "info", at, text: factoryHelp(parsed.topic) });
-    // Bare /factory keeps the panel as its home; a help topic is a quick read.
-    return args.trim() === "" ? PANEL : pill("Help");
+    return pill("Help");
   }
   if (parsed.command === "worker" || parsed.command === "steer" || parsed.command === "model") {
     return submitModels(parsed, ctx, at);

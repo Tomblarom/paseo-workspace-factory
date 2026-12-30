@@ -2,8 +2,6 @@
 // switch --apply / fresh move it via `paseo agent update --name`. Fakes only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { validateConfig } from '../plugin/server/core/config.mjs';
 import { STEER_TITLE, STEER_DIGIT_TITLE, ACTIVE_STEER_MARKER, activeMarker, stripActiveMarker, markSteerTitle } from '../plugin/server/core/discovery.mjs';
@@ -11,6 +9,7 @@ import { switchSteer, freshSteer, applyActiveMarker } from '../plugin/server/cor
 import { createExecutors } from '../plugin/server/core/apply.mjs';
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 const REPO = 'example-owner/example-repo';
 const CONFIG = {
@@ -92,7 +91,7 @@ const fakePaseoCli = (world, { fail = false } = {}) => (args) => {
   return '{}';
 };
 
-const LOCK_TMP = mkdtempSync(join(tmpdir(), 'wsf-marker-'));
+const LOCK_TMP = tempDir('wsf-marker-');
 const testLock = (name, fn) => withLock(name, fn, { dir: LOCK_TMP });
 
 // ---------------------------------------------------------------- parsing
@@ -262,8 +261,8 @@ test('marker: applyActiveMarker never throws and skips same-agent pairs', () => 
 
 test('marker: workspace enrollment marks the initial active steer tab and stays best-effort on CLI errors', async () => {
   const world = makeWorld();
-  const ws = { id: 'wks_enroll', projectId: 'prj_1', workspaceDirectory: '/p/demo', workspaceKind: 'local_checkout', title: 'Kamera Recherche', name: 'Kamera Recherche', metadata: {}, createdAt: new Date().toISOString() };
-  const steerC = { id: 'agent-c', status: 'idle', archivedAt: null, title: 'Steer C', provider: 'codex', model: 'gpt-6.2-sol', workspaceId: ws.id, labels: { [LABEL.scope]: 'kamera-recherche', [LABEL.role]: 'steer', [LABEL.slot]: 'C', [LABEL.steerRole]: 'coordinator' } };
+  const ws = { id: 'wks_enroll', projectId: 'prj_1', workspaceDirectory: '/p/demo', workspaceKind: 'local_checkout', title: 'Photo Research', name: 'Photo Research', metadata: {}, createdAt: new Date().toISOString() };
+  const steerC = { id: 'agent-c', status: 'idle', archivedAt: null, title: 'Steer C', provider: 'codex', model: 'gpt-6.2-sol', workspaceId: ws.id, labels: { [LABEL.scope]: 'photo-research', [LABEL.role]: 'steer', [LABEL.slot]: 'C', [LABEL.steerRole]: 'coordinator' } };
   world.workspaces.push(ws);
   world.agents.push(steerC);
 
@@ -272,10 +271,10 @@ test('marker: workspace enrollment marks the initial active steer tab and stays 
     kind: 'paseo.workspace.metadata',
     params: {
       workspaceId: ws.id,
-      holderScopeId: 'kamera-recherche',
+      holderScopeId: 'photo-research',
       liveHolder: true,
       repoPublic: false,
-      metadata: { [METADATA_KEY]: { main: true, activeSteer: 'C', activeAgentId: steerC.id, epoch: 1, scope: { id: 'kamera-recherche', kind: 'workspace', locator: ws.id } } },
+      metadata: { [METADATA_KEY]: { main: true, activeSteer: 'C', activeAgentId: steerC.id, epoch: 1, scope: { id: 'photo-research', kind: 'workspace', locator: ws.id } } },
     },
   }, CONFIG);
   assert.equal(result.workspaceId, ws.id);
@@ -293,10 +292,10 @@ test('marker: workspace enrollment marks the initial active steer tab and stays 
     kind: 'paseo.workspace.metadata',
     params: {
       workspaceId: ws2.id,
-      holderScopeId: 'kamera-recherche',
+      holderScopeId: 'photo-research',
       liveHolder: true,
       repoPublic: false,
-      metadata: { [METADATA_KEY]: { main: true, activeSteer: 'C', activeAgentId: steerC2.id, epoch: 1, scope: { id: 'kamera-recherche', kind: 'workspace', locator: ws2.id } } },
+      metadata: { [METADATA_KEY]: { main: true, activeSteer: 'C', activeAgentId: steerC2.id, epoch: 1, scope: { id: 'photo-research', kind: 'workspace', locator: ws2.id } } },
     },
   }, CONFIG);
   assert.equal(res2.workspaceId, ws2.id);

@@ -118,7 +118,6 @@ export const CONTINUED_FROM_LABEL = 'zerosub.continued-from';
  * missing optional fields are tolerated.
  */
 export const SWITCH_ROW_KIND = 'zerosub-switch';
-export const SWITCH_ROW_TYPE = SWITCH_ROW_KIND;
 
 /** Creation metadata that pins a fresh agent to a ZeroSub account (Paseo 0.16+). */
 export const ACCOUNT_METADATA_KEY = 'zerosub.account';
@@ -208,7 +207,7 @@ function switchRowData(entry) {
 }
 
 /** All parsed zerosub-switch rows of a timeline payload, oldest first. */
-export function switchRowsFromTimeline(timelinePayload) {
+function switchRowsFromTimeline(timelinePayload) {
   const entries = timelinePayload?.entries;
   if (!Array.isArray(entries)) return [];
   return entries.map((entry) => parseSwitchData(switchRowData(entry))).filter(Boolean);
@@ -357,7 +356,7 @@ async function fetchZerosubState({ url = null, cliPath = null, createClient = de
   }
 }
 
-export const ZEROSUB_CACHE_TTL_MS = 7_000;
+const ZEROSUB_CACHE_TTL_MS = 7_000;
 
 /** One in-flight read per daemon. Invalidation fences off older in-flight results. */
 export function createZerosubStateCache(load, { now = Date.now, ttlMs = ZEROSUB_CACHE_TTL_MS } = {}) {
@@ -416,62 +415,4 @@ export async function readZerosubState(options = {}) {
 
 function defaultCreateClient(options) {
   return connectPluginRpc({ ...options, clientId: 'paseo-workspace-factory-zerosub' });
-}
-
-export const MOVE_BEFORE_LIMIT_RPC = 'zerosub.agents.move_before_limit';
-const MOVE_REASONS = new Set([
-  'busy_turn', 'background_work', 'auto_switch_off', 'not_open',
-  'unsupported_provider', 'ineligible_target', 'user_pinned', 'switch_guard',
-  'in_progress', 'reload_failed', 'landed_elsewhere',
-]);
-
-/**
- * Thin 1.34.0 RPC adapter, not an account router. Call only after selecting a
- * move and rechecking authority, settings and runtime/quota. Never modifies
- * a user pin, stops background work, sends a follow-up or retries a move.
- *
- * An older installation's unknown-method rejection is `unsupported` (the
- * other routes remain available). Transport errors and incomplete/legacy
- * replies are `uncertain`: read state and the switch observation before any
- * further effect. A legacy `waiting` reply may have queued a move. Even a
- * valid `moved`/`already` reply needs a fresh runtime/account/quota admission
- * before delivery; the reply alone never authorizes a send.
- */
-export async function moveZerosubBeforeLimit({ agentId, accountId, url = null, cliPath = null, createClient = defaultCreateClient } = {}) {
-  if (!asId(agentId) || !asId(accountId)) throw new Error('Account move needs agentId and accountId');
-  let client = null;
-  let invoked = false;
-  const result = (outcome, reason, runtimeAccountId = null, retryable = false) =>
-    ({ outcome, reason, accountId: runtimeAccountId, retryable });
-  try {
-    client = await createClient({ url: url ?? runtime().paseo.url, cliPath: cliPath ?? paseoBinary() });
-    invoked = true;
-    const raw = await client.invokePluginRpc('zerosub', MOVE_BEFORE_LIMIT_RPC, { agentId, accountId, stopBackgroundWork: false });
-    if (!raw || typeof raw !== 'object' || typeof raw.retryable !== 'boolean' ||
-        !Object.hasOwn(raw, 'accountId') || !(raw.accountId === null || asId(raw.accountId))) {
-      return result('uncertain', 'incomplete_response');
-    }
-    const live = raw.accountId;
-    if (!['moved', 'already', 'waiting', 'refused', 'pending'].includes(raw.outcome)) return result('uncertain', 'unknown_outcome', live);
-    if (raw.reason !== null && !MOVE_REASONS.has(raw.reason)) {
-      // The published contract forbids retrying an unknown reason. A claimed
-      // refusal can fall back; other outcomes may already have caused effects.
-      return result(raw.outcome === 'refused' ? 'refused' : 'uncertain', 'unknown_reason', live);
-    }
-    if (raw.outcome === 'waiting' && (!['busy_turn', 'background_work'].includes(raw.reason) ||
-        raw.waitingFor !== (raw.reason === 'busy_turn' ? 'turn' : 'background'))) {
-      return result('uncertain', 'incomplete_response', live);
-    }
-    if (['moved', 'already'].includes(raw.outcome) && live !== accountId) return result('uncertain', 'account_mismatch', live);
-    return result(raw.outcome, raw.reason, live, raw.retryable);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : '';
-    // Paseo's plugin process rejects a missing method with this exact text.
-    // Do not mistake an arbitrary network or handler failure for no effects.
-    if (invoked && message === `Unknown RPC method: ${MOVE_BEFORE_LIMIT_RPC}`) return result('unsupported', 'unknown_method');
-    return result(invoked ? 'uncertain' : 'unavailable', invoked ? 'reply_lost' : 'connection_failed');
-  } finally {
-    if (invoked) invalidateZerosubState(url ?? runtime().paseo.url);
-    try { await client?.close?.(); } catch { /* cleanup cannot change the move outcome */ }
-  }
 }

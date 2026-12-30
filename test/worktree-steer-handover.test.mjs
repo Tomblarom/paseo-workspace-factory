@@ -7,7 +7,7 @@ import { CHECKPOINT_KEY, resolveTargetEntry, steerStatus, switchSteer } from '..
 const CONFIG = {
   version: 1,
   github: { owner: 'Tomblarom', cloneProtocol: 'https', upstreamRemote: 'upstream' },
-  checkoutRoot: '/home/code/projects',
+  checkoutRoot: '/home/dev/projects',
   workspaceTitle: 'Main',
   profiles: {
     sol: { provider: 'codex', model: 'gpt-6.2-sol', thinking: 'high', mode: 'full-access', advisor: false, sensitive: false },
@@ -70,20 +70,20 @@ function makeClient(world) {
 }
 
 test('scope-only Steer E in a PR worktree is discovered and receives handover isolated from another workspace', async () => {
-  const project = { projectId: 'prj_mqb', projectRootPath: '/home/code/projects/mqb_contitool-main' };
+  const project = { projectId: 'prj_sample', projectRootPath: '/home/dev/projects/sample-tool-main' };
   const mainWs = {
     id: 'wks_94a676f1b8dc71dd',
     projectId: project.projectId,
     title: 'Main',
     name: 'Main',
-    workspaceDirectory: '/home/code/projects/mqb_contitool-main',
+    workspaceDirectory: '/home/dev/projects/sample-tool-main',
     metadata: {
       [METADATA_KEY]: {
         main: true,
         activeSteer: 'E',
         activeAgentId: 'agt_main_e',
         epoch: 1,
-        scope: { id: 'mqb_contitool', kind: 'dir', locator: '/home/code/projects/mqb_contitool-main' },
+        scope: { id: 'sample-tool', kind: 'dir', locator: '/home/dev/projects/sample-tool-main' },
       },
     },
   };
@@ -92,7 +92,7 @@ test('scope-only Steer E in a PR worktree is discovered and receives handover is
     projectId: project.projectId,
     title: 'Cluster EEPROM over OBD',
     name: 'Cluster EEPROM over OBD',
-    workspaceDirectory: '/home/code/.paseo/worktrees/2rsd4kjd/pq-cluster-eeprom-obd',
+    workspaceDirectory: '/home/dev/.paseo/worktrees/1a2b3c4d/feature-export-report',
     workspaceKind: 'worktree',
     metadata: {
       [METADATA_KEY]: {
@@ -101,10 +101,10 @@ test('scope-only Steer E in a PR worktree is discovered and receives handover is
         activeAgentId: 'agt_pr_a',
         epoch: 1,
         scope: {
-          id: 'Tomblarom/mqb_contitool@pq-cluster-eeprom-obd',
+          id: 'example-owner/sample-tool@feature-export-report',
           kind: 'workspace',
           locator: 'wks_8651bfa8dc723870',
-          parent: { id: 'Tomblarom/mqb_contitool', kind: 'github' },
+          parent: { id: 'example-owner/sample-tool', kind: 'github' },
         },
       },
       [CHECKPOINT_KEY]: {
@@ -130,7 +130,7 @@ test('scope-only Steer E in a PR worktree is discovered and receives handover is
     model: 'claude-opus-5-5',
     status: 'error',
     archivedAt: null,
-    labels: { [LABEL.repo]: 'mqb_contitool', [LABEL.role]: 'steer', [LABEL.slot]: 'E', [LABEL.scope]: 'mqb_contitool', [LABEL.steerRole]: 'coordinator' },
+    labels: { [LABEL.repo]: 'sample-tool', [LABEL.role]: 'steer', [LABEL.slot]: 'E', [LABEL.scope]: 'sample-tool', [LABEL.steerRole]: 'coordinator' },
   };
   const mainC = {
     id: 'agt_main_c',
@@ -140,7 +140,7 @@ test('scope-only Steer E in a PR worktree is discovered and receives handover is
     model: 'gpt-6.2-sol',
     status: 'idle',
     archivedAt: null,
-    labels: { [LABEL.role]: 'steer', [LABEL.slot]: 'C', [LABEL.scope]: 'mqb_contitool', [LABEL.steerRole]: 'coordinator' },
+    labels: { [LABEL.role]: 'steer', [LABEL.slot]: 'C', [LABEL.scope]: 'sample-tool', [LABEL.steerRole]: 'coordinator' },
   };
 
   // PR worktree: active Steer A and a newly titled Steer E labelled by steerTitleLabelPatches (no wsf.repo).
@@ -153,10 +153,10 @@ test('scope-only Steer E in a PR worktree is discovered and receives handover is
     status: 'idle',
     archivedAt: null,
     labels: {
-      [LABEL.repo]: 'Tomblarom/mqb_contitool@pq-cluster-eeprom-obd',
+      [LABEL.repo]: 'example-owner/sample-tool@feature-export-report',
       [LABEL.role]: 'steer',
       [LABEL.slot]: 'A',
-      [LABEL.scope]: 'Tomblarom/mqb_contitool@pq-cluster-eeprom-obd',
+      [LABEL.scope]: 'example-owner/sample-tool@feature-export-report',
     },
   };
   const prE = {
@@ -176,11 +176,11 @@ test('scope-only Steer E in a PR worktree is discovered and receives handover is
   const patches = steerTitleLabelPatches(paseoState, CONFIG);
   const prEPatch = patches.find((patch) => patch.agentId === prE.id);
   assert.ok(prEPatch, 'steerTitleLabelPatches labels the visible Steer E tab in the PR worktree');
-  assert.equal(prEPatch.labels[LABEL.scope], 'Tomblarom/mqb_contitool@pq-cluster-eeprom-obd');
+  assert.equal(prEPatch.labels[LABEL.scope], 'example-owner/sample-tool@feature-export-report');
   assert.equal(prEPatch.labels[LABEL.repo], undefined, 'non-github worktree scope omits legacy wsf.repo');
   prE.labels = { ...prE.labels, ...prEPatch.labels };
 
-  const prTarget = resolveTargetEntry('Tomblarom/mqb_contitool@pq-cluster-eeprom-obd', paseoState);
+  const prTarget = resolveTargetEntry('example-owner/sample-tool@feature-export-report', paseoState);
   assert.deepEqual(prTarget.entry, { workspace: prWs.id });
   const prDiscovery = discoverRepository(prTarget.entry, {
     config: CONFIG, gh: null, git: null, checkouts: [], paseo: paseoState, realpath: (p) => p, existsDir: () => true,
@@ -188,7 +188,7 @@ test('scope-only Steer E in a PR worktree is discovered and receives handover is
   const prStatus = steerStatus(prDiscovery, { config: CONFIG });
   assert.deepEqual(prStatus.steers.map((s) => `${s.slot}:${s.id}`), [`A:${prA.id}`, `E:${prE.id}`]);
 
-  const mainTarget = resolveTargetEntry('mqb_contitool', paseoState);
+  const mainTarget = resolveTargetEntry('sample-tool', paseoState);
   assert.deepEqual(mainTarget.entry, { local: mainWs.workspaceDirectory, workspaceId: mainWs.id });
   const mainDiscovery = discoverRepository(mainTarget.entry, {
     config: CONFIG, gh: null, git: null, checkouts: [], paseo: paseoState, realpath: (p) => p, existsDir: () => true,

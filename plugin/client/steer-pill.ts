@@ -1,4 +1,4 @@
-// Persistent steer composer pill (docs/design/steer-menu.md, steps 2+4): pure,
+// Persistent steer composer pill: pure,
 // testable client logic. The pill shows the native action menu (one item per
 // action); previews open as popovers in steer-menu-content.tsx (plain
 // node:test cannot import .tsx). Registration and the menu builder live in
@@ -7,11 +7,9 @@ import type {
   PluginButtonBehavior,
   PluginButtonRegistration,
   PluginClientContext,
-  PluginHostProps,
 } from "@getpaseo/plugin/client";
 import {
   STEER_STATE_LABELS,
-  formatCountdown,
   type SteerFaceState,
   type SteerPrimaryAction,
 } from "../shared/steer-state.js";
@@ -38,7 +36,7 @@ export function resultPillId(agentId: string): string {
 // Feed rows
 // ---------------------------------------------------------------------------
 
-export interface SteerQuotaRowView {
+interface SteerQuotaRowView {
   id: string;
   scope: "account" | "model" | "pool";
   usedPct: number | null;
@@ -199,10 +197,10 @@ export const STEER_PILL_ICONS: Record<SteerFaceState, string> = {
   large: "Layers",
   cooling: "Timer",
   warm: "Flame",
-  unknown: "CircleHelp",
+  unknown: "Compass",
 };
 
-export interface SteerPillFace {
+interface SteerPillFace {
   /** Visible collapsed text, e.g. "A · warm". State words are lowercase. */
   label: string;
   /**
@@ -217,8 +215,8 @@ export interface SteerPillFace {
 }
 
 /** Lowercase state word for pill labels and titles. */
-export function pillStateWord(state: SteerFaceState): string {
-  return (STEER_STATE_LABELS[state] ?? "Unknown").toLowerCase();
+function pillStateWord(state: SteerFaceState): string | null {
+  return state === "unknown" ? null : STEER_STATE_LABELS[state].toLowerCase();
 }
 
 /** Role word for the face title and header. */
@@ -238,7 +236,7 @@ function maxUsedPct(row: SteerPillRow): number | null {
 }
 
 /** Short quota suffix for the collapsed title ("" when nothing is known). */
-export function quotaFaceSummary(row: SteerPillRow): string {
+function quotaFaceSummary(row: SteerPillRow): string {
   if (row.limited) return " · Limited";
   if (row.awaitingUpdate) return " · Awaiting quota update";
   const max = maxUsedPct(row);
@@ -257,7 +255,7 @@ function secondTitleLine(row: SteerPillRow): string {
 
 export function steerContextFace(row: Pick<SteerPillRow, "large" | "warmth">) {
   const state = row.large ? "large" : row.warmth === "warm" || row.warmth === "cooling" || row.warmth === "cold" ? row.warmth : "unknown";
-  return { state, icon: STEER_PILL_ICONS[state] };
+  return { state: state === "unknown" ? null : state, icon: STEER_PILL_ICONS[state] };
 }
 
 export function steerMembershipProblem(row: Pick<SteerPillRow, "detail" | "slot">) {
@@ -269,17 +267,18 @@ export function steerMembershipProblem(row: Pick<SteerPillRow, "detail" | "slot"
 }
 
 export function faceFor(row: SteerPillRow): SteerPillFace {
-  const slot = row.slot ?? "?";
+  const slot = row.slot ?? "Steer";
+  const name = row.slot ? `Steer ${row.slot}` : slot;
   const problem = steerMembershipProblem(row);
   if (problem) return { label: `${slot} · check steer`, title: problem, icon: "CircleAlert", accessibilityLabel: problem };
   const context = row.state === "running" || row.state === "resetted"
     ? { state: row.state, icon: STEER_PILL_ICONS[row.state] }
     : steerContextFace(row);
-  const first = [`Steer ${slot}`, steerRole(row), pillStateWord(row.state)].join(" · ");
+  const first = [name, steerRole(row), pillStateWord(row.state)].filter(Boolean).join(" · ");
   const second = secondTitleLine(row);
   const title = second ? `${first}\n${second}` : first;
   return {
-    label: `${slot} · ${context.state}`,
+    label: context.state ? `${slot} · ${context.state}` : slot,
     title,
     icon: context.icon,
     accessibilityLabel: second ? `${first} · ${second}` : first,
@@ -287,12 +286,13 @@ export function faceFor(row: SteerPillRow): SteerPillFace {
 }
 
 /** Face shown while the host is disconnected (membership is kept). */
-export function disconnectedFace(row: SteerPillRow): SteerPillFace {
-  const slot = row.slot ?? "?";
-  const first = `Steer ${slot} · ${steerRole(row)} · unknown`;
+function disconnectedFace(row: SteerPillRow): SteerPillFace {
+  const slot = row.slot ?? "Steer";
+  const name = row.slot ? `Steer ${row.slot}` : slot;
+  const first = `${name} · ${steerRole(row)}`;
   const title = `${first}\nhost disconnected`;
   return {
-    label: `${slot} · unknown`,
+    label: slot,
     title,
     icon: "CircleHelp",
     accessibilityLabel: `${first} · host disconnected`,
@@ -304,40 +304,11 @@ export function sameFace(a: SteerPillFace, b: SteerPillFace): boolean {
   return a.label === b.label && a.title === b.title && a.icon === b.icon;
 }
 
-export type SteerPillTheme = PluginHostProps["theme"];
-
-/** Semantic face color from the host theme (text and icon carry the state). */
-export function steerStateColor(
-  theme: SteerPillTheme,
-  state: SteerFaceState,
-  large: boolean,
-): string {
-  const colors = theme.colors;
-  switch (state) {
-    case "running":
-      return colors.accent;
-    case "limited":
-      return colors.statusDanger;
-    case "needs-resume":
-    case "large":
-    case "cooling":
-      return colors.statusWarning;
-    case "resetted":
-    case "ready":
-    case "warm":
-      return colors.statusSuccess;
-    case "cold":
-      return large ? colors.statusWarning : colors.foregroundMuted;
-    default:
-      return colors.foregroundMuted;
-  }
-}
-
 // ---------------------------------------------------------------------------
 // Registration sync
 // ---------------------------------------------------------------------------
 
-export interface SteerPillEntry {
+interface SteerPillEntry {
   registration: PluginButtonRegistration;
   face: SteerPillFace;
   row: SteerPillRow;
@@ -348,7 +319,7 @@ export interface SteerPillEntry {
 export type SteerPillMap = Map<string, SteerPillEntry>;
 
 /** Builds the native menu behavior for one steer tab. */
-export type SteerMenuBuilder = (
+type SteerMenuBuilder = (
   row: SteerPillRow,
   rows: SteerPillRow[],
 ) => { behavior: PluginButtonBehavior; menuKey: string };
@@ -426,7 +397,7 @@ export function syncSteerPills(
 }
 
 /**
- * Marks every pill Unknown after the subscription closed. Registrations are
+ * Clears stale state labels after the subscription closed. Registrations are
  * kept (last verified membership); the next connected event restores faces.
  * A failing update is kept too — sync cleans up composers that are truly gone.
  */
@@ -453,121 +424,4 @@ export function teardownSteerPills(pills: SteerPillMap): void {
     }
   }
   pills.clear();
-}
-
-// ---------------------------------------------------------------------------
-// Shared formatting (quota rows, route words, countdowns)
-// ---------------------------------------------------------------------------
-// The pill menu itself holds actions only; these helpers format the same
-// facts for popovers and tests. Face and title helpers above are the only
-// ones the collapsed pill needs.
-
-/** Expanded header, e.g. "Steer A · Active". */
-export function steerHeaderTitle(row: SteerPillRow): string {
-  const parts = [`Steer ${row.slot ?? "?"}`];
-  if (row.active) parts.push("Active");
-  if (row.advisor) parts.push("Advisor");
-  if (!row.active && !row.advisor) parts.push("Standby");
-  return parts.join(" · ");
-}
-
-/** Read-only next-step hint (step 3 wires these to previews and actions). */
-export const STEER_PRIMARY_ACTION_LABELS: Record<SteerPrimaryAction, string> = {
-  "view-turn": "View the turn",
-  "handoff-or-reset": "Hand over or show reset details",
-  "view-operation": "View the operation",
-  "preview-recovery": "Preview recovery",
-  "focus-or-deliver": "Focus the composer",
-  "preview-refresh": "Preview refresh",
-  "focus-reuse": "Focus the composer",
-  continue: "Continue now",
-  focus: "Focus the composer",
-  "reload-or-open": "Reload status or open Factory",
-};
-
-/** Context line, e.g. "Context 5,000 tokens" or "Context unknown". */
-export function formatContextTokens(tokens: number | null): string {
-  return tokens === null ? "Context unknown" : `Context ${tokens.toLocaleString("en-US")} tokens`;
-}
-
-/** Local countdown label for one reset ("resets in 1h 12m", "resetting now"). */
-export function quotaCountdownLabel(resetsAt: string | null, nowMs: number): string | null {
-  if (!resetsAt) return null;
-  const ms = Date.parse(resetsAt);
-  if (!Number.isFinite(ms)) return null;
-  if (ms <= nowMs) return "resetting now";
-  return `resets in ${formatCountdown(ms - nowMs)}`;
-}
-
-function formatUsedPct(usedPct: number): string {
-  return Number.isInteger(usedPct) ? String(usedPct) : usedPct.toFixed(1);
-}
-
-/**
- * One quota row, e.g. "5h 54% used · resets in 1h 12m". Model windows carry a
- * "(model)" label, pool fallback rows "(pool)".
- */
-export function formatQuotaRow(row: SteerQuotaRowView, nowMs: number): string {
-  const scope = row.scope === "model" ? " (model)" : row.scope === "pool" ? " (pool)" : "";
-  const head = `${row.id}${scope}`;
-  const used =
-    row.usedPct !== null
-      ? `${head} ${formatUsedPct(row.usedPct)}% used`
-      : row.stale
-        ? `${head} · stale`
-        : `${head} · no data`;
-  const countdown = quotaCountdownLabel(row.resetsAt, nowMs);
-  return countdown ? `${used} · ${countdown}` : used;
-}
-
-/**
- * Speed word from live composer options (Claude fast_mode, Codex
- * service_tier); null when the route reports none.
- */
-export function speedOfOptions(options: unknown): string | null {
-  if (!options || typeof options !== "object" || Array.isArray(options)) return null;
-  const record = options as Record<string, unknown>;
-  if (typeof record.fast_mode === "boolean") return record.fast_mode ? "Fast" : "Standard";
-  if (typeof record.service_tier === "string" && record.service_tier.trim() !== "") {
-    return `Tier ${record.service_tier.trim()}`;
-  }
-  return null;
-}
-
-/** Provider/model/thinking/speed line; null when nothing is known. */
-export function describeRoute(parts: {
-  provider?: string | null;
-  model?: string | null;
-  thinking?: string | null;
-  speed?: string | null;
-}): string | null {
-  const items: string[] = [];
-  if (parts.provider) items.push(parts.provider);
-  if (parts.model) items.push(parts.model);
-  if (parts.thinking) items.push(`thinking ${parts.thinking}`);
-  if (parts.speed) items.push(parts.speed);
-  return items.length ? items.join(" · ") : null;
-}
-
-/**
- * Delay until the next local tick: the next state boundary when it falls
- * inside the minute, else one minute for the countdown text.
- */
-export function nextTickDelayMs(nextBoundaryAt: string | null, nowMs: number): number {
-  const boundary = nextBoundaryAt ? Date.parse(nextBoundaryAt) : Number.NaN;
-  if (Number.isFinite(boundary) && boundary > nowMs) {
-    return Math.max(1_000, Math.min(60_000, boundary - nowMs));
-  }
-  return 60_000;
-}
-
-export interface SteerPopoverState {
-  /** Open confirmation/preview (opaque); ticks must never replace it. */
-  confirmation: unknown;
-  nowMs: number;
-}
-
-/** Local countdown tick: advances the clock, keeps the confirmation as is. */
-export function tickPopoverState(state: SteerPopoverState, nowMs: number): SteerPopoverState {
-  return { confirmation: state.confirmation, nowMs };
 }

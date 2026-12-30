@@ -9,7 +9,7 @@ import { realpathSync } from 'node:fs';
 import { LABEL, METADATA_KEY, parentOf } from './paseo.mjs';
 import { isWorktreeWorkspace } from './discovery.mjs';
 
-export const SCOPE_KINDS = ['github', 'dir', 'workspace', 'hub'];
+const SCOPE_KINDS = ['github', 'dir', 'workspace', 'hub'];
 
 /** True for a usable stored scope field ({ id, kind }); the locator may be filled in later. */
 export function validScope(value) {
@@ -136,7 +136,7 @@ function looksLikePath(raw) {
 }
 
 /** Inner address string of a repository entry object ({ local }/{ workspace }/{ repo }) or the string itself. */
-export function keyOfAddress(address) {
+function keyOfAddress(address) {
   if (typeof address === 'string') return address;
   if (address && typeof address === 'object') {
     if (typeof address.workspaceId === 'string') return `workspace:${address.workspaceId}`;
@@ -150,7 +150,8 @@ export function keyOfAddress(address) {
 /**
  * Resolves an address to a live scope: scope id (case-insensitive; the stored
  * id is the canonical form) -> workspace id (wks_.../workspace:<id>) -> path
- * -> legacy alias local/<folder> (flagged with deprecatedAlias). Returns null
+ * -> legacy alias local/<folder> (flagged with deprecatedAlias) -> unique folder
+ * or project name. Returns null
  * when no live scope matches; throws ScopeConflict when the address (or a
  * duplicated id) is ambiguous.
  */
@@ -203,6 +204,21 @@ export function resolveScope(address, paseoState) {
       throw new ScopeConflict(`Alias ${JSON.stringify(raw)} matches several scopes: ${describe(candidates)}; use the scope id, workspace id or full path`, candidates);
     }
     return null;
+  }
+
+  if (!/[:/\\]/.test(raw)) {
+    const projects = new Map((paseoState?.projects ?? []).map((project) => [project.projectId, project]));
+    const hit = scopes.filter((scope) => {
+      if (scope.workspace.metadata?.[METADATA_KEY]?.retired) return false;
+      const project = projects.get(scope.workspace.projectId);
+      return [folderOf(scope.directory), project?.projectDisplayName, folderOf(project?.projectRootPath)]
+        .some((name) => sameScopeId(name, raw));
+    });
+    if (hit.length === 1) return { ...hit[0] };
+    if (hit.length > 1) {
+      const candidates = hit.map(candidateOf);
+      throw new ScopeConflict(`Name ${JSON.stringify(raw)} matches several live scopes: ${describe(candidates)}; use the scope id or workspace:<id>`, candidates);
+    }
   }
 
   return null;

@@ -1,7 +1,8 @@
 // Preview and receipt-backed creation for a standby steer in an enrolled workspace.
 import { LABEL, parentOf } from './paseo.mjs';
 import { resolveScopeHolders, steerTitleSlot } from './discovery.mjs';
-import { buildCandidate, parseProviderModel, resolveSteerAdd, usedProfilesByLiveSteers } from './models.mjs';
+import { buildCandidate, flagValue, parseProviderModel, projectPermissionMode, resolveSteerAdd, usedProfilesByLiveSteers } from './models.mjs';
+import { validateProfilesAgainstCatalog } from './config.mjs';
 import { buildSteerCreate, checkedCreationReceipt, confirmCreationReceipt, lookupCreation, requestDigest, SteerPlacementError, verifySteerPlacement } from './steer-create.mjs';
 
 const inWorkspace = (agent, workspaceId) => agent?.id && agent.workspaceId === workspaceId && !parentOf(agent);
@@ -74,7 +75,7 @@ function checkActiveVacancy(slot, activeSlot) {
 }
 
 function buildPlan(config, providerEntries, agents, members, target, {
-  spec = null, thinking, mode, accountId = null, profile: profileOption,
+  spec = null, thinking, mode, projectHolder = null, accountId = null, profile: profileOption,
   scopeId = null, workspaceId = null, repo = null, repoPublic = null, epoch = null, settingsRevision = null,
   quotaSnapshot, quotaExhaustedPct, profileHealth, now, zerosub, creationId,
 }) {
@@ -93,7 +94,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
     name = String(profileOption ?? `${provider}-${model}`).trim();
     if (!name) throw new Error('--profile must be a non-empty name');
     const existing = config.profiles?.[name];
-    const built = buildCandidate(existing, provider, model, thinking, mode, { providerEntries, notes, profileName: name });
+    const built = buildCandidate(existing, provider, model, flagValue(thinking), flagValue(mode), { providerEntries, notes, profileName: name });
     if (existing?.provider !== provider) delete built.sensitive;
     liveProviderPrivacy = !profileOption || existing?.provider !== provider;
     if (!existing || modelKeyWithTags(existing) !== modelKeyWithTags(built)) {
@@ -120,7 +121,14 @@ function buildPlan(config, providerEntries, agents, members, target, {
   }
   const profileName = profile.name;
   if (advisorSlot) notes.push(`Steer ${target} uses advisor profile "${profileName}" (advisor, never active)`);
-  const effective = { provider: profile.provider, model: profile.model, thinking: profile.thinking ?? null, mode: profile.mode ?? null };
+  const effective = { provider: profile.provider, model: profile.model,
+    thinking: (thinking === undefined ? profile.thinking : flagValue(thinking)) ?? null,
+    mode: (mode === undefined ? profile.mode ?? projectPermissionMode(projectHolder, profile.provider) : flagValue(mode)) ?? null };
+  if (effective.thinking !== (profile.thinking ?? null) || effective.mode !== (profile.mode ?? null)) {
+    const overridden = { ...selectionConfig, profiles: { ...selectionConfig.profiles, [profileName]: { ...profile, ...effective } } };
+    const problems = validateProfilesAgainstCatalog(overridden, providerEntries, [profileName])[profileName];
+    if (problems?.length) throw new Error(`Invalid steer model settings: ${problems.join('; ')}`);
+  }
   const generation = creationId ?? generationFor(agents, workspaceId, target);
   const steerRole = advisorSlot ? 'advisor' : 'coordinator';
   const { request, idempotencyKey } = buildSteerCreate({
@@ -145,7 +153,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
     ...(profile.accountId ? { account: profile.accountId } : {}),
   };
   return {
-    slot: target, advisorSlot, profile, profileName, skipped, zerosubAccount, earliestReset,
+    slot: target, advisorSlot, profile: { ...profile, ...effective }, profileName, skipped, zerosubAccount, earliestReset,
     summary: `Create Steer ${target} with "${profileName}" (${detail}).`, notes, warnings, op, fingerprintInput,
   };
 }

@@ -11,6 +11,7 @@ import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const supervise = await import("../server/supervise.ts");
+const { runBootCheck } = await import("../server/boot-check.ts");
 const { handleTurnAfter, handleTurnBefore } = await import("../server/turn-hook.ts");
 
 const workerTurnAfter = (paseo, payload, deps) =>
@@ -22,7 +23,6 @@ const {
   DRAIN_METADATA_KEY,
   SUPERVISION_SETTINGS_DEFAULTS,
   WORKER_METADATA_KEY,
-  buildWorkerMetadata,
   firstUserText,
   formatScopeTakeover,
   hasAdvisorRequest,
@@ -215,15 +215,7 @@ test("firstUserText returns the first user message", () => {
   assert.equal(firstUserText("nope"), null);
 });
 
-test("worker metadata builds, validates, and clips the excerpt", () => {
-  assert.deepEqual(
-    buildWorkerMetadata({ scopeId: REPO, startedBy: "A", epoch: 3, task: "build it" }),
-    { scopeId: REPO, startedBy: "A", epoch: 3, task: "build it" },
-  );
-  assert.equal(buildWorkerMetadata({ scopeId: REPO, startedBy: "", epoch: 3.5, task: "x" }).startedBy, null);
-  assert.equal(buildWorkerMetadata({ scopeId: REPO, startedBy: "A", epoch: 3.5, task: "x" }).epoch, null);
-  assert.equal(buildWorkerMetadata({ scopeId: REPO, startedBy: "A", epoch: 3, task: "y".repeat(500) }).task.length, 300);
-  assert.equal(buildWorkerMetadata({ scopeId: REPO, startedBy: "A", epoch: 3, task: "a\nb\tc" }).task, "a b c");
+test("recognizes stored worker metadata", () => {
   assert.equal(isWorkerMetadata({ scopeId: REPO, startedBy: "A", epoch: 3, task: "t" }), true);
   assert.equal(isWorkerMetadata({ scopeId: "", task: "t" }), false);
   assert.equal(isWorkerMetadata({ scopeId: REPO }), false);
@@ -287,6 +279,18 @@ test("supervision settings: host scope, enabled by default", () => {
   assert.equal(SUPERVISION_SETTINGS_DEFAULTS.staleMinutes, 60);
   assert.equal(SUPERVISION_SETTINGS_DEFAULTS.answerMinutes, 10);
   assert.equal(SUPERVISION_SETTINGS_DEFAULTS.maxAutoResumes, 2);
+});
+
+test("supervision settings v1 imports an old export and only drops its duplicate quota thresholds", () => {
+  const { version, schema } = factorySupervisionSettings;
+  const values = { ...SUPERVISION_SETTINGS_DEFAULTS, paused: true, wakeDebounceSeconds: 7, quotaSampleMinutes: 45 };
+  const quota = { exhaustedPct: 99, warnPct: 94 };
+  const oldExport = JSON.stringify({ version: 1, values: { ...values, quota } });
+  const backup = JSON.parse(oldExport);
+  assert.equal(backup.version, version);
+  assert.deepEqual(schema.parse(backup.values), values);
+  assert.deepEqual(schema.parse(JSON.parse(JSON.stringify(values))), values);
+  assert.deepEqual(backup.values.quota, quota);
 });
 
 // ---------------------------------------------------------------------------
@@ -1181,6 +1185,32 @@ test("boot finished interrupts marked workers and sends one combined wake", asyn
   assert.match(texts[0], /\(one\): interrupted/);
   assert.match(texts[0], /\(three\): interrupted/);
   assert.ok(!texts[0].includes("(two)"), "blocked workers are not in the interrupted wake");
+});
+
+test("boot recovers a closed worker with an unfinished turn when the supervisor reuses startedAt", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws, { status: "closed" });
+  const scopeBefore = structuredClone(ws.metadata[METADATA_KEY]);
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("running", "interrupted task") };
+  ws.metadata[AGENTS_KEY] = { [worker.id]: { openTurnId: "unfinished", turnStartedAt: at(NOW - MIN) } };
+  const paseo = fakeClient(world);
+  const startedAt = at(NOW - 90 * MIN);
+  const boot = () => runBootCheck({
+    paseo, getDaemonStartedAt: () => startedAt, now: () => at(NOW), lock: noLock, log: () => {},
+    daemonBootProgress: { load: () => ({ daemonStartedAt: startedAt }), save: () => assert.fail("same start") },
+  });
+
+  const marks = await boot();
+  assert.deepEqual(marks.map((mark) => mark.agentId), [worker.id]);
+  await supervise.runBootFinished(paseo, marks, depsOf());
+  assert.equal(ws.metadata[AGENTS_KEY][worker.id].openTurnId, null);
+  assert.equal(ws.metadata[AGENTS_KEY][worker.id].interrupted.reason, "daemon-restart");
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].state, "interrupted");
+  assert.deepEqual(ws.metadata[METADATA_KEY], scopeBefore);
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+  assert.match(sendsTo(world, steers.A.id)[0], /interrupted task.*interrupted/);
+  assert.deepEqual(await boot(), []);
 });
 
 test("boot finished backfills unregistered workers and queues while draining", async () => {
@@ -2128,6 +2158,55 @@ test("watchdog marks idle running workers stale and queues the batch", async () 
   assert.equal(sendsTo(world, steers.A.id).length, 0, "no wake was ever sent, so no failover fires");
 });
 
+test("watchdog warns once per overdue open worker turn and still delivers its result", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const startedAt = at(NOW - 61 * MIN);
+  const worker = addWorker(world, ws, { status: "running", activeTurn: { turnId: "t1", startedAt } });
+  const register = () => ws.metadata[WORKERS_KEY][worker.id];
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("running", "overdue task") };
+  const paseo = fakeClient(world);
+  const scope = { id: REPO, workspaceId: ws.id };
+  const later = (ms) => depsOf({ nowMs: ms, nowIso: at(ms) });
+
+  await supervise.watchdogScan(paseo, depsOf());
+  assert.equal(register().state, "running");
+  assert.equal(register().pendingWake?.state, "overdue");
+  assert.equal((await supervise.flushScope(paseo, scope, later(NOW + MIN))).flushed, true);
+  assert.match(sendsTo(world, steers.A.id)[0], /overdue task.*still running/);
+  assert.equal(register().wakeNeedsAnswer, false);
+
+  await supervise.watchdogScan(paseo, later(NOW + 15 * MIN));
+  await supervise.flushScope(paseo, scope, later(NOW + 16 * MIN));
+  assert.equal(sendsTo(world, steers.A.id).length, 1);
+  assert.deepEqual(worker.activeTurn, { turnId: "t1", startedAt });
+  assert.deepEqual(sendsTo(world, worker.id), []);
+
+  worker.activeTurn = null;
+  worker.status = "idle";
+  assert.equal((await turnedOut(world, worker, { assistant: checkpointOf("overdue task", "done") }, later(NOW + 17 * MIN))).action, "sent");
+  assert.equal(register().state, "done");
+  assert.match(sendsTo(world, steers.A.id)[1], /result reported/);
+});
+
+test("an overdue wake from an earlier turn is discarded when the worker moves on", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const worker = addWorker(world, ws, { status: "running", activeTurn: { turnId: "old", startedAt: at(NOW - 61 * MIN) } });
+  ws.metadata[WORKERS_KEY] = { [worker.id]: entry("running") };
+  const paseo = fakeClient(world);
+  await supervise.watchdogScan(paseo, depsOf());
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake?.turnId, "old");
+
+  worker.activeTurn = { turnId: "new", startedAt: at(NOW) };
+  const later = depsOf({ nowMs: NOW + MIN, nowIso: at(NOW + MIN) });
+  const scope = { id: REPO, workspaceId: ws.id };
+  assert.equal((await supervise.flushScope(paseo, scope, later)).flushed, false);
+  await supervise.watchdogScan(paseo, later);
+  assert.equal(ws.metadata[WORKERS_KEY][worker.id].pendingWake, null);
+  assert.deepEqual(sendsTo(world, steers.A.id), []);
+});
+
 test("watchdog and wake delivery ignore archived, closed and missing stale workers", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
@@ -2207,10 +2286,10 @@ test("supervision timer flushes batches and scans on the watchdog cadence", asyn
   world.workspaces[0].metadata[WORKERS_KEY] = {
     [worker.id]: entry("done", "t", { lastWakeAt: past, pendingWake: { state: "done", queuedAt: past } }),
   };
-  supervise.captureSupervisionPaseo(fakeClient(world));
   supervise.markBootCheckDone();
   let reads = 0;
   const stop = supervise.startSupervisionTimer({
+    paseo: fakeClient(world),
     getSettings: async () => {
       reads += 1;
       return settings();
@@ -2454,9 +2533,9 @@ test("a worker result wakes the active API steer when a sibling subscription is 
   const zerosub = { agentAccount: { [steers.A.id]: "api" }, pending: {},
     accounts: [{ id: "api", family: "codex", auth: "api", status: "ready", windows: [] }] };
   try {
-    await sampleQuotaAsync(() => JSON.stringify([{ sourceId: "codex", report: {
+    await sampleQuotaAsync({ list: async () => ({ reports: [{ sourceId: "codex", report: {
       windows: [{ id: "session", usedPct: 0 }, { id: "weekly", usedPct: 100 }],
-    } }]));
+    } }] }) });
     const nowMs = getQuotaSampledAt();
     const result = await turnedOut(world, worker, { assistant: checkpointOf("t", "done") },
       { getZerosub: async () => zerosub, nowMs, nowIso: at(nowMs) });
@@ -2721,19 +2800,19 @@ test("hub escalation skips error/401 hub steer, fails over to standby hub steer,
   ws.metadata[AGENTS_KEY] = { [steers.A.id]: { lastTurnEndedAt: at(NOW - 20 * MIN), outcome: "completed" } };
 
   const hubWs = addWorkspace(world, {
-    metadata: { [METADATA_KEY]: { main: true, activeSteer: "C", epoch: 1, scope: { id: "ari-code", kind: "hub", locator: "ari-code" } } },
+    metadata: { [METADATA_KEY]: { main: true, activeSteer: "C", epoch: 1, scope: { id: "devbox", kind: "hub", locator: "devbox" } } },
   });
   const hubC = addAgent(world, {
     title: "Steer C",
     workspaceId: hubWs.id,
     status: "error",
-    labels: { [LABEL.scope]: "ari-code", [LABEL.role]: "steer", [LABEL.slot]: "C" },
+    labels: { [LABEL.scope]: "devbox", [LABEL.role]: "steer", [LABEL.slot]: "C" },
   });
   const hubE = addAgent(world, {
     title: "Steer E",
     workspaceId: hubWs.id,
     status: "idle",
-    labels: { [LABEL.scope]: "ari-code", [LABEL.role]: "steer", [LABEL.slot]: "E" },
+    labels: { [LABEL.scope]: "devbox", [LABEL.role]: "steer", [LABEL.slot]: "E" },
   });
   hubWs.metadata[AGENTS_KEY] = {
     [hubC.id]: { needsResume: { reason: "auth", at: at(NOW - 5 * MIN) }, interrupted: { at: at(NOW - 5 * MIN), outcome: "failed", error: "401 Unauthorized: Invalid API key" } },

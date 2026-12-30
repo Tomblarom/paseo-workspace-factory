@@ -118,38 +118,42 @@ test("cumulative totals accumulate raw counters across mixed routes", () => {
   assert.deepEqual(mergeTurnUsage(stored, null), stored);
 });
 
-test("quota sampling parses paseo usage without host arguments and fails soft", async () => {
+test("native usage sampling retains fallback reports and their original timestamps", async () => {
   resetQuotaForTests();
-  const calls = [];
-  const snapshot = await sampleQuotaAsync((binary, args) => {
-    calls.push({ binary, args });
-    return JSON.stringify([{ sourceId: "claude", report: { windows: [{ id: "5h", usedPct: 78 }] } }]);
-  });
-  assert.equal(snapshot.claude.sessionPct, 78);
-  assert.deepEqual(calls[0].args, ["usage", "--json"]);
-  const kept = await sampleQuotaAsync(() => { throw new Error("offline"); }, () => {});
-  assert.equal(kept.claude.sessionPct, 78);
+  const sampledAt = "2026-11-24T11:00:00Z";
+  const reset = "2026-11-24T15:00:00Z";
+  const report = { windows: [{ id: "5h", usedPct: 78, resetsAt: reset }, { id: "weekly", usedPct: 84 }] };
+  const usage = { list: async (options) => {
+    assert.deepEqual(options, { timeoutMs: 15_000 });
+    return { reports: [
+      { sourceId: "claude", fetchedAt: "2026-11-24T12:00:00Z", report: null, lastSuccessful: { fetchedAt: sampledAt, report } },
+      { sourceId: "codex", report }, { sourceId: "codex", report: { status: "error" } },
+    ] };
+  } };
+  const snapshot = await sampleQuotaAsync(usage);
+  assert.deepEqual(snapshot, { claude: { sessionPct: 78, sessionWindow: "5-hour", sampledAt, resetsAt: reset, weeklyPct: 84 } });
+  const kept = await sampleQuotaAsync({ list: async () => { throw new Error("offline"); } }, () => {});
+  assert.equal(kept, snapshot);
 });
 
-test("concurrent quota samples share a single in-flight run", async () => {
+test("concurrent quota samples share a single native request", async () => {
   resetQuotaForTests();
   let runs = 0;
   let release;
   const gate = new Promise((resolve) => { release = resolve; });
-  const run = async () => {
+  const usage = { list: async () => {
     runs += 1;
     await gate;
-    return JSON.stringify([{ sourceId: "codex", report: { windows: [{ id: "5h", usedPct: 11 }] } }]);
-  };
-  const first = sampleQuotaAsync(run, () => {});
-  const second = sampleQuotaAsync(run, () => {});
+    return { reports: [{ sourceId: "codex", report: { windows: [{ id: "5h", usedPct: 11 }] } }] };
+  } };
+  const first = sampleQuotaAsync(usage, () => {});
+  const second = sampleQuotaAsync(usage, () => {});
   release();
   const [a, b] = await Promise.all([first, second]);
   assert.equal(runs, 1);
   assert.equal(a.codex.sessionPct, 11);
   assert.equal(b.codex.sessionPct, 11);
-  // After the run settles, the next sample runs again.
-  assert.equal((await sampleQuotaAsync(run, () => {})).codex.sessionPct, 11);
+  assert.equal((await sampleQuotaAsync(usage, () => {})).codex.sessionPct, 11);
   assert.equal(runs, 2);
 });
 

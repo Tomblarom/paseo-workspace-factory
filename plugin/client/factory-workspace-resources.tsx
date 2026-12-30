@@ -19,7 +19,7 @@ type ResourceStyles = FactoryResultStyles & { label: { color: string }; ok: { co
 type QuotaView = { styles: ResourceStyles; thresholds: QuotaThresholds; now: number };
 
 const exclusionLabels: Record<Exclusion, string> = {
-  "unknown-profile": "Unknown profile",
+  "unknown-profile": "Profile is missing",
   "recent-failure": "Recent profile failure",
   "accounts-exhausted": "All eligible accounts are exhausted",
   "pool-exhausted": "Quota pool exhausted",
@@ -59,10 +59,11 @@ const percent = new Intl.NumberFormat(undefined, { style: "percent", maximumFrac
 
 interface Props extends Pick<PluginWorkspacePanelProps, "workspaceId" | "layout" | "host"> {
   offline: boolean;
+  view: "usage" | "diagnostics";
   styles: ResourceStyles;
 }
 
-export function FactoryWorkspaceResources({ workspaceId, layout, host, offline, styles }: Props) {
+export function FactoryWorkspaceResources({ workspaceId, layout, host, offline, styles, view }: Props) {
   const callResources = useRpc(factoryWorkspaceResources);
   const [refreshFocused, setRefreshFocused] = useState(false);
   const resources = useQuery({
@@ -73,7 +74,7 @@ export function FactoryWorkspaceResources({ workspaceId, layout, host, offline, 
       return result;
     },
     enabled: !offline,
-    refetchOnMount: "always",
+    staleTime: 30_000,
     refetchOnWindowFocus: false,
     retry: false,
   });
@@ -85,11 +86,11 @@ export function FactoryWorkspaceResources({ workspaceId, layout, host, offline, 
     <>
       <View style={[details.row, details.split]}>
         <Text accessibilityRole="header" style={[styles.body, details.strong, { fontSize: layout.compact ? 18 : 21 }]}>
-          Workspace Resources
+          {view === "usage" ? "Provider usage" : "Routing details"}
         </Text>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Refresh workspace resources"
+          accessibilityLabel="Refresh provider and routing data"
           accessibilityState={{ disabled: refreshDisabled, busy }}
           disabled={refreshDisabled}
           onFocus={() => setRefreshFocused(true)}
@@ -106,14 +107,14 @@ export function FactoryWorkspaceResources({ workspaceId, layout, host, offline, 
       </View>
       {offline || resources.isError ? (
         <Text accessibilityRole="alert" style={styles.error}>
-          {offline ? data ? "Host disconnected. Showing the last resources snapshot." : "Host disconnected. Resources unavailable."
-            : data ? "Resources could not be refreshed. Showing the last snapshot." : "Workspace resources could not be loaded."}
+          {offline ? data ? "Host disconnected. Showing the last usage snapshot." : "Host disconnected. Usage unavailable."
+            : data ? "Usage could not be refreshed. Showing the last snapshot." : "Workspace usage could not be loaded."}
         </Text>
       ) : null}
-      {!offline && !data && resources.isPending ? <Text style={styles.label}>Loading workspace resources…</Text> : null}
-      {data ? (
+      {!offline && !data && resources.isPending ? <Text style={styles.label}>Loading workspace usage…</Text> : null}
+      {data && view === "usage" ? <ResourcesQuota data={data} styles={styles} /> : null}
+      {data && view === "diagnostics" ? (
         <View style={{ gap: layout.compact ? 14 : 18 }}>
-          <ResourcesQuota data={data} styles={styles} />
           <WorkerSelection selection={data.workerSelection} styles={styles} />
           {data.steerRouting ? <SteerRouting decision={data.steerRouting} styles={styles} /> : null}
         </View>
@@ -138,17 +139,19 @@ function ResourcesQuota({ data, styles }: { data: Resources; styles: ResourceSty
         group = { label: entry.providerLabel, pools: [], accounts: [] };
         groups.set(entry.provider, group);
       }
-      group[key].push(entry);
+      group[key].push(key === "pools" ? { ...entry, alias: entry.alias === "Provider pool"
+        ? "Provider total" : entry.alias.replace(/^Quota pool/, "Usage group") } : entry);
     }
   }
   const divider = { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: styles.card.borderColor };
 
   return (
     <View style={{ gap: 8 }} onLayout={({ nativeEvent }) => setWidth(nativeEvent.layout.width)}>
-      {groups.size === 0 ? <Text style={styles.label}>No provider quota pools reported.</Text> : null}
+      {groups.size === 0 ? <Text style={styles.label}>No provider usage reported.</Text> : null}
       {[...groups].map(([provider, { label, pools, accounts }]) => {
         const columns = [...new Set(accounts.flatMap(({ windows }) => windows.map(({ alias }) => alias)))];
-        const tabular = columns.length > 0 && width >= 176 + 112 * columns.length;
+        const tabular = columns.length > 0 && width >= 176 + 112 * columns.length &&
+          accounts.every(({ windows }) => windows.length === columns.length);
         return (
           <View key={provider} style={[styles.card, details.group]}>
             <Text accessibilityRole="header" style={[styles.body, details.heading, { paddingVertical: 8 }]}>{label}</Text>
@@ -183,7 +186,7 @@ function emptyQuota({ quotaKind }: QuotaEntry) {
   if (quotaKind === "api") return "API access · No subscription quota";
   if (quotaKind === "subscription") return "Subscription quota unavailable";
   if (quotaKind === "reported") return "No applicable quota windows";
-  return "Quota type and usage unknown";
+  return "Usage unavailable";
 }
 
 function QuotaRow({ entry, columns, view }: { entry: QuotaEntry; columns: string[] | null; view: QuotaView }) {
@@ -236,7 +239,7 @@ function QuotaRow({ entry, columns, view }: { entry: QuotaEntry; columns: string
 }
 
 function LimitNote({ until, now, styles }: { until: string | null; now: number; styles: FactoryResultStyles }) {
-  if (!until) return <Text style={[styles.error, details.small]}>Limit reported · end time unknown</Text>;
+  if (!until) return <Text style={[styles.error, details.small]}>Limit reported</Text>;
   const ended = Date.parse(until) <= now;
   return (
     <Text style={[ended ? styles.label : styles.error, details.small]}>
@@ -268,7 +271,7 @@ function QuotaMeter({ window, label, showLabel, view }: {
     : danger ? "Threshold reached" : warning ? "Near limit" : null;
   const tone = used === null ? state === "stale" ? styles.conflict : styles.label
     : danger ? styles.error : warning ? styles.conflict : styles.ok;
-  const usage = used === null ? state === "stale" ? "Stale sample" : window ? "Usage unavailable" : "Not reported"
+  const usage = used === null ? state === "stale" ? "Stale sample" : "Usage unavailable"
     : `${percent.format(used / 100)} used`;
   const status = [usage, level].filter(Boolean).join(" · ");
 
@@ -292,8 +295,8 @@ function QuotaTiming({ window, view }: { window: QuotaWindow; view: QuotaView })
   const { state, resetPassed } = windowState(window, view);
   const freshness = state === "available" ? "Fresh sample" : state === "stale" ? "Stale sample" : "Usage unavailable";
   const reset = window.resetsAt ? `${resetPassed ? "Reset time passed" : "Resets"} ${time.format(new Date(window.resetsAt))}`
-    : "Reset time unknown";
-  const sampled = window.sampledAt ? `Sampled ${time.format(new Date(window.sampledAt))}` : "Sample time unknown";
+    : null;
+  const sampled = window.sampledAt ? `Sampled ${time.format(new Date(window.sampledAt))}` : null;
   const remaining = state === "available" && window.usedPct !== null
     ? ` · ${percent.format(Math.max(0, 100 - window.usedPct) / 100)} left` : "";
 
@@ -303,7 +306,7 @@ function QuotaTiming({ window, view }: { window: QuotaWindow; view: QuotaView })
         <Text style={[styles.body, details.small, details.strong]}>{window.alias}</Text>
         <Text style={[state === "stale" ? styles.conflict : styles.label, details.small]}>{freshness}{remaining}</Text>
       </View>
-      <Text style={[styles.label, details.small]}>{reset} · {sampled}</Text>
+      {reset || sampled ? <Text style={[styles.label, details.small]}>{[reset, sampled].filter(Boolean).join(" · ")}</Text> : null}
     </View>
   );
 }
@@ -314,7 +317,7 @@ function WorkerSelection({ selection, styles }: { selection: Resources["workerSe
     <View style={details.section}>
       <View style={[details.row, details.split]}>
         <Text accessibilityRole="header" style={[styles.body, details.heading]}>Worker selection</Text>
-        <Text style={[styles.label, details.small]}>Worker priority · Scope {selection.scopeVisibility}</Text>
+        {selection.scopeVisibility !== "unknown" ? <Text style={[styles.label, details.small]}>Scope · {selection.scopeVisibility}</Text> : null}
       </View>
       {selection.candidates.length === 0 ? <Text style={styles.label}>No worker profiles configured.</Text> : (
         <View style={[styles.card, details.group]}>
@@ -359,7 +362,7 @@ function workerQuotaEvidence(alias: string | null, evidence: Resources["workerSe
   const candidate = `ZeroSub quota candidate · ${alias}`;
   if (evidence.usedPct !== null) {
     const freshness = evidence.state === "stale" ? " · Stale sample"
-      : evidence.state === "unavailable" ? " · Sample time unknown" : "";
+      : "";
     return `${candidate} · ${percent.format(evidence.usedPct / 100)} peak used in account ranking${freshness}`;
   }
   return evidence.quotaKind === "api" ? `${candidate} · API access` : `${candidate} · Usage unavailable`;
@@ -384,8 +387,8 @@ const routeKind: Record<Route["kind"], string> = {
 const preparation: Record<Route["preparation"], string> = {
   send: "Send brief", rewind: "Rewind context", clear: "Clear context",
 };
-const confidence: Record<Route["confidence"], string> = {
-  estimated: "Estimated evidence", observed: "Observed evidence", unknown: "Evidence confidence unknown",
+const confidence: Record<Route["confidence"], string | null> = {
+  estimated: "Estimated evidence", observed: "Observed evidence", unknown: null,
 };
 const number = new Intl.NumberFormat();
 
@@ -414,18 +417,18 @@ function SteerRouting({ decision, styles }: { decision: Route; styles: ResourceS
           <Icon name="Route" size={15} color={styles.label.color} />
           <Text style={[styles.body, details.strong, details.grow]}>{routeKind[decision.kind]} · {preparation[decision.preparation]}</Text>
         </View>
-        <Text style={[styles.body, details.small]}>{decision.reason ? routeReasons[decision.reason] : "Selection reason unknown"}</Text>
+        {decision.reason ? <Text style={[styles.body, details.small]}>{routeReasons[decision.reason]}</Text> : null}
         <View style={[details.row, { alignItems: "flex-start" }]}>
-          {metrics.map(({ label, value, unit }) => (
+          {metrics.flatMap(({ label, value, unit }) => value === null ? [] : (
             <View key={label} style={details.metric}>
               <Text style={[styles.label, details.small]}>{label}</Text>
               <Text style={[styles.body, details.small, details.strong, details.number]}>
-                {value === null ? "Unknown" : `${number.format(value)}${unit ?? ""}`}
+                {number.format(value)}{unit}
               </Text>
             </View>
           ))}
         </View>
-        <Text style={[styles.label, details.small]}>{context}</Text>
+        {context ? <Text style={[styles.label, details.small]}>{context}</Text> : null}
       </View>
     </View>
   );

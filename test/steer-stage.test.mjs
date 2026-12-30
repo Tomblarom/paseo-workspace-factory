@@ -5,13 +5,12 @@
 // only; no daemon.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AGENTS_KEY } from '../plugin/server/core/agent-state.mjs';
 import { CHECKPOINT_KEY, freshSteer, switchSteer } from '../plugin/server/core/steer.mjs';
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -157,7 +156,7 @@ const fakeGit = () => (cwd, args) => {
   throw new Error(`unexpected git ${args.join(' ')}`);
 };
 
-const LOCK_TMP = mkdtempSync(join(tmpdir(), 'wsf-steer-stage-'));
+const LOCK_TMP = tempDir('wsf-steer-stage-');
 const testLock = (name, fn) => withLock(name, fn, { dir: LOCK_TMP });
 const sendsTo = (world, id) => world.calls.filter((c) => c[0] === 'agent.send' && c[1] === id).map((c) => c[2]);
 

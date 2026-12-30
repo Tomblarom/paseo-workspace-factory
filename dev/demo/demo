@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Disposable Paseo daemon for Workspace Factory checks and media. It never touches
+# your own daemon. Scripted agents are the default, with no model calls.
+set -euo pipefail
+umask 077
+
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+root=${DEMO_ROOT:-/tmp/factory-demo}
+port=${DEMO_PORT:-46877}
+[[ "$root" =~ ^/tmp/factory-[a-zA-Z0-9_-]+$ && ! -L "$root" && ! -L "$root/daemon" && ! -L "$root/home" ]] || {
+  echo "Use a dedicated /tmp/factory-* root without symlinks." >&2; exit 2;
+}
+[[ "$port" =~ ^[0-9]{5}$ ]] && (( 10#$port >= 10240 && 10#$port <= 65535 )) || {
+  echo "Use a dedicated high demo port." >&2; exit 2;
+}
+cli=$(command -v paseo)
+cli_path=$(readlink -f -- "$cli")
+modules=$(dirname -- "$(dirname -- "$cli_path")")/node_modules
+
+run() {
+  env -i HOME="$root/home" USER="$(id -un)" PATH="$PATH" LANG=C.UTF-8 \
+    PASEO_HOME="$root/daemon" PASEO_WS_URL="ws://127.0.0.1:$port/ws" \
+    DEMO_ROOT="$root" DEMO_REAL="${DEMO_REAL:-0}" \
+    DEMO_CODEX_HOME_5="${DEMO_CODEX_HOME_5:-}" DEMO_CODEX_HOME_7="${DEMO_CODEX_HOME_7:-}" DEMO_PLUGIN_REF="${DEMO_PLUGIN_REF:-}" \
+    DEMO_PASEO_CLI="$cli_path" DEMO_ACP_SDK="$modules/@agentclientprotocol/sdk/dist/acp.js" "$@"
+}
+
+case "${1:-}" in
+  setup)
+    "$0" prepare
+    "$0" up >/dev/null
+    "$0" install
+    [[ "${DEMO_REAL:-0}" == 0 ]] || exit 0
+    for _ in $(seq 60); do
+      "$0" paseo provider ls --json | jq -e '[.[] | select((.provider // .id) | startswith("demo-")) | .status] | length == 3 and all(. == "available")' >/dev/null && break
+      sleep 1
+    done
+    workspace=$("$0" paseo workspace create --isolation local --path "$root/storefront" --title Main --json | jq -r '.id // .workspaceId')
+    "$0" node "$here/enroll.mjs"
+    echo "workspace: $workspace" ;;
+  prepare)
+    [[ -z "$(ss -H -ltn "sport = :$port")" ]] || { echo "Demo port is in use." >&2; exit 2; }
+    run node "$here/init.mjs" "$here" "$port" "${DEMO_PLUGIN:-$here/../../plugin}" ;;
+  install) "$0" paseo plugin install "$root/plugin" >/dev/null ;;
+  restart) run "$cli" --home "$root/daemon" daemon restart --timeout 45 ;;
+  up) run "$cli" --home "$root/daemon" daemon start --timeout 45 ;;
+  down) run "$cli" --home "$root/daemon" daemon stop ;;
+  paseo) shift; run "$cli" --host "127.0.0.1:$port" "$@" ;;
+  node) shift; run node "$@" ;;
+  *) echo "usage: demo setup|prepare|install|up|restart|down|paseo <args>|node <args>" >&2; exit 2 ;;
+esac

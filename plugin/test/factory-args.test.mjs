@@ -8,14 +8,14 @@ import {
   normalizePlanAdoptWorker,
   parseFactoryArgs,
   splitAdoptWorkerPairs,
-  FACTORY_USAGE,
+  factoryHelp,
 } from "../shared/factory-args.ts";
 
 test("empty args and help show usage", () => {
   assert.deepEqual(parseFactoryArgs(""), { command: "help" });
   assert.deepEqual(parseFactoryArgs("  "), { command: "help" });
   assert.deepEqual(parseFactoryArgs("help"), { command: "help" });
-  assert.match(FACTORY_USAGE, /\/factory status/);
+  assert.match(factoryHelp("status"), /\/factory status/);
 });
 
 test("status takes an optional scope and no flags", () => {
@@ -143,7 +143,7 @@ test("resume takes an optional scope and agent", () => {
     agentId: "agent-9",
     brief: false,
   });
-  assert.match(FACTORY_USAGE, /\/factory resume/);
+  assert.match(factoryHelp("resume"), /\/factory resume/);
   assert.throws(() => parseFactoryArgs("resume a b"), /at most one scope address/);
   assert.throws(() => parseFactoryArgs("resume --to B"), /Unknown flag/);
   assert.throws(() => parseFactoryArgs("resume --agent"), /needs a value/);
@@ -161,7 +161,7 @@ test("resume --brief keeps the read-only path", () => {
     agentId: "agent-9",
     brief: true,
   });
-  assert.match(FACTORY_USAGE, /--brief/);
+  assert.match(factoryHelp("resume"), /--brief/);
   assert.throws(() => parseFactoryArgs("resume --brief=x"), /takes no value/);
   assert.throws(() => parseFactoryArgs("resume --brief --apply"), /Unknown flag/);
 });
@@ -247,9 +247,9 @@ test("worker and steer reject bad input with usage", () => {
   assert.throws(() => parseFactoryArgs("status --dry-run"), /takes no flags/);
 });
 
-test("legacy steer edits direct users to live controls and Factory settings", () => {
-  assert.throws(() => parseFactoryArgs("steer set B codex/gpt-6.2-sol"), /Factory settings.*Paseo model controls/);
-  assert.throws(() => parseFactoryArgs("steer rm 2 --dry-run"), /Factory settings.*archive its tab/);
+test("steer only accepts list and add", () => {
+  assert.throws(() => parseFactoryArgs("steer set A sol"), /steer needs list or add/);
+  assert.throws(() => parseFactoryArgs("steer rm 2 --dry-run"), /steer needs list or add/);
 });
 
 test("checkpoint accepts --from-steer as a slot letter", () => {
@@ -334,13 +334,13 @@ test("model advisor and sensitive take a profile and on|off", () => {
   assert.throws(() => parseFactoryArgs("model advisor x maybe"), /on or off/);
   assert.throws(() => parseFactoryArgs("model advisor x"), /needs a profile/);
   assert.throws(() => parseFactoryArgs("model colour x on"), /advisor or sensitive/);
-  assert.match(FACTORY_USAGE, /\/factory worker/);
-  assert.match(FACTORY_USAGE, /\/factory model advisor\|sensitive/);
+  assert.match(factoryHelp("worker"), /\/factory worker/);
+  assert.match(factoryHelp("model"), /\/factory model advisor\|sensitive/);
 });
 
 test("labels is no longer a subcommand", () => {
   assert.throws(() => parseFactoryArgs("labels"), /Unknown subcommand/);
-  assert.doesNotMatch(FACTORY_USAGE, /\/factory labels/);
+  assert.doesNotMatch(factoryHelp(), /\blabels\b/);
 });
 
 test("plan --adopt takes distinct SLOT=<agent-id> pairs", () => {
@@ -365,7 +365,7 @@ test("plan --adopt takes distinct SLOT=<agent-id> pairs", () => {
     /--adopt expects SLOT=<agent-id>, got BB=01234567/,
   );
   assert.throws(() => parseFactoryArgs("plan a/b --adopt B=xyz"), /got B=xyz/);
-  assert.match(FACTORY_USAGE, /--adopt B=<agent-id>/);
+  assert.match(factoryHelp("plan"), /--adopt B=<agent-id>/);
 });
 
 test("plan --adopt rejects scoped pairs and several entries (K13)", () => {
@@ -421,9 +421,9 @@ test("plan --name, --main and --domain attach to one entry", () => {
   assert.throws(() => parseFactoryArgs("plan a/b --main"), /needs a value/);
   assert.throws(() => parseFactoryArgs('plan a/b --main "  "'), /--main needs a workspace id/);
   assert.throws(() => parseFactoryArgs("plan a/b --name x --name y"), /given twice/);
-  assert.match(FACTORY_USAGE, /--name <id>/);
-  assert.match(FACTORY_USAGE, /--main workspace:<id>/);
-  assert.match(FACTORY_USAGE, /--domain <id>/);
+  assert.match(factoryHelp("plan"), /--name <id>/);
+  assert.match(factoryHelp("plan"), /--main workspace:<id>/);
+  assert.match(factoryHelp("plan"), /--domain <id>/);
 });
 
 test('plan --domain "" clears the pointer', () => {
@@ -447,7 +447,7 @@ test("plan --hub plans one hub-kind scope (K13: single entry)", () => {
   assert.throws(() => parseFactoryArgs("plan a/b --hub /data/h"), /at most one workspace address/);
   assert.throws(() => parseFactoryArgs("plan a/b --hub /data/h --adopt B=01234567"), /at most one workspace address/);
   assert.throws(() => parseFactoryArgs("plan --hub"), /needs a value/);
-  assert.match(FACTORY_USAGE, /--hub <path\|workspace:id>/);
+  assert.match(factoryHelp("plan"), /--hub <path\|workspace:id>/);
 });
 
 test("plan --adopt-worker takes agent ids with optional slots", () => {
@@ -465,7 +465,7 @@ test("plan --adopt-worker takes agent ids with optional slots", () => {
   assert.throws(() => parseFactoryArgs("plan a/b --adopt-worker xyz"), /--adopt-worker expects <agent-id>\[@<slot>\], got xyz/);
   assert.throws(() => parseFactoryArgs("plan a/b --adopt-worker 01234567@BB"), /got 01234567@BB/);
   assert.throws(() => parseFactoryArgs("plan a/b --adopt-worker"), /needs a value/);
-  assert.match(FACTORY_USAGE, /--adopt-worker <agent-id>\[@A\]/);
+  assert.match(factoryHelp("plan"), /--adopt-worker <agent-id>\[@A\]/);
 });
 
 test("plan --detach", () => {
@@ -476,7 +476,7 @@ test("plan --detach", () => {
   });
   assert.deepEqual(parseFactoryArgs("plan --detach").detach, true);
   assert.throws(() => parseFactoryArgs("plan a/b --detach=x"), /takes no value/);
-  assert.match(FACTORY_USAGE, /--detach/);
+  assert.match(factoryHelp("plan"), /--detach/);
 });
 
 test("applyPlanName, applyPlanMain and applyPlanDomain attach like the CLI", () => {

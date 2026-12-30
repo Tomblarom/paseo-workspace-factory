@@ -178,6 +178,35 @@ test("assignment suggests a nearby workspace scope for an obsolete folder-based 
   assert.deepEqual(world.workspaces, before);
 });
 
+test("saved worker history opens through the native import API in its workspace", async () => {
+  const world = makeWorld();
+  const worker = world.agents.find((agent) => agent.id === "w-live");
+  worker.cwd = world.workspaces[0].workspaceDirectory;
+  world.workspaces[0].metadata[AGENTS_KEY] = { [worker.id]: { previousSessions: ["oldest", "most-recent"] } };
+  const paseo = fakePaseo(world);
+  const imports = [];
+  paseo.agents.import = async (input) => { imports.push(input); return { id: "imported-chat" }; };
+  const result = await handlers.openHistory({ agentId: worker.id }, { paseo });
+  assert.deepEqual(imports, [{ providerId: "codex", providerHandleId: "most-recent",
+    workspaceId: MAIN, cwd: worker.cwd, timeoutMs: 120_000 }]);
+  assert.equal(result.agentId, worker.id);
+  assert.equal(result.imported, true);
+  assert.match(result.detail, /imported-chat/);
+});
+
+test("assignment --to guards the expected active slot without moving authority", async () => {
+  const world = makeWorld();
+  const context = { paseo: fakePaseo(world) };
+  const before = structuredClone(world.workspaces);
+  const input = { repo: SCOPE, callerId: "steer-a", task: "Continue" };
+  const preview = await handlers.previewAssign({ ...input, to: "a" }, context, loader);
+  assert.equal(preview.slot, "A");
+  await assert.rejects(handlers.applyAssign({ ...input, to: "B", fingerprint: preview.fingerprint }, context, loader),
+    /Steer B is not active.*authorized domain\/hub steer to switch to B/);
+  assert.deepEqual(world.workspaces, before);
+  assert.deepEqual(world.sent, []);
+});
+
 function assignmentCli(world, callerId, { send } = {}) {
   const stateDir = mkdtempSync(join(ROOT, "assign-"));
   const context = { paseo: fakePaseo(world) };
@@ -1252,7 +1281,7 @@ test("pickWorker, listWorkersModels and startWorkerRpc agree and record --failed
   const noZerosub = { getZerosub: async () => null, lookupReceipt: async () => null };
   const listBefore = await handlers.listWorkersModels({ cwd: world.workspaces[0].workspaceDirectory }, { paseo }, loader, noZerosub);
   const initialPick = await handlers.pickWorker({ repo: SCOPE }, { paseo }, loader, noZerosub);
-  assert.match(initialPick.text, /--label 'wsf\.role=worker,wsf\.scope=app,wsf\.owner=A'/);
+  assert.match(initialPick.text, /--label 'wsf\.role=worker' --label 'wsf\.scope=app' --label 'wsf\.owner=A'/);
   const explicit = await handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "sonnet" }, { paseo }, loader, noZerosub);
   assert.equal(explicit.profile, "sonnet");
   await assert.rejects(handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Check docs", profile: "unknown" }, { paseo }, loader, noZerosub), /unknown profile/);
@@ -1272,6 +1301,27 @@ test("pickWorker, listWorkersModels and startWorkerRpc agree and record --failed
   }, { paseo }, loader, noZerosub);
   assert.equal(started.profile, "sonnet");
   assert.match(started.text, /^Started worker w-created-4 \(claude\/claude-sonnet\) in app$/);
+});
+
+test("worker start creates the requested model using the active project's mode", async () => {
+  const world = makeWorld();
+  world.agents[0].currentModeId = "workspace-write";
+  world.providers[0].modes.push({ id: "workspace-write" });
+  world.providers[0].models.push({ id: "another-model", thinkingOptions: [{ id: "high" }] });
+  const requests = [];
+  world.createAgent = async (workspaceId, req) => {
+    requests.push(req);
+    return { refresh: async () => ({ agent: { id: "created-worker", workspaceId,
+      labels: { ...req.labels, [PARENT_LABEL]: req.parent }, metadata: req.metadata } }) };
+  };
+  const input = { repo: SCOPE, callerId: "steer-a", task: "Check docs", spec: "codex/another-model",
+    thinking: "high", projectMode: true, apply: true };
+  const options = { getZerosub: async () => null, lookupReceipt: async () => null };
+  await handlers.startWorkerRpc(input, { paseo: fakePaseo(world) }, loader, options);
+  assert.deepEqual(requests[0].config, { provider: "codex/another-model", modeId: "workspace-write", thinkingOptionId: "high" });
+  await handlers.startWorkerRpc({ ...input, mode: "full-access" }, { paseo: fakePaseo(world) }, loader, options);
+  assert.equal(requests[1].config.modeId, "full-access");
+  assert.notEqual(requests[1].idempotencyKey, requests[0].idempotencyKey);
 });
 
 test("an explicitly requested worker profile still obeys role, privacy and catalog restrictions", async () => {
@@ -1565,7 +1615,7 @@ test("scope suggestions default to /factory for the removed plan CLI", () => {
   const candidates = scopeCandidates({
     workspaces: [
       { id: "wks_x", title: "Main", workspaceDirectory: "/tmp/x", metadata: {} },
-      { id: "wks_y", title: "Frontkamera · Kamera-Recherche", workspaceDirectory: "/tmp/y", metadata: {} },
+      { id: "wks_y", title: "Gallery · Photo-Research", workspaceDirectory: "/tmp/y", metadata: {} },
     ],
   });
   assert.equal(candidates[0].suggestedPlan, "/factory plan --local /tmp/x");
@@ -1939,9 +1989,58 @@ test("a vacant active slot accepts a manual checkpoint and a slot switch, with c
   assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, target.id);
 });
 
+test("panel and CLI start modes prefer explicit mode, then profile, then same-provider holder", async () => {
+  const cases = [
+    { profileMode: "read-only", expected: "read-only" },
+    { profileMode: "read-only", projectMode: false, expected: "read-only" },
+    { profileMode: "read-only", projectMode: true, mode: "workspace-write", expected: "workspace-write" },
+    { profileMode: "read-only", spec: "codex/gpt-6.2-sol", expected: "read-only" },
+    { expected: "full-access" },
+    { projectMode: false, expected: "full-access" },
+    { profileName: "sonnet", expected: undefined },
+  ];
+  for (const { profileMode, profileName = "sol", spec, expected, ...route } of cases) {
+    const world = makeWorld();
+    world.agents[0].currentModeId = "full-access";
+    world.providers[0].modes.push({ id: "read-only" }, { id: "workspace-write" });
+    const profiles = structuredClone(CONFIG.profiles);
+    profiles[profileName].mode = profileMode ?? null;
+    const values = {
+      profiles, slots: CONFIG.steers.slots, prepare: CONFIG.steers.prepare,
+      initialActive: CONFIG.steers.initialActive, workerPriority: CONFIG.workers.priority,
+      steerPriority: ["sol"], githubOwner: "example", checkoutRoot: ROOT,
+    };
+    const settings = { read: async () => ({ status: "ready", revision: "r1", values }) };
+    const cfgLoader = createConfigLoader(settings);
+    const context = { paseo: fakePaseo(world) };
+    const readZerosub = async () => null;
+    const requests = [];
+    world.createAgent = async (workspaceId, req) => {
+      requests.push(req);
+      const { provider, model } = profiles[profileName];
+      const agent = { id: req.parent ? "worker" : "standby", workspaceId, provider, model, title: req.title,
+        labels: { ...req.labels, ...(req.parent ? { [PARENT_LABEL]: req.parent } : {}) }, metadata: req.metadata };
+      world.agents.push(agent);
+      return { refresh: async () => ({ agent }) };
+    };
+    const input = { workspaceId: MAIN, profile: profileName, ...route };
+    const steer = { ...input, ...(spec ? { spec } : {}) };
+    const preview = await handlers.previewSteerAdd(steer, context, cfgLoader, settings, readZerosub);
+    const deps = { lookupReceipt: async () => null, readZerosub, getZerosub: readZerosub };
+    await handlers.applySteerAddRpc({
+      ...steer, slot: preview.slot, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId,
+    }, context, cfgLoader, settings, deps);
+    assert.equal(requests[0].config.modeId, expected, JSON.stringify(steer));
+    await handlers.startWorkerRpc({ ...input, callerId: "steer-a", task: "Check docs", apply: true }, context, cfgLoader, deps);
+    assert.equal(requests[1].config.modeId, expected, JSON.stringify(input));
+  }
+});
+
 test("steer add creates explicit slot E with its priority profile thinking and selected account", async () => {
   const world = makeWorld();
-  world.providers[0].models[0].thinkingOptions = [{ id: "high" }];
+  world.providers[0].models[0].thinkingOptions = [{ id: "high" }, { id: "medium" }];
+  world.agents[0].currentModeId = "workspace-write";
+  world.providers[0].modes.push({ id: "workspace-write" });
   const values = {
     profiles: { ...structuredClone(CONFIG.profiles), sol: { ...CONFIG.profiles.sol, thinking: "high", accountId: "default" } },
     slots: CONFIG.steers.slots, prepare: CONFIG.steers.prepare, initialActive: CONFIG.steers.initialActive,
@@ -1952,7 +2051,7 @@ test("steer add creates explicit slot E with its priority profile thinking and s
   const cfgLoader = createConfigLoader(settings);
   const context = { paseo: fakePaseo(world) };
   const readZerosub = async () => ({ accounts: ["default", "chosen"].map((id) => ({ id, family: "codex" })) });
-  const input = { workspaceId: MAIN, slot: "E", accountId: "chosen" };
+  const input = { workspaceId: MAIN, slot: "E", accountId: "chosen", thinking: "medium", projectMode: true };
   const requests = [];
   world.createAgent = async (workspaceId, req) => {
     requests.push(req);
@@ -1964,7 +2063,7 @@ test("steer add creates explicit slot E with its priority profile thinking and s
   const preview = await handlers.previewSteerAdd(input, context, cfgLoader, settings, readZerosub);
   assert.equal(preview.slot, "E");
   assert.equal(preview.account, "chosen");
-  assert.match(preview.text, /thinking high/);
+  assert.match(preview.text, /thinking medium mode full-access/);
   const confirmation = { ...input, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId };
   const deps = { lookupReceipt: async () => null, readZerosub, getZerosub: readZerosub };
   await assert.rejects(handlers.applySteerAddRpc({ ...confirmation, accountId: "default" }, context, cfgLoader, settings, deps),
@@ -1972,7 +2071,8 @@ test("steer add creates explicit slot E with its priority profile thinking and s
   const created = await handlers.applySteerAddRpc(confirmation, context, cfgLoader, settings, deps);
   assert.equal(created.account, "chosen");
   assert.equal(requests.length, 1);
-  assert.equal(requests[0].config.thinkingOptionId, "high");
+  assert.equal(requests[0].config.thinkingOptionId, "medium");
+  assert.equal(requests[0].config.modeId, "full-access");
   assert.equal(requests[0].metadata["zerosub.account"], "chosen");
 });
 

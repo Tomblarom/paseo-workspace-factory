@@ -2,7 +2,7 @@
 // no visibility predicate for slash commands, so agent-context callbacks
 // reject workers at runtime. Pure module: no imports.
 
-export interface GuardAgent {
+interface GuardAgent {
   readonly parentAgent?: unknown;
   readonly labels?: Readonly<Record<string, string>> | null;
 }

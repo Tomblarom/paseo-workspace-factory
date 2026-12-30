@@ -3,21 +3,15 @@
 import { isAdvisorSteer } from './config.mjs';
 import { steerTitleSlot } from './discovery.mjs';
 import { CREATION_SNAPSHOT_PHASES, LABEL, parentOf } from './paseo.mjs';
-import { readStagedSteerBrief, unsettledAccountMove } from './steer-action.mjs';
-import { buildSteerCreate, MANAGED_STEER_PROVENANCE_KEY, SteerPlacementError, verifySteerPlacement } from './steer-create.mjs';
+import { buildSteerCreate, SteerPlacementError, verifySteerPlacement } from './steer-create.mjs';
 import { ACCOUNT_METADATA_KEY } from './zerosub.mjs';
 
 export const MAX_MANAGED_STEER_ATTEMPTS = 3;
 const INITIAL_BACKOFF_MS = 60_000;
 
-const isFactoryCreated = (steer) => steer?.metadata?.[MANAGED_STEER_PROVENANCE_KEY] === 'factory';
 const slotOf = (steer) => steerTitleSlot(steer.title) ?? steer.slot ?? steer.labels?.[LABEL.slot];
-const occupiesSlot = (steer, slot) => Boolean(slot && (slotOf(steer) === slot || steer.labels?.[LABEL.slot] === slot));
 const parentIdOf = (agent) => parentOf(agent) ?? agent?.parent ?? null;
 const isIdCollection = (value) => Array.isArray(value) || value instanceof Set;
-const scopeKeyOf = (steer) => JSON.stringify([
-  steer.workspaceId ?? null, String(steer.labels?.[LABEL.scope] ?? steer.scopeId ?? '').toLowerCase(),
-]);
 
 function isLiveSteer(steer) {
   const role = steer?.labels?.[LABEL.role];
@@ -138,81 +132,4 @@ export function reconcileManagedSteerCreation({ state, receipt, agent, now, preD
     return { status: 'agent-mismatch', detail: error.message, state };
   }
   return { status: 'completed', state: { ...state, phase: 'completed', agentId: agent.id } };
-}
-
-function ownsWorker(steer, worker) {
-  if (!worker || worker.archivedAt) return false;
-  const parent = parentIdOf(worker);
-  if (parent) return parent === steer.id || worker.parentContinuedFrom === steer.id;
-  return occupiesSlot(steer, worker.labels?.[LABEL.owner] ?? worker.owner);
-}
-
-/**
- * Read-only evaluation for a scope. Pass resolved steer and worker snapshots,
- * the active slot (or `{ activeSteer, activeAgentId }` from scope metadata),
- * and the per-agent entry map with `openAssignment: true` for unfinished
- * assignments. The remaining guard collections are sets or arrays of affected
- * steer IDs, projected from current records by the caller. Supply empty
- * collections for known-empty guards and null for an explicitly vacant slot.
- * Supply coverage IDs after any required replacement acceptance. Every
- * candidate's covering steer is kept in this same result.
- */
-export function findArchiveCandidates({ steers = [], activeSlot, agentEntries, workers, permissions, stagedBriefs, pendingReports, uncertainOps, reservedDeliveries, config, eligibleLiveSteerIds }) {
-  const active = typeof activeSlot === 'string' ? { activeSteer: activeSlot } : activeSlot;
-  const hasAuthoritySnapshot = active === null || active?.activeSteer === null ||
-    Boolean(active?.activeSteer || active?.activeAgentId);
-  const guards = [
-    ['pending-permission', permissions], ['staged-brief', stagedBriefs], ['pending-report', pendingReports],
-    ['uncertain-operation', uncertainOps], ['pending-delivery', reservedDeliveries],
-  ];
-  const ids = new Set(isIdCollection(eligibleLiveSteerIds) ? eligibleLiveSteerIds : []);
-  const guardIds = guards.map(([reason, values]) => [reason, new Set(isIdCollection(values) ? values : [])]);
-  const scopeWorkers = Array.isArray(workers) ? workers : [];
-  const complete = hasAuthoritySnapshot && agentEntries && typeof agentEntries === 'object' && !Array.isArray(agentEntries) &&
-    scopeWorkers === workers && isIdCollection(eligibleLiveSteerIds) && guards.every(([, values]) => isIdCollection(values));
-
-  const rows = steers.map((steer) => {
-    const agentId = steer.id;
-    const entry = agentEntries?.[agentId];
-    const action = entry?.action;
-    const reasons = new Set();
-    if (!isFactoryCreated(steer)) reasons.add('manual-steer');
-    if (isAdvisor(steer, config)) reasons.add('advisor');
-    if (!isLiveSteer(steer)) reasons.add('not-live');
-    if (!complete) reasons.add('incomplete-snapshot');
-    if (agentId === active?.activeAgentId || occupiesSlot(steer, active?.activeSteer)) reasons.add('active-authority');
-    if (entry?.openAssignment === true) reasons.add('open-assignment');
-    if (scopeWorkers.some((worker) => ownsWorker(steer, worker))) reasons.add('dependent-worker');
-    if (steer.pendingPermissions?.length) reasons.add('pending-permission');
-    if (readStagedSteerBrief(entry)) reasons.add('staged-brief');
-    if (unsettledAccountMove(action) || action?.cleanup || ['uncertain', 'rewinding'].includes(action?.phase)) reasons.add('uncertain-operation');
-    if (action && !['done', 'staged'].includes(action.phase)) reasons.add('pending-delivery');
-    // A late turn.before can republish the already-ended turn from turn.after.
-    const openTurn = entry?.openTurnId && entry.openTurnId !== entry.lastTurnId;
-    if (steer.status !== 'idle' || steer.activeTurn || openTurn) reasons.add('not-idle');
-    for (const [reason, targets] of guardIds) {
-      if (targets.has(agentId)) reasons.add(reason);
-    }
-    return { agentId, reasons: [...reasons], scope: scopeKeyOf(steer), eligible: isEligible(steer, ids, config) };
-  });
-
-  // Prefer coverage by a steer already kept for another reason. If every
-  // suitable steer is otherwise archivable, keep one for the whole result.
-  const coverage = new Map();
-  for (const row of rows) {
-    if (row.eligible && row.reasons.length && !coverage.has(row.scope)) coverage.set(row.scope, row.agentId);
-  }
-  for (const row of rows) {
-    if (row.eligible && !coverage.has(row.scope)) coverage.set(row.scope, row.agentId);
-  }
-  const candidates = [];
-  const kept = [];
-  for (const { agentId, reasons, scope } of rows) {
-    const coveredBy = coverage.get(scope);
-    if (reasons.length) kept.push({ agentId, reasons });
-    else if (!coveredBy) kept.push({ agentId, reasons: ['no-eligible-cover'] });
-    else if (coveredBy === agentId) kept.push({ agentId, reasons: ['retained-for-coverage'] });
-    else candidates.push({ agentId, reasons: ['covered-by-eligible-steer'], coveredBy });
-  }
-  return { candidates, kept };
 }

@@ -8,7 +8,7 @@ const { factoryWorkspaceResources } = await import("../shared/factory.ts");
 const { parseFactoryArgs, FACTORY_COMMANDS, factoryHelp } = await import("../shared/factory-args.ts");
 const { validateQuotaSettings } = await import("../shared/settings-validate.ts");
 const { zerosubAccountAliases } = await import("../server/zerosub-runtime.ts");
-import { parseUsageJson } from "../server/core/quota.mjs";
+import { parseUsageReports } from "../server/core/quota.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
 import { resolveWorkerPick } from "../server/core/models.mjs";
 import { normalizeZerosubState } from "../server/core/zerosub.mjs";
@@ -29,9 +29,9 @@ function fakeConfig() {
   };
 }
 
-test("steer quota leaves ambiguous and expired usage unknown and reports a weekly-only pool once", () => {
+test("steer quota omits ambiguous and expired usage and reports a weekly-only pool once", () => {
   const agent = { id: "steer", provider: "codex", model: "gpt-6.2-sol" };
-  const snapshot = parseUsageJson([{ sourceId: "codex", report: { windows: [{ id: "seven-day", usedPct: 4 }] } }]);
+  const snapshot = parseUsageReports([{ sourceId: "codex", report: { windows: [{ id: "seven-day", usedPct: 4 }] } }]);
   const sample = {
     config: fakeConfig(), snapshot, quotaSampledAt: Date.parse(SAMPLED), now: NOW,
     zerosub: null, accountAliases: new Map(),
@@ -49,7 +49,7 @@ test("steer quota leaves ambiguous and expired usage unknown and reports a weekl
   zerosub.agentAccount.steer = "new";
   zerosub.pending.steer = "old";
   const moving = { ...sample, zerosub, accountAliases: zerosubAccountAliases(zerosub) };
-  assert.equal(formatSteerQuota(agent, moving), "Subscription 2 (move pending) · usage unknown");
+  assert.equal(formatSteerQuota(agent, moving), "Subscription 2 (move pending)");
   assert.equal(formatSteerQuota(agent, { ...moving, quotaSampleMinutes: 2 }),
     "Subscription 2 (move pending) · usage sample stale");
   zerosub.pending = {};
@@ -190,7 +190,7 @@ test("workspace Resources exposes current, stale and unavailable provider and ac
   const futureReset = "2026-06-01T15:00:00.000Z";
   const weekReset = "2026-06-08T12:00:00.000Z";
   const olderSample = "2026-06-01T11:35:00.000Z";
-  const snapshot = parseUsageJson([{ sourceId: "codex", report: { windows: [
+  const snapshot = parseUsageReports([{ sourceId: "codex", report: { windows: [
     { id: "5h", usedPct: 99, resetsAt: pastReset },
     { id: "weekly", usedPct: 0, resetsAt: weekReset },
   ] } }]);
@@ -237,14 +237,14 @@ test("workspace Resources exposes current, stale and unavailable provider and ac
   assert.deepEqual(old.accounts, []);
   assert.equal(old.zeroSubState, "unavailable");
 
-  const cached = parseUsageJson([{ sourceId: "codex", fetchedAt: SAMPLED, lastSuccessful: {
+  const cached = parseUsageReports([{ sourceId: "codex", fetchedAt: SAMPLED, lastSuccessful: {
     fetchedAt: olderSample, report: { windows: [{ id: "5h", usedPct: 90, resetsAt: futureReset }] },
   } }]);
   const retained = shapeWorkspaceResources({ ...input, snapshot: cached });
   assert.deepEqual(retained.pools.find(({ provider }) => provider === "codex").windows[0], {
     alias: "5-hour", state: "stale", usedPct: null, sampledAt: olderSample, resetsAt: futureReset,
   });
-  const timeless = parseUsageJson([{ sourceId: "codex", fetchedAt: SAMPLED, lastSuccessful: {
+  const timeless = parseUsageReports([{ sourceId: "codex", fetchedAt: SAMPLED, lastSuccessful: {
     report: { windows: [{ id: "5h", usedPct: 90, resetsAt: futureReset }] },
   } }]);
   const uncertain = shapeWorkspaceResources({ ...input, snapshot: timeless });

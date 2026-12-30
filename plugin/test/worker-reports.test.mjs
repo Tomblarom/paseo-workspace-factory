@@ -9,7 +9,7 @@ register("./ts-resolve-hooks.mjs", import.meta.url);
 const supervise = await import("../server/supervise.ts");
 const { handleTurnAfter, handleTurnBefore } = await import("../server/turn-hook.ts");
 const { SUPERVISION_SETTINGS_DEFAULTS } = await import("../shared/supervise.ts");
-const { pendingWorkspaceWork } = await import("../client/factory-workspace-state.ts");
+const { workspaceWorkers } = await import("../client/factory-workspace-state.ts");
 import { waitsOnlyForUser } from "../shared/checkpoint-block.mjs";
 import { LABEL, METADATA_KEY } from "../server/core/paseo.mjs";
 import { WORKERS_KEY, createWorkerEntry, openWorkers } from "../server/core/supervision.mjs";
@@ -39,7 +39,7 @@ function makeWorld() {
       [METADATA_KEY]: { main: true, activeSteer: "A", epoch: 3, scope: { id: REPO, kind: "github", locator: REPO } },
       [WORKERS_KEY]: { [WORKER]: createWorkerEntry({ task: "do it", startedBy: "A", startedAt: at(NOW - 600 * SEC), epoch: 3 }) },
     } };
-  return { workspace, agents: [steer, worker], steer, worker, timelines: {}, sends: [], brokenTimeline: null };
+  return { workspace, agents: [steer, worker], steer, worker, timelines: {}, sends: [], sendOptions: [], brokenTimeline: null };
 }
 
 function client(world) {
@@ -58,7 +58,12 @@ function client(world) {
       list: async () => page(world.agents),
       ref: (id) => ({
         refresh: async () => ({ agent: structuredClone(world.agents.find((item) => item.id === id)) }),
-        send: async (text) => { world.sends.push([id, text]); },
+        backgroundWork: { list: async () => world.backgroundWork?.[id] ?? [] },
+        send: async (text, options) => {
+          world.sends.push([id, text]);
+          world.sendOptions.push(options);
+          if (world.uncertainSend === id) throw new Error("transport lost after send");
+        },
         setMetadata: async () => {},
         timeline: { refetch: async (options) => {
           if (world.brokenTimeline === id) throw new Error("timeline unavailable");
@@ -81,14 +86,14 @@ const flush = (world, ms) => supervise.flushAllScopes(client(world), deps(ms));
 const checkpoint = ({ task = "the work", blockers = "none", status = null } = {}) =>
   ["```text", "CHECKPOINT", `task: ${task}`, "tests: npm test", `blockers: ${blockers}`, "next: continue", ...(status ? [`status: ${status}`] : []), "```"].join("\n");
 
-async function workerTurn(world, answer, { turnId = TURN, outcome = "completed", ms = NOW } = {}) {
+async function workerTurn(world, answer, { turnId = TURN, outcome = "completed", ms = NOW, error, messageId, route } = {}) {
   world.timelines[WORKER] = [
-    { turnId, item: { type: "user_message", text: "do it" } },
+    { turnId, item: { type: "user_message", text: "do it", clientMessageId: messageId } },
     { turnId, item: { type: "assistant_message", text: answer } },
   ];
   const d = deps(ms);
-  return handleTurnAfter({ agent: { id: WORKER, background: false }, turnId, outcome: { kind: outcome } }, { paseo: client(world) },
-    { lock: d.lock, now: () => d.nowIso, supervision: d });
+  return handleTurnAfter({ agent: { id: WORKER, background: false }, turnId, outcome: { kind: outcome, error } }, { paseo: client(world) },
+    { lock: d.lock, now: () => d.nowIso, zerosub: route, supervision: d });
 }
 
 /** What Paseo 0.22 records in the steer's timeline for its own subscription. */
@@ -248,7 +253,7 @@ for (const status of [null, "blocked", "partial"]) {
     assert.equal(entryOf(world).pendingWake, null);
     const open = openWorkers(world.workspace.metadata[WORKERS_KEY]);
     assert.deepEqual(open.map(({ id, state }) => [id, state]), [[WORKER, "waiting-user"]]);
-    assert.deepEqual(pendingWorkspaceWork({ openWorkers: open, workers: [] }, []).workerItems, ["Workers waiting for you (1)"]);
+    assert.equal(workspaceWorkers({ openWorkers: open, workers: [] })[0].signal.label, "Waiting for you");
 
     // The user answers, and the result then arrives once.
     await handleTurnBefore({ agent: { id: WORKER }, turnId: "t2" }, { paseo: client(world) }, { lock: deps(NOW).lock, now: () => at(NOW + 70 * SEC) });
@@ -307,3 +312,155 @@ test("waitsOnlyForUser accepts user items and nothing else", () => {
   assert.equal(waitsOnlyForUser("no block"), false);
   assert.equal(waitsOnlyForUser(null), false);
 });
+
+test("waiting for an owned background task suppresses checkpoint reminders and watchdog stale warnings", async () => {
+  const world = makeWorld();
+  world.backgroundWork = { [WORKER]: [{ id: "test-task", kind: "command" }] };
+  const waiting = await workerTurn(world, "The tests are still running in the background.");
+  assert.equal(waiting.reason, "waiting-for-background-work");
+  assert.equal(entryOf(world).state, "running");
+  const staleAt = NOW + 61 * SEC;
+  const watchdog = await supervise.watchdogScan(client(world), {
+    ...deps(staleAt), settings: { ...SUPERVISION_SETTINGS_DEFAULTS, staleMinutes: 1 },
+  });
+  assert.deepEqual(watchdog.stale, []);
+  assert.equal(entryOf(world).state, "running");
+  await flush(world, staleAt);
+  assert.deepEqual(world.sends, []);
+
+  world.backgroundWork[WORKER] = [];
+  await workerTurn(world, checkpoint({ status: "done" }), { turnId: "done-turn", ms: staleAt + SEC });
+  await flush(world, NOW + 120 * SEC);
+  assert.equal(world.sends.length, 1);
+  assert.match(world.sends[0][1], /result reported/);
+});
+
+test("background work can defer a stale warning for only one extra stale interval", async () => {
+  for (const queryFails of [false, true]) {
+    const world = makeWorld();
+    world.worker.updatedAt = at(NOW);
+    const paseo = client(world);
+    const ref = paseo.agents.ref;
+    let queries = 0;
+    paseo.agents.ref = (id) => id !== WORKER ? ref(id) : {
+      ...ref(id),
+      backgroundWork: { list: async () => {
+        queries++;
+        if (queryFails) throw new Error("background work unavailable");
+        return [{ id: "hung-test", kind: "command" }];
+      } },
+    };
+    const scan = (ms) => supervise.watchdogScan(paseo, {
+      ...deps(ms), settings: { ...SUPERVISION_SETTINGS_DEFAULTS, staleMinutes: 1 },
+    });
+    assert.deepEqual((await scan(NOW + 61 * SEC)).stale, []);
+    assert.deepEqual((await scan(NOW + 121 * SEC)).stale, [WORKER]);
+    await supervise.flushAllScopes(paseo, deps(NOW + 180 * SEC));
+    assert.deepEqual((await scan(NOW + 180 * SEC)).stale, []);
+    assert.equal(world.sends.length, 1);
+    assert.equal(world.sends[0][0], STEER);
+    assert.match(world.sends[0][1], /stale/);
+    assert.equal(queries, 1);
+  }
+});
+
+const flushRetries = (world, ms, zerosub = null) => supervise.flushAllScopes(client(world), {
+  ...deps(ms), zerosub, buildBrief: async () => "Resume the original task.",
+});
+
+const workerSends = (world) => world.sends.filter(([id]) => id === WORKER);
+
+test("a worker retries a transient network failure once even across restart and an uncertain send", async () => {
+  const world = makeWorld();
+  await workerTurn(world, "", { outcome: "failed", error: { code: "ECONNRESET", message: "network error" } });
+  assert.equal(entryOf(world).autoResume.turnId, TURN);
+  await flushRetries(world, NOW + 29 * SEC);
+  assert.equal(workerSends(world).length, 0);
+  world.uncertainSend = WORKER;
+  await flushRetries(world, NOW + 30 * SEC);
+  assert.equal(workerSends(world).length, 1);
+  assert.match(workerSends(world)[0][1], /Resume the original task/);
+  const retryMessage = entryOf(world).autoResume.messageId;
+  assert.equal(entryOf(world).autoResume.attempted, true);
+  assert.ok(world.sendOptions.some((options) => options?.messageId === retryMessage && options.activeTurnBehavior === "queue"));
+
+  supervise.resetSupervisionForTests();
+  await flushRetries(world, NOW + 80 * SEC);
+  assert.equal(workerSends(world).length, 1);
+  await workerTurn(world, "", { outcome: "failed", error: "503 service unavailable",
+    turnId: "retry-failed", messageId: retryMessage, ms: NOW + 85 * SEC });
+  await flushRetries(world, NOW + 120 * SEC);
+  assert.equal(workerSends(world).length, 1);
+});
+
+test("a claimed worker retry uses its new owner after a handover and sends once", async () => {
+  for (const duringBrief of [false, true]) {
+    const world = makeWorld();
+    await workerTurn(world, "", { outcome: "failed", error: { code: "ECONNRESET", message: "network error" } });
+    const handOver = () => {
+      if (world.worker.labels[LABEL.owner] === "B") return;
+      const successor = agent("steer-b", "steer", { title: "Steer B" });
+      successor.labels[LABEL.slot] = "B";
+      world.agents.push(successor);
+      Object.assign(world.workspace.metadata[METADATA_KEY], { activeSteer: "B", activeAgentId: successor.id, epoch: 4 });
+      world.worker.labels[LABEL.owner] = "B";
+    };
+    const paseo = client(world);
+    const ref = paseo.workspaces.ref;
+    paseo.workspaces.ref = () => {
+      const handle = ref();
+      return { ...handle, setMetadata: async (patch) => {
+        await handle.setMetadata(patch);
+        if (!duringBrief && patch[WORKERS_KEY]?.[WORKER]?.autoResume?.attempted) handOver();
+      } };
+    };
+    const flushRetry = (ms) => supervise.flushAllScopes(paseo, {
+      ...deps(ms), buildBrief: async () => {
+        const owner = world.worker.labels[LABEL.owner];
+        if (duringBrief && entryOf(world).autoResume.attempted) handOver();
+        return `Resume with owner Steer ${owner}.`;
+      },
+    });
+    const retryMessage = entryOf(world).autoResume.messageId;
+    await flushRetry(NOW + 30 * SEC);
+    await flushRetry(NOW + 60 * SEC);
+    assert.equal(workerSends(world).length, 1);
+    assert.match(workerSends(world)[0][1], /owner Steer B/);
+    assert.equal(world.sendOptions[world.sends.findIndex(([id]) => id === WORKER)].messageId, retryMessage);
+  }
+});
+
+test("a worker waits for a quota reset and leaves other user work alone", async () => {
+  const reset = NOW + 60 * SEC;
+  const route = {
+    accounts: [{ id: "test-quota", family: "codex", status: "ready", fetchedAt: at(NOW),
+      windows: [{ id: "five_hour", minutes: 300, usedPct: 100, resetsAt: at(reset) }] }],
+    agentAccount: { [WORKER]: "test-quota" }, pending: {},
+  };
+  const world = makeWorld();
+  await workerTurn(world, "", { outcome: "failed", error: "429 5-hour limit reached", route });
+  assert.equal(entryOf(world).autoResume.quotaLimit.resetAt, at(reset));
+  await flushRetries(world, NOW + 31 * SEC, route);
+  assert.equal(workerSends(world).length, 0);
+  const healthy = structuredClone(route);
+  healthy.accounts[0].windows = [{ id: "session", usedPct: 0, resetsAt: at(reset + 3600 * SEC) }];
+  healthy.accounts[0].fetchedAt = at(reset + SEC);
+  await flushRetries(world, reset + SEC, healthy);
+  assert.equal(workerSends(world).length, 1);
+
+  const changed = makeWorld();
+  await workerTurn(changed, "", { outcome: "failed", error: "503 service unavailable" });
+  changed.worker.lastUserMessageAt = at(NOW + 15 * SEC);
+  await flushRetries(changed, NOW + 60 * SEC);
+  assert.equal(workerSends(changed).length, 0);
+});
+
+for (const [outcome, error] of [["canceled", "ECONNRESET"], ["failed", "503 aborted by user"], ["failed", "test assertions failed"]]) {
+  test(`worker does not automatically retry ${outcome}: ${error}`, async () => {
+    const world = makeWorld();
+    await workerTurn(world, "", { outcome, error });
+    assert.equal(entryOf(world).autoResume, undefined);
+    await flushRetries(world, NOW + 60 * SEC);
+    assert.equal(workerSends(world).length, 0);
+  });
+}

@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# The app server sees its selected login at its usual path, read-only. Its
+# config, tools, cached state and session writes use disposable directories.
+set -euo pipefail
+
+account=${DEMO_ACCOUNT:-}
+[[ "$account" == 5 || "$account" == 7 ]] && [[ -d "${CODEX_HOME:-}" ]] || { echo "Unexpected demo Codex home" >&2; exit 2; }
+root=${DEMO_ROOT:?}
+[[ "$root" =~ ^/tmp/factory-[a-zA-Z0-9_-]+$ && "$HOME" == "$root/home" ]] || exit 2
+
+exec bwrap --die-with-parent --unshare-pid --proc /proc --dev /dev \
+  --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+  --ro-bind /etc /etc --ro-bind /opt /opt \
+  --bind "$HOME" "$HOME" --bind "$root/storefront" "$root/storefront" \
+  --bind "$root/warehouse" "$root/warehouse" --bind "$root/gate" "$root/gate" \
+  --ro-bind "$root/plugin" "$root/plugin" \
+  --bind "$root/codex/$account" "$CODEX_HOME" \
+  --ro-bind-try "$CODEX_HOME/auth.json" "$CODEX_HOME/auth.json" \
+  --ro-bind-try /run/resolvconf /run/resolvconf --dir /tmp --chdir "$HOME" \
+  codex "$@"

@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { METADATA_KEY } from '../plugin/server/core/paseo.mjs';
-import { collectCleanupCandidates, formatCandidate, SCRATCH_LABEL } from '../plugin/server/core/cleanup.mjs';
+import { collectCleanupCandidates, SCRATCH_LABEL } from '../plugin/server/core/cleanup.mjs';
 import { createExecutors } from '../plugin/server/core/apply.mjs';
 
 // ---------------------------------------------------------------- fakes
@@ -133,7 +133,6 @@ test('loss inventory counts live agents and reads git per directory', () => {
   assert.equal(candidate.loss.running, 1);
   assert.equal(candidate.loss.worktree, false);
   assert.deepEqual(candidate.loss.git, { dirty: true, untracked: 2, ignored: 1, detached: true, ahead: null, ignoredPaths: ['c'] });
-  assert.match(formatCandidate(candidate), /git dirty, \+2 untracked, \+1 ignored \(c\), detached, upstream unknown/);
 });
 
 test('worktree and git details surface in the loss inventory', () => {
@@ -159,26 +158,12 @@ test('ignored files surface with count and first paths', () => {
   const [candidate] = byKind(collectCleanupCandidates(state, { git, existsDir: () => false }), 'missing-directory');
   assert.equal(candidate.loss.git.ignored, 7);
   assert.deepEqual(candidate.loss.git.ignoredPaths, ['.env', 'node_modules', 'secrets/key', 'my docs', 'a']);
-  assert.match(formatCandidate(candidate), /\+7 ignored \(\.env, node_modules, secrets\/key, my docs, a, …\)/);
 });
 
-test('one compact line per candidate; git stays silent without a git function', () => {
-  const candidate = {
-    kind: 'scratch', id: 'wks_1', title: 'WSF integration x', path: '/p/x', detail: 'scratch scope',
-    action: 'archive the scratch workspace natively (`paseo workspace archive <workspace-id>`)',
-    loss: { agents: 2, running: 1, worktree: false, git: { dirty: false, untracked: 0, ignored: 0, detached: false, ahead: 0 } },
-  };
-  const line = formatCandidate(candidate);
-  assert.equal(line.split('\n').length, 1);
-  assert.match(line, /scratch wks_1 "WSF integration x" \/p\/x/);
-  assert.match(line, /agents 2 \(1 running\)/);
-  assert.match(line, /git clean, up to date/);
-  assert.match(line, /→ archive the scratch workspace/);
-
+test('git inventory is null without a git reader', () => {
   const state = { projects: [], workspaces: [workspace('wks_1', { workspaceDirectory: '/p/gone' })], agents: [] };
   const [missing] = byKind(collectCleanupCandidates(state, { existsDir: () => false }), 'missing-directory');
   assert.equal(missing.loss.git, null);
-  assert.match(formatCandidate(missing), /git n\/a/);
 });
 
 test('cleanup ignores archived agents of live workspaces', () => {
@@ -189,7 +174,6 @@ test('cleanup ignores archived agents of live workspaces', () => {
   };
   const [candidate] = byKind(collectCleanupCandidates(state, { existsDir: () => true }), 'non-git-no-scope');
   assert.equal(candidate.loss.agents, 0);
-  assert.doesNotMatch(formatCandidate(candidate), /agent-arch/);
 });
 
 test('removed destructive op kinds fail closed with no executor', async () => {

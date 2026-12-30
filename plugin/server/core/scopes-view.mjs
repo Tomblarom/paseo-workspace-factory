@@ -4,7 +4,7 @@ import { basename } from 'node:path';
 import { listScopes, sameScopeId } from './scope.mjs';
 import { LABEL, METADATA_KEY, parentOf, restartMessage } from './paseo.mjs';
 import { AGENTS_KEY } from './agent-state.mjs';
-import { openWorkers, readWorkers } from './supervision.mjs';
+import { archiveSuggestions, openWorkers, readWorkers } from './supervision.mjs';
 import { CHECKPOINT_KEY, agentUsage, isHeuristicRestart, restartInterruptions } from './steer.mjs';
 import { isAdvisorSteer, providerIsSensitive } from './config.mjs';
 import { MAIN_TITLE, applyContinuations, isWorktreeWorkspace, activeScopeHolder, resolveScopeHolders, scopeHolderAliases, scopeHolderWarnings } from './discovery.mjs';
@@ -13,7 +13,8 @@ import { MAIN_TITLE, applyContinuations, isWorktreeWorkspace, activeScopeHolder,
 export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt = null, lastTurnCheckpoints = null, config = null, zerosubSwitches = [] } = {}) {
   const agents = (paseoState?.agents ?? []).filter((agent) => !agent.archivedAt);
   const scopes = listScopes(paseoState);
-  const liveIds = new Set(agents.map((agent) => agent.id));
+  const showingInterruption = new Set(agents.filter((agent) => !agent.activeTurn &&
+    agent.status !== 'running' && agent.status !== 'initializing').map((agent) => agent.id));
   // Live continuation tabs inherit their origin's slot/scope labels (see
   // zerosub.mjs); the heuristic scan below runs over the resolved list so the
   // live tab — not the superseded origin — is checked, without duplicates.
@@ -35,7 +36,7 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
     const updatedMs = updatedAt ? Date.parse(updatedAt) : NaN;
     const ageMs = Number.isFinite(updatedMs) ? Math.max(0, now() - updatedMs) : null;
     const blockers = blockersOf.get(scope.id) ?? [];
-    const marked = restartInterruptions({ checkpoint, agentState }).filter(({ agentId }) => liveIds.has(agentId));
+    const marked = restartInterruptions({ checkpoint, agentState }).filter(({ agentId }) => showingInterruption.has(agentId));
     const markedIds = new Set(marked.map((m) => m.agentId));
     const heuristic = [];
     const checkpointAt = checkpoint?.capturedAt ?? checkpoint?.updatedAt ?? null;
@@ -54,7 +55,6 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
       heuristic.sort((a, b) => a.agentId.localeCompare(b.agentId));
     }
     const restartInterrupted = [...marked, ...heuristic].sort((a, b) => a.agentId.localeCompare(b.agentId));
-    const hints = [];
     const legacyAlias = (scope.kind === 'dir' || scope.kind === 'workspace') && scope.directory
       ? `local/${basename(scope.directory)}`
       : null;
@@ -71,6 +71,10 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
     if (config && active && activeSlot && isAdvisorSteer(config, active.labels, active.metadata)) {
       warnings.push(`Active steer ${activeSlot} is an advisor; advisors never coordinate`);
     }
+    const register = readWorkers(scope.workspace.metadata);
+    const archive = archiveSuggestions(membership.steers, agents.filter((agent) => register[agent.id]), {
+      activeSlot: state?.activeSteer, epoch: state?.epoch, checkpoint, register, now: now(),
+    });
     return {
       id: scope.id,
       kind: scope.kind,
@@ -80,96 +84,26 @@ export function scopeRows(paseoState, { now = () => Date.now(), daemonStartedAt 
       active: active ? { slot: active.labels[LABEL.slot], id: active.id, model: `${active.provider}/${active.model}`, status: active.status, ...(active.continuedFrom ? { continuedFrom: active.continuedFrom } : {}), ...(config ? { advisor: isAdvisorSteer(config, active.labels, active.metadata), sensitive: providerIsSensitive(config, active.provider) } : {}) } : null,
       ...(config || warnings.length ? { warnings } : {}),
       epoch: state?.epoch ?? null,
-      openWorkers: openWorkers(readWorkers(scope.workspace.metadata)).length,
+      openWorkers: openWorkers(register).length,
+      ...(archive.length ? { archiveSuggestions: archive } : {}),
       checkpoint: checkpoint?.task
         ? {
           updatedAt, ageMs, next: checkpoint.next ?? null,
           escalations: blockers.filter((b) => typeof b === 'string' && b.startsWith('hub:')),
           domainEscalations: blockers.filter((b) => typeof b === 'string' && b.startsWith('domain:')),
-          ...(liveIds.has(checkpoint.interrupted?.agentId) ? { interrupted: checkpoint.interrupted } : {}),
+          ...(showingInterruption.has(checkpoint.interrupted?.agentId) ? { interrupted: checkpoint.interrupted } : {}),
         }
         : null,
       usage: agentUsage(active),
       ...(restartInterrupted.length ? { restartInterrupted } : {}),
       ...(inbox.length ? { inbox } : {}),
       ...(legacyAlias ? { legacyAlias } : {}),
-      ...(hints.length ? { hints } : {}),
     };
   });
 }
 
-function formatAge(ageMs) {
-  if (ageMs === null || ageMs === undefined) return 'none';
-  const seconds = Math.floor(ageMs / 1000);
-  if (seconds < 60) return `${seconds}s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-
-function formatUsage(usage) {
-  if (!usage) return 'n/a';
-  const pct = usage.maxTokens > 0 ? ` (${Math.round((usage.usedTokens / usage.maxTokens) * 100)}%)` : '';
-  return `${usage.usedTokens}/${usage.maxTokens}${pct}`;
-}
-
-export function formatScopeRows(rows) {
-  if (!rows.length) return '(no live scopes)';
-  // Grouped by domain: hubs first, then each domain with its children (two
-  // levels: Hub → Domain → Kind), then the rest. Rows without a domain keep
-  // their exact previous shape.
-  const byId = new Map(rows.map((r) => [r.id.toLowerCase(), r]));
-  // Emission is keyed by workspace: multiple scoped workspaces can
-  // share the scope id (the domain pointer is carried over),
-  // and both rows — old and new — must print.
-  const emitted = new Set();
-  const ordered = [];
-  const push = (row) => {
-    if (row && !emitted.has(row.workspaceId)) {
-      emitted.add(row.workspaceId);
-      ordered.push(row);
-    }
-  };
-  for (const row of rows.filter((r) => r.kind === 'hub')) push(row);
-  for (const row of rows.filter((r) => r.kind !== 'hub' && (r.children ?? []).length)) {
-    push(row);
-    for (const childId of row.children) {
-      const child = byId.get(childId.toLowerCase());
-      push(child);
-      for (const grandchildId of child?.children ?? []) push(byId.get(grandchildId.toLowerCase()));
-    }
-  }
-  for (const row of rows) push(row);
-  return ordered.map((row) => {
-    const tags = `${row.active?.advisor ? ' [advisor]' : ''}${row.active?.sensitive ? ' [sensitive]' : ''}`;
-    const continued = row.active?.continuedFrom ? ` continued-from ${row.active.continuedFrom}` : '';
-    const parts = [
-      `${row.id} [${row.kind}]`,
-      row.active ? `steer ${row.active.slot} ${row.active.model}${tags}${continued}` : 'steer -',
-      `epoch ${row.epoch ?? '-'}`,
-      `cp ${formatAge(row.checkpoint?.ageMs ?? null)}`,
-      `next: ${row.checkpoint?.next ? JSON.stringify(row.checkpoint.next) : '-'}`,
-      `hub: ${row.checkpoint?.escalations?.length ? row.checkpoint.escalations.join('; ') : '-'}`,
-    ];
-    for (const w of row.warnings ?? []) parts.push(`! ${w}`);
-    if (row.checkpoint?.domainEscalations?.length) parts.push(`domain: ${row.checkpoint.domainEscalations.join('; ')}`);
-    if (row.inbox?.length) parts.push(`inbox: ${row.inbox.join('; ')}`);
-    parts.push(`ctx ${formatUsage(row.usage)}`);
-    if (row.domain) parts.push(`domain ${row.domain}`);
-    if ((row.children ?? []).length) parts.push(`domain (${row.children.length} children)`);
-    if (row.legacyAlias) parts.push(`alias ${row.legacyAlias} (deprecated)`);
-    for (const hint of row.hints ?? []) parts.push(hint);
-    for (const r of row.restartInterrupted ?? []) {
-      parts.push(`! ${restartMessage(r.agentId)} (${r.reason}${r.heuristic ? ', vermutet' : ''})`);
-    }
-    return parts.join(' · ');
-  }).join('\n');
-}
-
 /** Workspaces without factory metadata: adoption candidates with a plan suggestion. Read-only. */
-export function scopeCandidates(paseoState, { factoryCmd = '/factory' } = {}) {
+export function scopeCandidates(paseoState) {
   const agents = (paseoState?.agents ?? []).filter((agent) => !agent.archivedAt);
   const byId = new Map(agents.map((a) => [a.id, a]));
   const projects = new Map((paseoState?.projects ?? []).map((p) => [p.projectId, p]));
@@ -189,7 +123,7 @@ export function scopeCandidates(paseoState, { factoryCmd = '/factory' } = {}) {
       const sharedDirectory = Boolean(directory && (dirCounts.get(directory) ?? 0) > 1);
       let directoryArg = directory;
       if (directory && !/^[\p{L}\p{N}/_.:-]+$/u.test(directory)) {
-        directoryArg = factoryCmd === '/factory' ? JSON.stringify(directory) : `'${directory.replace(/'/g, "'\\''")}'`;
+        directoryArg = JSON.stringify(directory);
       }
       const mainTitled = MAIN_TITLE.test((w.title ?? w.name ?? '').trim());
       return {
@@ -207,23 +141,9 @@ export function scopeCandidates(paseoState, { factoryCmd = '/factory' } = {}) {
             : null;
           return { id: a.id, title: a.title ?? null, provider: a.provider ?? null, model: a.model ?? null, status: a.status ?? null, parentId: parentOf(a), ...(hint ? { hint } : {}) };
         }),
-        suggestedPlan: worktree || !directory || sharedDirectory || !mainTitled ? `${factoryCmd} plan workspace:${w.id}` : `${factoryCmd} plan --local ${directoryArg}`,
+        suggestedPlan: worktree || !directory || sharedDirectory || !mainTitled ? `/factory plan workspace:${w.id}` : `/factory plan --local ${directoryArg}`,
       };
     });
-}
-
-export function formatScopeCandidates(rows) {
-  if (!rows.length) return '(no adoption candidates)';
-  return rows.map((row) => {
-    // Agent form matches the candidate hints in plan notes
-    // (`<id> "<title>" (<provider>/<model>, <status>)`, plus `parent <id>`
-    // and the `Worker von <scope> Steer <slot>` hint when the parent is a
-    // labelled steer); a test pins it against describeParent() so neither drifts.
-    const agents = row.agents.length
-      ? row.agents.map((a) => `${a.id} "${a.title ?? a.id}" (${a.provider}/${a.model}, ${a.status})${a.parentId ? ` parent ${a.parentId}` : ''}${a.hint ? ` · ${a.hint}` : ''}`).join(', ')
-      : 'none';
-    return `${row.workspaceId} "${row.title ?? '(untitled)'}" ${row.directory ?? '(no directory)'} · project ${row.projectKind ?? '?'} · worktree ${row.worktree ? 'yes' : 'no'} · agents ${row.agents.length} (${agents}) · plan: ${row.suggestedPlan}`;
-  }).join('\n');
 }
 
 function formatStatusUsage(usage) {
@@ -232,15 +152,20 @@ function formatStatusUsage(usage) {
   return `ctx ${usage.usedTokens}/${usage.maxTokens}${pct}`;
 }
 
+export function formatArchiveSuggestions(count) {
+  return `${count} old closed ${count === 1 ? 'agent' : 'agents'} with finished work · review for archiving in Paseo`;
+}
+
 /** Human-readable `status` output: checkpoint, steers, workers, warnings. */
 export function formatStatus(status, warnContextTokens) {
   const domain = status.domain ? ` · domain ${status.domain}` : '';
   const children = (status.domainChildren ?? []).length ? ` · domain of ${status.domainChildren.length} (${status.domainChildren.join(', ')})` : '';
   const lines = [`${status.repo} · workspace ${status.workspace?.id ?? '(none)'}${status.worktree ? ' (worktree)' : ''} · active Steer ${status.state?.activeSteer ?? '-'} (epoch ${status.state?.epoch ?? '-'})${domain}${children}`];
   if (status.state?.queuedSwitch) {
-    const { to, checkpointReady } = status.state.queuedSwitch;
-    lines.push(`  Handoff to Steer ${to} queued · ${checkpointReady ? 'checkpoint recorded' : 'waiting for final CHECKPOINT'}`);
+    const { to, waitingFor } = status.state.queuedSwitch;
+    lines.push(`  Handoff to Steer ${to} queued, waiting for ${waitingFor ?? 'the final CHECKPOINT'}.`);
   }
+  const archive = new Set(status.archiveSuggestions ?? []);
   const cp = status.checkpoint;
   if (cp?.task) {
     const stale = cp.adoptedFrom ? ` · historical checkpoint from scope ${cp.adoptedFrom.scopeId}` :
@@ -257,18 +182,22 @@ export function formatStatus(status, warnContextTokens) {
   }
   for (const w of status.warnings ?? []) lines.push(`  ! ${w}`);
   for (const s of status.steers) {
+    if (archive.has(s.id)) continue;
     const tags = `${s.advisor ? ' [advisor]' : ''}${s.sensitive ? ' [sensitive]' : ''}`;
     lines.push(`  Steer ${s.slot}${tags}  ${s.id}  ${s.provider}/${s.model}  ${s.status}  ${formatStatusUsage(s.usage)}${s.continuedFrom ? `  continued-from ${s.continuedFrom}` : ''}${s.parent ? `  PARENT ${s.parent}` : ''}${s.quota ? ` · quota: ${s.quota}` : ''}`);
   }
   for (const c of status.candidates ?? []) lines.push(`  candidate "${c.title}" ${c.id} ${c.provider}/${c.model} ${c.status}  ${formatStatusUsage(c.usage)} → adopt with --adopt ${c.slot ?? '<slot>'}=${c.id}${c.parent ? ` (has parent ${c.parent}; needs --detach)` : ''}`);
   const supervised = new Map((status.openWorkers ?? []).map((e) => [e.id, e]));
   for (const w of status.workers) {
+    if (archive.has(w.id)) continue;
     const displayState = w.status === 'running' ? 'running' : (w.supervisedState ?? w.status);
     const sup = supervised.get(w.id);
     lines.push(`  worker ${w.id} "${w.title}" ${w.provider}/${w.model} ${displayState}  ${formatStatusUsage(w.usage)}${(w.parentSlot ?? w.owner) ? ` ← Steer ${w.parentSlot ?? w.owner}` : w.parentCandidate ? ` ← candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ' ← Steer ?'}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${w.continuedFrom ? ` · continued-from ${w.continuedFrom}` : ''}${sup && sup.state !== displayState ? ` · supervised ${sup.state}` : ''}${displayState === 'done' ? ` · report: ${w.reportExcerpt ? w.reportExcerpt.replace(/\s+/g, ' ').slice(0, 160) : 'see worker register'}` : ''}`);
   }
   for (const e of (status.openWorkers ?? []).filter((entry) => !status.workers.some((w) => w.id === entry.id))) lines.push(`  worker ${e.id} (agent not live) · supervised ${e.state} "${(e.task ?? '').slice(0, 120)}"`);
+  if (archive.size) lines.push(`  ${formatArchiveSuggestions(archive.size)}`);
   for (const warn of status.usageWarnings ?? []) {
+    if (archive.has(warn.id)) continue;
     lines.push(warn.kind === 'steer'
       ? `  ! Steer ${warn.slot} context ${warn.usedTokens}/${warn.maxTokens} tokens exceeds usage.warnContextTokens=${warnContextTokens}; consider checkpoint + switch/fresh (docs/saving-context.md)`
       : `  ! worker ${warn.id} context ${warn.usedTokens}/${warn.maxTokens} tokens exceeds usage.warnContextTokens=${warnContextTokens}; consider retiring and recreating it`);

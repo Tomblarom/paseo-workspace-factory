@@ -9,7 +9,6 @@
 // answered/busy/unanswered classification, and the settings mirror.
 import {
   DRAIN_GRACE_MS as CORE_DRAIN_GRACE_MS,
-  QUOTA_DEFAULTS,
   isDrainMarkerActive as coreIsDrainMarkerActive,
 } from "./defaults.mjs";
 import { liveOpenTurnOf } from "./auto-checkpoint.js";
@@ -20,10 +19,8 @@ export const WORKER_METADATA_KEY = "wsf.worker";
 export const DRAIN_METADATA_KEY = "wsf.drain";
 /** Stale-marker grace; single source is DRAIN_GRACE_MS in ./defaults.mjs. */
 export const DRAIN_GRACE_MS = CORE_DRAIN_GRACE_MS;
-/** Task excerpt bound; mirrors TASK_MAX in core supervision.mjs. */
-export const TASK_EXCERPT_MAX = 300;
 /** Wake text lists at most this many worker ids, then "+N more". */
-export const WAKE_LIST_MAX = 5;
+const WAKE_LIST_MAX = 5;
 
 export interface SupervisionSettings {
   enabled: boolean;
@@ -34,7 +31,6 @@ export interface SupervisionSettings {
   staleMinutes: number;
   answerMinutes: number;
   maxAutoResumes: number;
-  quota: { exhaustedPct: number; warnPct: number };
   quotaSampleMinutes: number;
 }
 
@@ -51,38 +47,27 @@ export const SUPERVISION_SETTINGS_DEFAULTS: SupervisionSettings = {
   staleMinutes: 60,
   answerMinutes: 10,
   maxAutoResumes: 2,
-  quota: { exhaustedPct: QUOTA_DEFAULTS.exhaustedPct, warnPct: QUOTA_DEFAULTS.warnPct },
   quotaSampleMinutes: 10,
 };
 
-export interface WorkerMetadata {
+export interface WorkerAutoResume {
+  turnId: string;
+  epoch: number;
+  messageId: string;
+  userMessageAt: string | null;
+  notBefore: number;
+  quotaLimit: { at: string; provider: string; model: string | null; accountId: string | null; resetAt: string | null } | null;
+  attempted?: true;
+}
+
+interface WorkerMetadata {
   scopeId: string;
   startedBy: string | null;
   epoch: number | null;
   task: string;
 }
 
-function clipExcerpt(task: unknown): string {
-  const text = String(task ?? "").trim().replace(/\s+/g, " ");
-  return text.length > TASK_EXCERPT_MAX ? text.slice(0, TASK_EXCERPT_MAX) : text;
-}
-
-/** Fixed worker facts for the plugin metadata map; written once, never updated. */
-export function buildWorkerMetadata(args: {
-  scopeId: string;
-  startedBy: string | null;
-  epoch: number | null;
-  task: string | null;
-}): WorkerMetadata {
-  return {
-    scopeId: args.scopeId,
-    startedBy: typeof args.startedBy === "string" && args.startedBy ? args.startedBy : null,
-    epoch: typeof args.epoch === "number" && Number.isInteger(args.epoch) ? args.epoch : null,
-    task: clipExcerpt(args.task),
-  };
-}
-
-/** True for a metadata value this module wrote (scope id plus excerpt). */
+/** Checks the stored worker metadata (scope id plus excerpt). */
 export function isWorkerMetadata(value: unknown): value is WorkerMetadata {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const record = value as Record<string, unknown>;
@@ -115,7 +100,7 @@ export function firstUserText(entries: unknown): string | null {
   return null;
 }
 
-export interface OpenWorkerSummary {
+interface OpenWorkerSummary {
   id: string;
   state: string;
 }
@@ -154,7 +139,7 @@ export function formatScopeTakeover(args: {
 }
 
 /** How the woken steer reacted: answered, still busy, or unanswered. */
-export type SteerWakeResponse = "answered" | "busy" | "unanswered";
+type SteerWakeResponse = "answered" | "busy" | "unanswered";
 
 /**
  * Classifies the woken steer's reaction to the wake at lastWakeAt from its

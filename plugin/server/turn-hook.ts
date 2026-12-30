@@ -1,7 +1,7 @@
 import { modelMatches, providerFamily, routeTuple } from "../shared/quota-engine.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { dispatchAssignmentReport, finishSteerDelivery, pendingSteerDelivery, type SteerDeliveryDeps } from "./steer-delivery.js";
-import { LABEL, METADATA_KEY, createPaseoCli, parentOf, readPaseoAgents, readPaseoState, readPaseoWorkspaces } from "./core/paseo.mjs";
+import { LABEL, METADATA_KEY, parentOf, readPaseoAgents, readPaseoState, readPaseoWorkspaces } from "./core/paseo.mjs";
 import { steerTitleSlot } from "./core/discovery.mjs";
 import { applySteerTitleLabels } from "./steer-title-labels.js";
 import { listScopes, sameScopeId } from "./core/scope.mjs";
@@ -11,7 +11,7 @@ import { readCleanupAction, readSteerAction } from "./core/steer-action.mjs";
 import { ACTION_FACTS, actionFact, mergeActionFacts } from "./core/action-facts.mjs";
 import { pushPreviousSession } from "../shared/idle-cleanup.js";
 import { createGit, readCheckpointGit } from "./core/local.mjs";
-import { retryOnLockBusy, withLock, withWorkspaceLock, workspaceLockName } from "./core/lock.mjs";
+import { retryOnLockBusy, withLock, workspaceLockName } from "./core/lock.mjs";
 import {
   agentUsage,
   lastAssistantText,
@@ -24,7 +24,7 @@ import { STEER_CHECKPOINT_RULE } from "./core/role-prompts.mjs";
 import { parseFinalCheckpointBlock } from "../shared/checkpoint-block.mjs";
 import { buildSettingsBaseline } from "./core/agent-state.mjs";
 import { speedOfLiveOptions } from "../shared/steer-settings.js";
-import { captureSweepPaseo, noteEffectFailure } from "./cold-sweep.js";
+import { noteEffectFailure } from "./cold-sweep.js";
 import {
   RESUME_PENDING_REASON,
   needsResumeForFailedTurn,
@@ -35,7 +35,7 @@ import { decideAssignmentReport } from "../shared/assignment-report.js";
 import { ASSIGNMENT_KEY } from "./core/assign.mjs";
 import { extractTurnUsage, getQuotaSnapshot, mergeTurnUsage } from "./quota.js";
 import {
-  captureSupervisionPaseo, finishWorkerTurn, prepareWorkerTurn, recordWorkerTurn, requestQuotaFailover,
+  finishWorkerTurn, prepareWorkerTurn, recordWorkerTurn, requestQuotaFailover,
   type SuperviseDeps, type TurnAfterResult,
 } from "./supervise.js";
 import { applyWorkerEvent, readWorkers, startWorkerTurn, WORKERS_KEY } from "./core/supervision.mjs";
@@ -71,7 +71,7 @@ interface TurnBeforePayload {
   turnId: string | null;
 }
 
-export interface TurnHookDeps extends ZerosubSource {
+interface TurnHookDeps extends ZerosubSource {
   delivery?: SteerDeliveryDeps;
   /** Builds the resume brief after a verified resume clear; absent means none. */
   getResumeBrief?: (paseo: any, workspaceId: string, agentId: string) => Promise<string>;
@@ -83,7 +83,6 @@ export interface TurnHookDeps extends ZerosubSource {
   getMetricsEnabled?: () => Promise<boolean>;
   /** Lock for metadata writes; tests only (defaults to the real one, always with LockBusy retry). */
   lock?: (name: string, fn: (held: { verify: () => void }) => Promise<any>) => Promise<any>;
-  setContinuationLabels?: (agentId: string, labels: Record<string, string>) => Promise<void>;
   setTitleLabels?: (agentId: string, labels: Record<string, string>) => Promise<void>;
 }
 
@@ -96,7 +95,6 @@ export async function handleTurnBefore(
   context: TurnHookContext,
   deps: TurnHookDeps = {},
 ): Promise<void> {
-  captureSweepPaseo(context?.paseo);
   try {
     await runTurnBefore(payload, context.paseo, deps);
   } catch (error) {
@@ -117,8 +115,6 @@ export async function handleTurnAfter(
   context: TurnHookContext,
   deps: TurnHookDeps = {},
 ): Promise<TurnAfterResult | void> {
-  captureSweepPaseo(context?.paseo);
-  captureSupervisionPaseo(context?.paseo);
   try {
     return await runTurnHook(payload, context.paseo, deps);
   } catch (error) {
@@ -143,7 +139,7 @@ async function runTurnBefore(payload: TurnBeforePayload, paseo: any, deps: TurnH
   if (!parentOf(agent) && titleSlot && (titleSlot !== agent.labels?.[LABEL.slot] || needsRole)) {
     paseoState = await readPaseoState(paseo);
     const config = await deps.getConfig?.().catch(() => null);
-    if ((!deps.getConfig || config) && await applySteerTitleLabels(paseoState, { agentId, config, write: deps.setTitleLabels })) {
+    if ((!deps.getConfig || config) && await applySteerTitleLabels(paseo, paseoState, { agentId, config, write: deps.setTitleLabels })) {
       agent.labels = paseoState.agents.find((entry: any) => entry?.id === agentId)?.labels ?? agent.labels;
     }
   }
@@ -235,12 +231,7 @@ export async function adoptContinuation(paseo: any, agent: any, deps: TurnHookDe
     const added = Object.fromEntries(Object.entries(labels).filter(([key]) => key.startsWith("wsf.") && current.labels?.[key] === undefined));
     if (!factoryIdentity(labels) || !Object.keys(added).length) return null;
     held.verify();
-    if (deps.setContinuationLabels) {
-      await deps.setContinuationLabels(current.id, added);
-    } else {
-      const cli = createPaseoCli();
-      cli(["agent", "update", current.id, "--label", Object.entries(added).map(([key, value]) => `${key}=${value}`).join(",")]);
-    }
+    await paseo.agents.ref(current.id).update({ labels: added });
     const updated = (await paseo.agents.ref(current.id).refresh())?.agent;
     if (!updated || updated.archivedAt || parentOf(updated) || updated.workspaceId !== current.workspaceId ||
         Object.entries(added).some(([key, value]) => updated.labels?.[key] !== value)) {
@@ -253,7 +244,7 @@ export async function adoptContinuation(paseo: any, agent: any, deps: TurnHookDe
 /**
  * Queue a deterministic K7 action before dispatch; recovery needs no sender turn.
  */
-export async function reportAssignment(args: {
+async function reportAssignment(args: {
   paseo: any;
   mainId: string;
   scopeId: string;
@@ -491,8 +482,14 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const workerDeps = deps.supervision && deps.getConfig && config !== false
     ? { ...deps.supervision, getConfig: async () => config }
     : deps.supervision;
-  const workerTurn = workerDeps && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
-    ? await prepareWorkerTurn({ agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block, error: turnError, timelineUnavailable }, workerDeps)
+  const userMessage = exactTurn.find(({ item }) => item?.type === "user_message")?.item;
+  const workerTurn = workerDeps && !isCleanupTurn && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
+    ? await prepareWorkerTurn({
+      agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block,
+      error: turnError, timelineUnavailable, promptMessageId: userMessage?.clientMessageId ?? userMessage?.messageId,
+      quotaLimit: kind === "failed" && (failureClass === "limit" || failureClass === "quota")
+        ? { at: failureAt, provider: agent.provider, model: agent.model ?? null, accountId: failedAccountId, resetAt } : null,
+    }, workerDeps, paseo)
     : null;
   let workerUpdate: ReturnType<typeof recordWorkerTurn> | undefined;
 

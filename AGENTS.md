@@ -22,7 +22,7 @@ standalone Paseo plugin, installable from the plugin registry. Background: READM
   instead of forcing uniformity. A gap in Paseo or a provider is reported upstream (with
   the user's approval) rather than patched around in the factory.
 - **Continuity over session, knowledge over history.** No steer may be irreplaceable:
-  whatever a successor needs goes into repository files (this file, docs/design/, TODO.md,
+  whatever a successor needs goes into repository files (this file, docs/architecture.md, TODO.md,
   the CHECKPOINT), never only into a chat or /tmp.
 - **Evidence and empiricism.** Measure before optimizing; accept results on evidence,
   not on claims. A reasoned decision against a feature is a valid result.
@@ -46,10 +46,7 @@ provider-configuration or capability layer. SLP is a pattern reference, not a te
 
 ## Where decisions live
 
-- Product decisions with reasons: docs/design/*.md. Current direction (2026-11-26):
-  TODO.md section 22 — settings only in the plugin, role rules from the plugin, CLI kept
-  (measured in docs/design/native-plugin-spike.md: native agent tools would add the full
-  Paseo catalog, about 5.8k tokens, to every agent), CLI ships inside the plugin package.
+- The [architecture](docs/architecture.md) describes the current plugin boundaries, state and routes.
 - Open work: TODO.md (open items only; remove done or obsolete items, git keeps history).
   FINDINGS.md: compact, still unassessed observations only. Both are local files on the
   development host.
@@ -85,4 +82,4 @@ The plugin appends the factory role rules (last line `Factory role rules: <id>`)
 steer session is created. Claude and Muse keep the prompt their session started with, so a
 steer session opened before those rules existed may lack them: if that line is not in
 your system prompt or names an older id than `ROLE_RULES_ID` in
-`plugin/server/core/role-prompts.mjs`, read that file once and follow `STEER_ROLE_PROMPT`. Delivery details: docs/design/native-plugin-spike.md.
+`plugin/server/core/role-prompts.mjs`, read that file once and follow `STEER_ROLE_PROMPT`. See [plugin surfaces](docs/architecture.md#plugin-surfaces) for delivery.

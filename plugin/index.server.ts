@@ -46,7 +46,6 @@ import { adoptContinuation, handleTurnAfter, handleTurnBefore, reportContinuatio
 import { daemonBootProgress, ensureBootChecked } from "./server/boot-check.js";
 import { RESUME_CLEAR_DEFAULTS } from "./shared/idle-cleanup.js";
 import {
-  captureSupervisionPaseo,
   handleArchiveAfter,
   handleBootFinished,
   handleCreateAfter,
@@ -112,7 +111,8 @@ import {
   factorySupervisionSettings,
 } from "./shared/settings.js";
 
-export default function contribute(server: PluginServerContext) {
+export default function contribute(server: PluginServerContext, getDaemonStartedAt?: () => string | null) {
+  const { paseo } = server;
   const hostSettings = server.registerSettings(factoryConfigSettings);
   const cleanupSettings = server.registerSettings(factoryCleanupSettings);
   const supervisionSettings = server.registerSettings(factorySupervisionSettings);
@@ -155,12 +155,8 @@ export default function contribute(server: PluginServerContext) {
     },
   };
   const automaticDelivery = { ...delivery, automatic: true };
-  // P1 boot check: the server entry receives no PaseoApi of its own, so the
-  // once-per-process check runs on the first available handle (first turn,
-  // RPC, or subscription) — effectively at plugin start, before any new turn
-  // is recorded. The first caller also chains the supervision post-boot step
-  // (restart marks interrupt workers, then one combined wake per scope).
   const bootDeps = {
+    getDaemonStartedAt,
     daemonBootProgress: daemonBootProgress(),
     getRecentHours: async () => (await readResume())?.recentHours ?? RESUME_CLEAR_DEFAULTS.recentHours,
     getConfig: () => loader.loadEffectiveConfig(),
@@ -169,10 +165,7 @@ export default function contribute(server: PluginServerContext) {
       reportContinuationAssignment(paseo, agent, scope, config, { delivery: automaticDelivery }),
   };
   let bootChained = false;
-  // Fail-soft ZeroSub state for supervision wakes, failover, and the turn-end
-  // hint; without ZeroSub every call resolves null and keeps legacy behavior.
-  const bootOnce = (paseo: unknown): void => {
-    captureSupervisionPaseo(paseo);
+  const bootOnce = (): void => {
     if (bootChained) return;
     bootChained = true;
     void ensureBootChecked(paseo, bootDeps).then((marks) => {
@@ -183,30 +176,18 @@ export default function contribute(server: PluginServerContext) {
       return handleBootFinished(paseo, marks, { getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief });
     });
   };
-  server.handle(factoryStatus, (input, ctx) => {
-    bootOnce(ctx.paseo);
-    return getStatus(input, ctx, loader, quotaDisplay);
-  });
+  server.handle(factoryStatus, (input, ctx) => getStatus(input, ctx, loader, quotaDisplay));
   server.handle(factoryPlan, (input, ctx) => getPlan(input, ctx, loader));
   server.handle(factoryWorkspaceActivity, getWorkspaceActivity);
   server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader, quotaDisplay));
-  server.handle(factorySwitch, (input, ctx) => {
-    bootOnce(ctx.paseo);
-    return applySwitch(input, ctx, loader, delivery);
-  });
+  server.handle(factorySwitch, (input, ctx) => applySwitch(input, ctx, loader, delivery));
   server.handle(factoryCheckpointPreview, (input, ctx) => previewCheckpoint(input, ctx, loader));
   server.handle(factoryCheckpoint, (input, ctx) => writeCheckpointRpc(input, ctx, loader));
   server.handle(factoryApply, (input, ctx) => applyPlan(input, ctx, loader));
-  server.handle(factoryScopes, (input, ctx) => {
-    bootOnce(ctx.paseo);
-    return getScopes(input, ctx);
-  });
+  server.handle(factoryScopes, getScopes);
   server.handle(factoryScopesCandidates, getScopeCandidates);
   server.handle(factoryCleanup, getCleanup);
-  server.handle(factoryResume, (input, ctx) => {
-    bootOnce(ctx.paseo);
-    return getResume(input, ctx, loader, quotaDisplay);
-  });
+  server.handle(factoryResume, (input, ctx) => getResume(input, ctx, loader, quotaDisplay));
   const freshDeps = {
     ...delivery,
     readResetHistorySetting: async () => {
@@ -217,7 +198,6 @@ export default function contribute(server: PluginServerContext) {
   };
   server.handle(factoryFreshPreview, (input, ctx) => previewFresh(input, ctx, loader, freshDeps));
   server.handle(factoryFresh, async (input, ctx) => {
-    bootOnce(ctx.paseo);
     try {
       return await applyFresh(input, ctx, loader, freshDeps);
     } finally {
@@ -243,13 +223,9 @@ export default function contribute(server: PluginServerContext) {
   server.handle(factorySteerAddPreview, (input, ctx) => previewSteerAdd(input, ctx, loader, hostSettings));
   server.handle(factorySteerAdd, (input, ctx) => applySteerAddRpc(input, ctx, loader, hostSettings));
   server.handle(factorySteerBrief, (input, ctx) => deliverSteerBriefRpc(input, ctx, delivery));
-  server.handle(factoryResumeApply, (input, ctx) => {
-    bootOnce(ctx.paseo);
-    return applyResumeRpc(input, ctx, loader, delivery);
-  });
-  server.handle(factorySteers, (input, ctx) => {
-    bootOnce(ctx.paseo);
-    serveSteerSubscription(input, ctx, {
+  server.handle(factoryResumeApply, (input, ctx) => applyResumeRpc(input, ctx, loader, delivery));
+  server.handle(factorySteers, (_input, ctx) => {
+    serveSteerSubscription(paseo, ctx, {
       readSettings,
       getConfig: () => loader.loadEffectiveConfig(),
       readSupervision,
@@ -257,7 +233,6 @@ export default function contribute(server: PluginServerContext) {
     });
   });
   server.handle(factorySteerActivate, async (input, ctx) => {
-    bootOnce(ctx.paseo);
     try {
       return await activateSteer(input, ctx, loader, delivery);
     } finally {
@@ -265,12 +240,10 @@ export default function contribute(server: PluginServerContext) {
     }
   });
   const removeTurnBefore = server.addHook("agent.turn.before", async (payload, context) => {
-    bootOnce(context.paseo);
     await handleTurnBefore(payload, context, { getConfig: () => loader.loadEffectiveConfig() });
     notifySteerFeed();
   });
   const removeTurnHook = server.addHook("agent.turn.after", async (payload, context) => {
-    bootOnce(context.paseo);
     await handleTurnAfter(payload, context, {
       getResumeBrief: buildResumeBrief,
       delivery: automaticDelivery,
@@ -292,13 +265,11 @@ export default function contribute(server: PluginServerContext) {
     notifySteerFeed();
   });
   const removeCreateHook = server.addHook("agent.create.after", async (payload, context) => {
-    captureSupervisionPaseo(context.paseo);
     await handleCreateAfter(payload, context, { getSettings: readSupervision });
     notifySteerFeed();
   });
   // Stop supervision on archive, retaining completed reports.
   const removeArchiveHook = server.addHook("agent.archive.after", async (payload, context) => {
-    captureSupervisionPaseo(context.paseo);
     await handleArchiveAfter(payload, context, { getSettings: readSupervision });
     notifySteerFeed();
   });
@@ -356,11 +327,12 @@ export default function contribute(server: PluginServerContext) {
     console.log(`[factory] role prompt ${ROLE_RULES_ID as unknown as string} appended: agent ${shortId}, reason ${request.reason}, role ${isAdvisor ? "advisor" : "steer"}`);
     return { ...request, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}), appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
   });
-  const stopCleanupTimer = startCleanupTimer({ isFactoryPaused, readSettings, getZerosub, getQuotaSettings: async () => ({ ...await readQuotaSettings(), quota: (await loader.loadEffectiveConfig()).quota }), keepChatHistory: delivery.keepChatHistory });
-  const stopSupervisionTimer = startSupervisionTimer({ ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
+  const stopCleanupTimer = startCleanupTimer({ paseo, isFactoryPaused, readSettings, getZerosub, getQuotaSettings: async () => ({ ...await readQuotaSettings(), quota: (await loader.loadEffectiveConfig()).quota }), keepChatHistory: delivery.keepChatHistory });
+  const stopSupervisionTimer = startSupervisionTimer({ paseo, ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
     finishQueuedSwitch: (paseo, workspaceId) => finishQueuedSwitch(paseo, workspaceId, loader, delivery),
   });
-  const stopQuotaTimer = startQuotaTimer({ getSettings: readQuotaSettings });
+  const stopQuotaTimer = startQuotaTimer({ usage: paseo.usage, getSettings: readQuotaSettings });
+  bootOnce();
   return () => {
     removeTurnBefore();
     removeTurnHook();

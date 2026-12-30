@@ -77,7 +77,7 @@ export function readCheckpointGit(git, cwd, head = null) {
   }
 }
 
-export function readRemotes(git, path) {
+function readRemotes(git, path) {
   let output = '';
   try {
     output = git(path, ['config', '--get-regexp', '^remote\\..*\\.url$']);

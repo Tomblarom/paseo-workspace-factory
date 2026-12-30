@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { normalizeEntry } from '../plugin/server/core/discovery.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
-import { scopeCandidates, formatScopeCandidates } from '../plugin/server/core/scopes-view.mjs';
+import { scopeCandidates } from '../plugin/server/core/scopes-view.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
 
 const CONFIG = {
@@ -307,7 +307,7 @@ test('3: scope candidates hint workers of labelled steers', () => {
   assert.equal(row.workspaceId, 'wks_plain');
   assert.equal(row.agents.find((a) => a.id === 'agent-w').hint, 'Worker von web Steer A');
   assert.equal('hint' in row.agents.find((a) => a.id === 'agent-f'), false);
-  assert.match(formatScopeCandidates([row]), /agent-w "Helper" \(codex\/m, idle\) parent steer-a · Worker von web Steer A/);
+  assert.equal(row.agents.find((a) => a.id === 'agent-w').parentId, 'steer-a');
 });
 
 // ------------------------------------------------------------ package 4: half-labelled steers

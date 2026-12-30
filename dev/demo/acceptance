@@ -1,0 +1,59 @@
+#!/usr/bin/env bash
+# Phase runner. Owns one disposable daemon and removes it when the phase exits.
+set -euo pipefail
+
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+demo="$here/demo"
+export DEMO_ROOT=${DEMO_ROOT:-/tmp/factory-test}
+export DEMO_PORT=${DEMO_PORT:-46879}
+phase=${1:-}
+
+case "$phase" in
+  real) export DEMO_REAL=1 ;;
+  scripted) export DEMO_REAL=0 ;;
+  upgrade)
+    [[ $# == 2 ]] || { echo "Usage: acceptance upgrade <candidate-plugin-dir>" >&2; exit 2; }
+    export DEMO_REAL=0
+    export DEMO_PLUGIN_REF=${DEMO_PLUGIN_REF:-3dd12f9cbe8fbbde5e457f3eb1dbb310066bbf50} ;;
+  *) echo "Usage: acceptance real|scripted [case ...]|upgrade <candidate-plugin-dir>" >&2; exit 2 ;;
+esac
+[[ "$("$demo" paseo --version)" == 0.23.0 ]] || { echo "Use Paseo 0.23.0." >&2; exit 2; }
+
+"$demo" prepare
+cleanup() {
+  if "$demo" down || [[ -z "$(ss -H -ltn "sport = :$DEMO_PORT")" ]]; then
+    "$demo" node -e 'require("node:fs").rmSync(process.env.DEMO_ROOT, { recursive: true })'
+  fi
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+"$demo" up >/dev/null
+"$demo" install
+
+if [[ "$phase" == real ]]; then
+  npm_cli=$(readlink -f -- "$(command -v npm)")
+  "$demo" node "$npm_cli" install --prefix "$DEMO_ROOT/browser" --no-save --no-audit --no-fund playwright-core@1.66.1
+  "$demo" node "$here/acceptance-ui.mjs" setup
+  result=0
+  "$demo" node "$here/acceptance-real.mjs" || result=$?
+  [[ "$result" != 75 ]] || exit 75
+  # This is read-only browser QA and never sends model prompts.
+  "$demo" node "$here/acceptance-ui.mjs" matrix || result=$?
+  exit "$result"
+fi
+
+for _ in $(seq 1 60); do
+  if "$demo" paseo provider ls --json | jq -e '[.[] | select(.provider | test("^demo-[abc]$")) | .status] | length == 3 and all(. == "available")' >/dev/null; then
+    break
+  fi
+  sleep 1
+done
+"$demo" paseo workspace create --isolation local --path "$DEMO_ROOT/storefront" --title Main >/dev/null
+"$demo" node "$here/enroll.mjs"
+
+if [[ "$phase" == scripted ]]; then
+  "$demo" node "$here/acceptance-scripted.mjs" "${@:2}"
+else
+  "$demo" node "$here/acceptance-upgrade.mjs" "$2"
+fi

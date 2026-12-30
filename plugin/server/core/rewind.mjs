@@ -226,24 +226,3 @@ export async function rewindAndBrief(agentId, briefText, { url = null, cliPath =
     return { status: 'unavailable', error: error?.message ?? String(error) };
   }
 }
-
-/**
- * Delivers one brief through the rewind transport so it arrives as a real
- * user_message (no caller agent id — a caller id would make it a tool_call
- * and the next refresh could not rewind to it). Returns true when the brief
- * was sent, false when the client has no send transport (the caller falls
- * back to the high-level send); connect and send failures throw, like a
- * direct send would.
- */
-export async function sendUserBrief(agentId, briefText, { url = null, cliPath = null, createClient = defaultCreateRewindClient, messageId = null, beforeSend = null } = {}) {
-  if (typeof agentId !== 'string' || !agentId) throw new Error('sendUserBrief needs an agent id');
-  if (typeof briefText !== 'string' || !briefText.trim()) throw new Error('sendUserBrief needs brief text');
-  return useRewindClient({ url, cliPath, createClient }, async (client) => {
-    const send = client.sendMessage ?? client.sendAgentMessage;
-    if (typeof send !== 'function') return false;
-    const options = typeof messageId === 'string' && messageId ? { messageId } : {};
-    if (beforeSend) await beforeSend();
-    await send.call(client, agentId, briefText, options);
-    return true;
-  });
-}

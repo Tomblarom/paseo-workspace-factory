@@ -19,7 +19,7 @@
 //   handled; steer, worker-attention and result pills coexist.
 // - Copies: no German strings, state words lowercase, hover titles break
 //   after the state.
-// - Reconnect: restart the daemon; pills show unknown, then restore.
+// - Reconnect: restart the daemon; pills show their slot, then restore.
 // - History-only tab (no composer): no pill, the Factory panel still opens.
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -239,9 +239,9 @@ test("face title covers limited, awaiting and percent quota states", () => {
 
 test("face falls back for missing slot and unknown state", () => {
   const face = pill.faceFor(row("x", { slot: null, state: "unknown", warmth: "unknown", tokens: null }));
-  assert.equal(face.label, "? · unknown");
-  assert.equal(face.title, "Steer ? · Active · unknown");
-  assert.equal(face.icon, "CircleHelp");
+  assert.equal(face.label, "Steer");
+  assert.equal(face.title, "Steer · Active");
+  assert.equal(face.icon, "Compass");
   assert.equal(pill.sameFace(face, pill.faceFor(row("x", { slot: null, state: "unknown", warmth: "unknown", tokens: null }))), true);
   assert.equal(pill.sameFace(face, pill.faceFor(row("x"))), false);
 });
@@ -266,50 +266,14 @@ test("face icons pin one Lucide name per state-table row", () => {
     large: "Layers",
     cooling: "Timer",
     warm: "Flame",
-    unknown: "CircleHelp",
+    unknown: "Compass",
   });
 });
 
-test("face colors come from the host theme, cold turns warning when large", () => {
-  const theme = {
-    colors: {
-      surface0: "s0",
-      surface1: "s1",
-      surface2: "s2",
-      border: "b",
-      foreground: "fg",
-      foregroundMuted: "muted",
-      accent: "acc",
-      accentForeground: "af",
-      statusSuccess: "ok",
-      statusWarning: "warn",
-      statusDanger: "bad",
-    },
-  };
-  const color = (state, large = false) => pill.steerStateColor(theme, state, large);
-  assert.equal(color("running"), "acc");
-  assert.equal(color("limited"), "bad");
-  assert.equal(color("waiting"), "muted");
-  assert.equal(color("needs-resume"), "warn");
-  assert.equal(color("ready"), "ok");
-  assert.equal(color("cold"), "muted");
-  assert.equal(color("cold", true), "warn");
-  assert.equal(color("large"), "warn");
-  assert.equal(color("cooling"), "warn");
-  assert.equal(color("warm"), "ok");
-  assert.equal(color("unknown"), "muted");
-});
-
-test("role and header title name Active, Advisor and Standby", () => {
+test("role names Active, Advisor and Standby", () => {
   assert.equal(pill.steerRole(row("a")), "Active");
   assert.equal(pill.steerRole(row("a", { active: false })), "Standby");
   assert.equal(pill.steerRole(row("a", { active: false, advisor: true })), "Advisor");
-  assert.equal(pill.steerHeaderTitle(row("a")), "Steer A · Active");
-  assert.equal(pill.steerHeaderTitle(row("a", { active: false, slot: "B" })), "Steer B · Standby");
-  assert.equal(
-    pill.steerHeaderTitle(row("a", { active: false, advisor: true, slot: "C" })),
-    "Steer C · Advisor",
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -404,7 +368,7 @@ test("sync drops a pill whose update throws and re-adds it on the next event", (
 // Reconnect and teardown
 // ---------------------------------------------------------------------------
 
-test("disconnect keeps pills as unknown and reconnect restores faces", () => {
+test("disconnect keeps pill slots and reconnect restores faces", () => {
   const client = fakeClient();
   const pills = new Map();
   pill.syncSteerPills(client, pills, [row("a1"), row("a2", { slot: "B" })], stubMenu);
@@ -412,11 +376,11 @@ test("disconnect keeps pills as unknown and reconnect restores faces", () => {
   assert.equal(pills.size, 2);
   assert.deepEqual(kinds(client.calls), ["add", "add", "update", "update"]);
   for (const entry of pills.values()) {
-    assert.match(entry.face.label, /unknown/);
+    assert.equal(entry.face.label, entry.row.slot);
     assert.match(entry.face.title, /host disconnected/);
   }
-  assert.equal(pills.get("a1").face.title, "Steer A · Active · unknown\nhost disconnected");
-  assert.equal(pills.get("a1").face.accessibilityLabel, "Steer A · Active · unknown · host disconnected");
+  assert.equal(pills.get("a1").face.title, "Steer A · Active\nhost disconnected");
+  assert.equal(pills.get("a1").face.accessibilityLabel, "Steer A · Active · host disconnected");
   // Marking twice is quiet.
   pill.markSteerPillsDisconnected(pills);
   assert.deepEqual(kinds(client.calls), ["add", "add", "update", "update"]);
@@ -447,67 +411,6 @@ test("disconnect keeps pills whose update throws; teardown removes everything", 
 // ---------------------------------------------------------------------------
 // Countdown ticks keep an open confirmation
 // ---------------------------------------------------------------------------
-
-test("quota countdown labels tick locally from the reset time", () => {
-  assert.equal(pill.quotaCountdownLabel(null, NOW), null);
-  assert.equal(pill.quotaCountdownLabel("not-a-date", NOW), null);
-  assert.equal(pill.quotaCountdownLabel(iso(NOW - MIN), NOW), "resetting now");
-  assert.equal(pill.quotaCountdownLabel(iso(NOW), NOW), "resetting now");
-  assert.equal(pill.quotaCountdownLabel(iso(NOW + 72 * MIN), NOW), "resets in 1h 12m");
-  assert.equal(pill.quotaCountdownLabel(iso(NOW + 2 * 24 * 60 * MIN), NOW), "resets in 2d");
-});
-
-test("quota rows match the design wording with model and pool labels", () => {
-  assert.equal(
-    pill.formatQuotaRow({ id: "5h", scope: "account", usedPct: 54, resetsAt: iso(NOW + 72 * MIN), stale: false }, NOW),
-    "5h 54% used · resets in 1h 12m",
-  );
-  assert.equal(
-    pill.formatQuotaRow({ id: "7d", scope: "account", usedPct: 48, resetsAt: iso(NOW + 2 * 24 * 60 * MIN), stale: false }, NOW),
-    "7d 48% used · resets in 2d",
-  );
-  assert.equal(
-    pill.formatQuotaRow({ id: "sonnet", scope: "model", usedPct: 90, resetsAt: null, stale: false }, NOW),
-    "sonnet (model) 90% used",
-  );
-  assert.equal(
-    pill.formatQuotaRow({ id: "session", scope: "pool", usedPct: null, resetsAt: null, stale: true }, NOW),
-    "session (pool) · stale",
-  );
-});
-
-test("tick delay fires at the next boundary inside the minute", () => {
-  assert.equal(pill.nextTickDelayMs(iso(NOW + 20 * MIN), NOW), 60_000);
-  assert.equal(pill.nextTickDelayMs(iso(NOW + 30_000), NOW), 30_000);
-  assert.equal(pill.nextTickDelayMs(iso(NOW + 500), NOW), 1_000);
-  assert.equal(pill.nextTickDelayMs(iso(NOW - MIN), NOW), 60_000);
-  assert.equal(pill.nextTickDelayMs(null, NOW), 60_000);
-  assert.equal(pill.nextTickDelayMs("not-a-date", NOW), 60_000);
-});
-
-test("a local tick keeps the open confirmation object as is", () => {
-  const confirmation = { fingerprint: "abc123", summary: "Hand over to B" };
-  const next = pill.tickPopoverState({ confirmation, nowMs: NOW }, NOW + 60_000);
-  assert.equal(next.confirmation, confirmation);
-  assert.equal(next.nowMs, NOW + 60_000);
-});
-
-test("context, route and speed helpers stay English and total", () => {
-  assert.equal(pill.formatContextTokens(5000), "Context 5,000 tokens");
-  assert.equal(pill.formatContextTokens(null), "Context unknown");
-  assert.equal(
-    pill.describeRoute({ provider: "codex", model: "gpt-6.2-sol", thinking: "high", speed: "Fast" }),
-    "codex · gpt-6.2-sol · thinking high · Fast",
-  );
-  assert.equal(pill.describeRoute({ provider: "codex" }), "codex");
-  assert.equal(pill.describeRoute({}), null);
-  assert.equal(pill.speedOfOptions({ fast_mode: true }), "Fast");
-  assert.equal(pill.speedOfOptions({ fast_mode: false }), "Standard");
-  assert.equal(pill.speedOfOptions({ service_tier: "flex" }), "Tier flex");
-  assert.equal(pill.speedOfOptions({}), null);
-  assert.equal(pill.speedOfOptions(null), null);
-  assert.equal(pill.speedOfOptions([]), null);
-});
 
 // ---------------------------------------------------------------------------
 // Coexistence with worker-attention and result pills
@@ -651,9 +554,6 @@ test("the Reset dialog is keyboard/screen-reader labelled and theme driven", () 
 });
 
 test("new UI text and pill summaries are English", () => {
-  for (const value of Object.values(pill.STEER_PRIMARY_ACTION_LABELS)) {
-    assert.match(value, /^[\x20-\x7E]+$/, `action label is English: ${value}`);
-  }
   for (const file of [logicSource, menuSource, submitSource]) {
     for (const german of [
       "Hilfe",
@@ -690,4 +590,10 @@ test("verified reset is visible without cache usage and running replaces it", ()
   assert.equal(pill.faceFor(reset).label, "A · resetted");
   assert.equal(pill.faceFor(reset).icon, "RotateCcw");
   assert.equal(pill.faceFor({ ...reset, state: "running" }).label, "A · running");
+});
+
+test("a promoted standby with no context shows its slot without a placeholder", () => {
+  const face = pill.faceFor(row("b", { slot: "B", active: true, state: "unknown", warmth: "unknown", tokens: null }));
+  assert.equal(face.label, "B");
+  assert.equal(face.accessibilityLabel, "Steer B · Active");
 });

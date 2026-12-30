@@ -7,7 +7,6 @@ register("./ts-resolve-hooks.mjs", import.meta.url);
 // Shared modules import each other through `.js` specifiers, so
 // they must load dynamically after the resolve hook is registered.
 const {
-  validateCleanupSettings,
   validateFactorySettings,
   configFromSettings,
   validateProfilesAgainstCatalogLocal,
@@ -106,12 +105,10 @@ test("configFromSettings builds the effective config from settings only", () => 
 });
 
 test("quota settings default to warn 93 and exhausted 95", async () => {
-  const { factoryConfigSettings, factorySupervisionSettings } = await import("../shared/settings.ts");
-  for (const settings of [factoryConfigSettings, factorySupervisionSettings]) {
-    assert.deepEqual(settings.schema.parse({}).quota, { exhaustedPct: 95, warnPct: 93 });
-    assert.deepEqual(settings.schema.parse({ quota: {} }).quota, { exhaustedPct: 95, warnPct: 93 });
-    assert.deepEqual(settings.schema.parse({ quota: { warnPct: 75, exhaustedPct: 90 } }).quota, { exhaustedPct: 90, warnPct: 75 });
-  }
+  const { schema } = (await import("../shared/settings.ts")).factoryConfigSettings;
+  assert.deepEqual(schema.parse({}).quota, { exhaustedPct: 95, warnPct: 93 });
+  assert.deepEqual(schema.parse({ quota: {} }).quota, { exhaustedPct: 95, warnPct: 93 });
+  assert.deepEqual(schema.parse({ quota: { warnPct: 75, exhaustedPct: 90 } }).quota, { exhaustedPct: 90, warnPct: 75 });
 });
 
 function catalog() {
@@ -212,13 +209,11 @@ test("validateProfilesAgainstCatalogLocal honors knownLimits", () => {
   assert.match(JSON.stringify(disabled), /disabled/);
 });
 
-test("validateCleanupSettings accepts the defaults and reports each bad field", () => {
-  assert.deepEqual(validateCleanupSettings({ ...CLEANUP_DEFAULTS }), []);
-  assert.deepEqual(
-    validateCleanupSettings({ ...CLEANUP_DEFAULTS, mode: "clear", clearAcknowledged: true }),
-    [],
-  );
-  assert.match(JSON.stringify(validateCleanupSettings(null)), /object/);
+test("the cleanup settings schema accepts defaults and rejects each invalid field", async () => {
+  const { schema } = (await import("../shared/settings.ts")).factoryCleanupSettings;
+  assert.deepEqual(schema.parse({}), CLEANUP_DEFAULTS);
+  assert.equal(schema.parse({ mode: "clear", clearAcknowledged: true }).clearAcknowledged, true);
+  assert.equal(schema.safeParse(null).success, false);
   const bad = {
     ...CLEANUP_DEFAULTS,
     mode: "fresh",
@@ -231,16 +226,11 @@ test("validateCleanupSettings accepts the defaults and reports each bad field", 
     rewindFresh: "yes",
     dailyCap: 0,
   };
-  const errors = validateCleanupSettings(bad);
-  assert.match(JSON.stringify(errors), /mode must be off, clear, or compact-warm/);
-  assert.match(JSON.stringify(errors), /profile must be efficiency, balanced, or comfort/);
-  assert.match(JSON.stringify(errors), /idleMinutes must be an integer of at least 5/);
-  assert.match(JSON.stringify(errors), /minContextTokens must be an integer of at least 1000/);
-  assert.match(JSON.stringify(errors), /at least one provider/);
-  assert.match(JSON.stringify(errors), /steer or worker/);
-  assert.match(JSON.stringify(errors), /clearAcknowledged must be a boolean/);
-  assert.match(JSON.stringify(errors), /rewindFresh must be a boolean/);
-  assert.match(JSON.stringify(errors), /dailyCap must be an integer of at least 1/);
+  const result = schema.safeParse(bad);
+  assert.equal(result.success, false);
+  assert.deepEqual(result.error.issues.map(({ path }) => path[0]).sort(), [
+    "clearAcknowledged", "dailyCap", "idleMinutes", "minContextTokens", "mode", "profile", "providers", "rewindFresh", "roles",
+  ]);
 });
 
 test("factory-cleanup v1 -> v2 drops compactAtMinutes and defaults the profile", async () => {
@@ -257,15 +247,10 @@ test("factory-cleanup v1 -> v2 drops compactAtMinutes and defaults the profile",
   assert.equal(migrateFactoryCleanup({ a: 1 }, 2).a, 1);
 });
 
-test("validateCleanupSettings and the schema cover rewindFresh (default off)", async () => {
+test("the cleanup settings schema preserves explicit rewindFresh and defaults old documents to off", async () => {
   const { factoryCleanupSettings } = await import("../shared/settings.ts");
   assert.equal(CLEANUP_DEFAULTS.rewindFresh, false);
-  assert.deepEqual(validateCleanupSettings({ ...CLEANUP_DEFAULTS }), []);
-  assert.deepEqual(validateCleanupSettings({ ...CLEANUP_DEFAULTS, rewindFresh: true }), []);
-  assert.match(
-    JSON.stringify(validateCleanupSettings({ ...CLEANUP_DEFAULTS, rewindFresh: "yes" })),
-    /rewindFresh must be a boolean/,
-  );
+  assert.equal(factoryCleanupSettings.schema.parse({ rewindFresh: true }).rewindFresh, true);
   assert.equal(factoryCleanupSettings.schema.parse({}).rewindFresh, false);
   // Stored v2 documents without the new key parse with the default.
   const stored = { ...CLEANUP_DEFAULTS };
@@ -282,7 +267,6 @@ test("removed settings keys are ignored silently (old installs)", async () => {
   assert.equal("quotaSampleMinutes" in parsedConfig, false);
   // Old factory-cleanup documents with the removed seedAfterClear key.
   const oldCleanup = { ...CLEANUP_DEFAULTS, seedAfterClear: true };
-  assert.deepEqual(validateCleanupSettings(oldCleanup), []);
   const parsedCleanup = factoryCleanupSettings.schema.parse(oldCleanup);
   assert.equal("seedAfterClear" in parsedCleanup, false);
 });

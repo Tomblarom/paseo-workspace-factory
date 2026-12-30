@@ -1,7 +1,8 @@
-import { execFile } from "node:child_process";
+import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { QUOTA_SAMPLE_MINUTES } from "../shared/defaults.mjs";
-import { parseUsageJson } from "./core/quota.mjs";
-import { paseoBinary } from "./core/paseo.mjs";
+import { parseUsageReports } from "./core/quota.mjs";
+
+type Usage = PluginServerContext["paseo"]["usage"];
 
 /**
  * Per-turn token counters in provider-native meaning: `input` is the reported
@@ -13,19 +14,18 @@ import { paseoBinary } from "./core/paseo.mjs";
  * `uncachedInputTokens`. Counters are stored raw, never pre-subtracted, so
  * accumulation cannot double count.
  */
-export interface TurnUsage {
+interface TurnUsage {
   input: number;
   cacheWrite: number;
   cacheRead: number;
   output: number;
 }
 
-/** Quota subprocess budget; a timeout keeps the last sample (fail soft). */
-export const QUOTA_SAMPLE_TIMEOUT_MS = 15_000;
+const QUOTA_SAMPLE_TIMEOUT_MS = 15_000;
 
 let quotaSnapshot: Record<string, any> | null = null;
 let lastSampleAt = 0;
-/** Single in-flight sample: concurrent callers share one subprocess run. */
+/** Single in-flight sample: concurrent callers share one native request. */
 let inFlight: Promise<Record<string, any> | null> | null = null;
 
 export function getQuotaSnapshot(): Record<string, any> | null {
@@ -43,33 +43,16 @@ export function resetQuotaForTests(): void {
   inFlight = null;
 }
 
-/** Runner for one `paseo usage --json` call; tests inject a fake. May be sync. */
-export type QuotaRun = (binary: string, args: string[]) => string | Promise<string>;
-
-function defaultRun(binary: string, args: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    execFile(binary, args, { encoding: "utf8", timeout: QUOTA_SAMPLE_TIMEOUT_MS }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout as string);
-    });
-  });
-}
-
-/**
- * One async quota sample from `paseo usage --json` (kept as the source: the
- * public providers.listUsage() is a lossy legacy projection on 0.17.4).
- * Never blocks the event loop; concurrent callers share a single in-flight
- * run; failures keep the last sample and log once. Consumers flag staleness
- * from the read time (see isQuotaSampleStale).
- */
+/** Sample structured account reports. A failed request keeps the last sample. */
 export function sampleQuotaAsync(
-  run: QuotaRun = defaultRun,
+  usage: Usage,
   log: (message: string) => void = console.log,
 ): Promise<Record<string, any> | null> {
   if (inFlight) return inFlight;
   inFlight = (async () => {
     try {
-      const snapshot = parseUsageJson(await run(paseoBinary(), ["usage", "--json"]));
+      const { reports } = await usage.list({ timeoutMs: QUOTA_SAMPLE_TIMEOUT_MS });
+      const snapshot = parseUsageReports(reports);
       quotaSnapshot = snapshot;
       lastSampleAt = Date.now();
       return snapshot;
@@ -86,12 +69,12 @@ export function sampleQuotaAsync(
 export function startQuotaTimer({
   getSettings,
   intervalMs = 60_000,
-  run,
+  usage,
   log = console.log,
 }: {
   getSettings: () => Promise<any>;
   intervalMs?: number;
-  run?: QuotaRun;
+  usage: Usage;
   log?: (message: string) => void;
 }): () => void {
   let stopped = false;
@@ -105,7 +88,7 @@ export function startQuotaTimer({
           ? Math.max(QUOTA_SAMPLE_MINUTES, configured)
           : QUOTA_SAMPLE_MINUTES;
         if (Date.now() - lastSampleAt < minutes * 60_000) return;
-        await sampleQuotaAsync(run, log);
+        await sampleQuotaAsync(usage, log);
       } catch (error) {
         log(`[factory] quota timer failed (${error instanceof Error ? error.message : String(error)})`);
       }

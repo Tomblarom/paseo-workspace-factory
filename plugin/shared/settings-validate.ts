@@ -13,7 +13,7 @@ export interface FactoryProfileValue {
   sensitive: boolean;
 }
 
-export interface LegacyFactoryConfig {
+interface LegacyFactoryConfig {
   version: number;
   values: {
     profiles?: Record<string, {
@@ -150,7 +150,7 @@ export function settingsFromConfig(config: any, current: FactorySettingsValues):
   };
 }
 
-export interface ProviderEntry {
+interface ProviderEntry {
   provider: string;
   enabled?: boolean;
   status?: string;
@@ -158,7 +158,7 @@ export interface ProviderEntry {
   modes?: { id: string }[];
 }
 
-export interface KnownLimit {
+interface KnownLimit {
   provider: string;
   model?: string;
   modelPattern?: string;
@@ -174,19 +174,7 @@ export const KNOWN_UNSUPPORTED = CORE_KNOWN_UNSUPPORTED as {
   reason: string;
 }[];
 
-export interface CleanupSettingsValues {
-  mode: string;
-  profile: string;
-  idleMinutes: number;
-  minContextTokens: number;
-  providers: string[];
-  roles: string[];
-  clearAcknowledged: boolean;
-  dailyCap: number;
-  rewindFresh: boolean;
-}
-
-export interface QuotaSettingsValues {
+interface QuotaSettingsValues {
   quota: { exhaustedPct: number; warnPct: number };
 }
 
@@ -216,14 +204,14 @@ export function isAbsolutePath(value: string): boolean {
 }
 
 /** Trimmed value, or null when unset, blank, or not a string. */
-export function normalizeGithubOwner(value: unknown): string | null {
+function normalizeGithubOwner(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
 }
 
 /** Trimmed value, or null when unset, blank, or not a string. */
-export function normalizeCheckoutRoot(value: unknown): string | null {
+function normalizeCheckoutRoot(value: unknown): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   return trimmed ? trimmed : null;
@@ -297,47 +285,6 @@ export function configFromSettings(settings: FactorySettingsValues): any {
       noSuitableSteer: settings.noSuitableSteer === undefined ? "create" : settings.noSuitableSteer,
     },
   };
-}
-
-/** Structural check of the C5 cleanup document. Empty means valid. */
-export function validateCleanupSettings(values: CleanupSettingsValues): string[] {
-  const errors: string[] = [];
-  if (!values || typeof values !== "object") return ["settings must be an object"];
-  if (!["off", "clear", "compact-warm"].includes(values.mode)) {
-    errors.push(`mode must be off, clear, or compact-warm, got ${JSON.stringify(values.mode)}`);
-  }
-  if (!["efficiency", "balanced", "comfort"].includes(values.profile)) {
-    errors.push(`profile must be efficiency, balanced, or comfort, got ${JSON.stringify(values.profile)}`);
-  }
-  if (!Number.isInteger(values.idleMinutes) || values.idleMinutes < 5) {
-    errors.push("idleMinutes must be an integer of at least 5 minutes");
-  }
-  if (!Number.isInteger(values.minContextTokens) || values.minContextTokens < 1000) {
-    errors.push("minContextTokens must be an integer of at least 1000");
-  }
-  if (!Array.isArray(values.providers) || !values.providers.length) {
-    errors.push("providers must list at least one provider");
-  } else {
-    for (const provider of values.providers) {
-      if (typeof provider !== "string" || !provider) errors.push("providers must be non-empty strings");
-    }
-  }
-  if (!Array.isArray(values.roles) || !values.roles.length) {
-    errors.push("roles must list at least one role");
-  } else {
-    for (const role of values.roles) {
-      if (role !== "steer" && role !== "worker") {
-        errors.push(`roles must be steer or worker, got ${JSON.stringify(role)}`);
-      }
-    }
-  }
-  for (const key of ["clearAcknowledged", "rewindFresh"] as const) {
-    if (typeof values[key] !== "boolean") errors.push(`${key} must be a boolean`);
-  }
-  if (!Number.isInteger(values.dailyCap) || values.dailyCap < 1) {
-    errors.push("dailyCap must be an integer of at least 1");
-  }
-  return errors;
 }
 
 /** Structural check of the host-scope settings document. Empty means valid. */

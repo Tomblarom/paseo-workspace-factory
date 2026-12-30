@@ -10,7 +10,7 @@ import { LABEL } from './paseo.mjs';
 
 export { KNOWN_UNSUPPORTED };
 
-export const KNOWN_LIMIT_FIELDS = ['thinking', 'mode'];
+const KNOWN_LIMIT_FIELDS = ['thinking', 'mode'];
 
 /**
  * User-supplied exceptions from `knownLimits`, normalized to matcher rules.
@@ -37,7 +37,7 @@ function configKnownLimits(config) {
   }
   return rules;
 }
-export const SLOT_PATTERN = /^[A-Z]$/;
+const SLOT_PATTERN = /^[A-Z]$/;
 const OWNER_PATTERN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 /**

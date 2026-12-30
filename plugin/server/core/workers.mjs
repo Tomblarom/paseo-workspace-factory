@@ -10,6 +10,7 @@ import { retryOnLockBusy, withWorkspaceLock, workspaceLockName } from './lock.mj
 import { guardScope } from './scope-guard.mjs';
 import { createExecutors } from './apply.mjs';
 import { sameScopeId } from './scope.mjs';
+import { clipTask, updateWorkerEntry } from './supervision.mjs';
 
 export function planWorkerHandover({ agents, scopeId, workspaceId, fromId, fromSlot, aliases }) {
   if (!fromId) return [];
@@ -74,7 +75,7 @@ export async function retryWorkerHandover(client, workspaceId, lock, paseoCli) {
   });
 }
 
-export async function startScopedWorker({ client, status, callerId, aliases = [], profile, accountId, prompt, title, apply = false, promptOptions, config, execute = null }) {
+export async function startScopedWorker({ client, status, callerId, aliases = [], profile, accountId, prompt, title, apply = false, promptOptions, config, bindRoute = false, execute = null }) {
   const { state, workspace, repo, steers } = status;
   const slot = state?.activeSteer;
   const holders = liveSlotHolders(steers, slot);
@@ -98,14 +99,24 @@ export async function startScopedWorker({ client, status, callerId, aliases = []
   if (!apply) return result;
 
   // The same assignment keeps its key when prompt settings change between retries: the digest covers the raw task, not the appended role text.
-  const key = idempotencyKey(scopeId, 'worker', slot, `e${state.epoch}`, requestDigest({ parentId: parent.id, title: request.title, prompt }));
+  const key = idempotencyKey(scopeId, 'worker', slot, `e${state.epoch}`, requestDigest({ parentId: parent.id, title: request.title, prompt, ...(bindRoute ? { config: request.config } : {}) }));
   const run = execute ?? createExecutors({ client });
   const created = await retryOnLockBusy(() => withWorkspaceLock(workspace.id, async (held) => {
     await guardScope({ client, held, workspaceId: workspace.id, scopeId, epoch: state.epoch, agentId: parent.id, aliases });
     held.verify();
-    return run({ key, kind: 'paseo.agent.createWorker', params: { ...request, workspaceId: workspace.id, idempotencyKey: key } }, config);
+    const created = await run({ key, kind: 'paseo.agent.createWorker', params: { ...request, workspaceId: workspace.id, idempotencyKey: key } }, config);
+    if (!created?.agentId) throw new Error('Worker creation returned no agent id');
+    // A provider can fail before Paseo puts the opening prompt in the timeline.
+    // Keep the assignment in the existing worker register for the retry brief.
+    await updateWorkerEntry({
+      client, workspaceId: workspace.id, workerId: created.agentId, event: 'created',
+      eventDetails: { startedBy: slot, epoch: state.epoch },
+      patch: (entry) => !entry?.retired && (!entry?.task || entry.task === clipTask(request.title) ||
+        entry.task === clipTask(request.prompt)) ? { task: prompt.trim() } : null,
+      lock: (_name, update) => update(held),
+    });
+    return created;
   }));
-  if (!created?.agentId) throw new Error('Worker creation returned no agent id');
   return { ...result, accountId: created.accountId ?? null, agentId: created.agentId };
 }
 

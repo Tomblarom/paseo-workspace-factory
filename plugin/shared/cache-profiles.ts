@@ -9,7 +9,7 @@ export type CleanupProfile = "efficiency" | "balanced" | "comfort";
 const SHORT_CACHE_TTL_MINUTES = 5;
 export const CACHE_CHECK_INTERVAL_MS = 60_000;
 
-export interface CacheGroupInfo {
+interface CacheGroupInfo {
   group: CacheGroup;
   /** Prompt-cache lifetime in minutes; the compact window ends here. */
   ttlMinutes: number;

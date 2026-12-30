@@ -3,14 +3,14 @@
 // calls decideAssignmentReport, stamps reportedAt under the workspace lock and
 // sends the text. One report per assignment (epoch + reportedAt).
 
-export interface AssignmentRecord {
+interface AssignmentRecord {
   by: string;
   epoch: number | null;
   at: string | null;
   reportedAt: string | null;
 }
 
-export interface ReportInput {
+interface ReportInput {
   assignment: unknown;
   agentId: string;
   slot: string | null;
@@ -24,7 +24,7 @@ export interface ReportInput {
   lastAnswer: string | null;
 }
 
-export interface ReportDecision {
+interface ReportDecision {
   report: boolean;
   reason: string;
   to?: string;

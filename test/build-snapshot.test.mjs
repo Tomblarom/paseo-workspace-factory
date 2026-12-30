@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, existsSync, utimesSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync, writeFileSync, existsSync, utimesSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -22,9 +21,10 @@ import {
   pruneSnapshots,
   runChecks,
 } from '../scripts/build-snapshot.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 function makeTempRoot() {
-  return mkdtempSync(join(tmpdir(), 'build-snapshot-'));
+  return tempDir('build-snapshot-');
 }
 
 function writePluginFixture(pluginDir, extra = {}) {

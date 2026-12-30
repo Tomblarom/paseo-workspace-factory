@@ -92,10 +92,13 @@ export function buildAssignment(status, { slot, steerId, epoch, task, goal, test
  * --expect-epoch from the preview), write, read back, release; delivery
  * happens after the lock is released.
  */
-export async function assignScope({ client, discovery, task, tests = [], blockers = [], next = null, apply = false, send = true, expectEpoch, assignedBy = null, requester = null, reportTo = assignedBy, lock = withLock, now = () => new Date(), workerModel = null, config = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, promptOptions, cwd, admitTarget = null, confirmation = null }) {
+export async function assignScope({ client, discovery, task, tests = [], blockers = [], next = null, apply = false, send = true, expectEpoch, toSlot, assignedBy = null, requester = null, reportTo = assignedBy, lock = withLock, now = () => new Date(), workerModel = null, config = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, promptOptions, cwd, admitTarget = null, confirmation = null }) {
   const status = steerStatus(discovery);
   if (!status.workspace || !status.state) throw new AssignRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
+  if (toSlot && toSlot !== expected.activeSteer) {
+    throw new AssignRefused(`Steer ${toSlot} is not active in ${status.repo} (active: ${expected.activeSteer ?? 'vacant'}). Ask the active or authorized domain/hub steer to switch to ${toSlot}, then preview the assignment again.`);
+  }
   if (confirmation && (confirmation.workspaceId !== status.workspace.id || !sameScopeId(confirmation.preview.scope, status.repo) ||
       confirmation.preview.epoch !== expected.epoch || confirmation.preview.slot !== expected.activeSteer)) {
     throw new AssignRefused('Assignment target changed since the preview; run a new preview');
@@ -151,7 +154,7 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
         await guardScope({ client, held, ...requester, config });
       } catch (error) {
         if (!(error instanceof ScopeGuardError)) throw error;
-        throw new AssignRefused(`Requester ${requester.agentId} in scope ${requester.scopeId} cannot assign target scope ${status.repo}: ${error.message}`, { cause: error });
+        throw new AssignRefused(`Requester ${requester.agentId} in scope ${requester.scopeId} cannot assign target scope ${status.repo}: ${error.message}. Retry from the active steer of ${requester.scopeId}.`, { cause: error });
       }
       await lock(workspaceLockName(status.workspace.id), write);
     });

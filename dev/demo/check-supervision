@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# Checks on a fresh demo daemon that worker reports still arrive after an RPC ended
+# its short-lived daemon handle (Paseo 0.23.0). Set DEMO_PLUGIN to check another state.
+set -euo pipefail
+here=$(cd -- "$(dirname -- "$0")" && pwd -P)
+root=${DEMO_ROOT:-/tmp/factory-demo}
+D="$here/demo"
+
+"$D" setup >/dev/null
+steer=$("$D" paseo ls -a --json | jq -r '.[] | select(.name | test("Steer A")) | .id')
+"$D" paseo send "$steer" --no-wait "Ship CSV export for archived invoices. Split the work between two workers." >/dev/null
+sleep 30
+
+# The first report is sent by the worker's own turn hook. The second one falls into
+# the 20 s debounce window, so only the supervision timer can deliver it.
+reports() { "$D" paseo logs "$steer" | grep -c '\[factory\] ' || true; }
+touch "$root/gate/csv"
+sleep 6
+touch "$root/gate/api"
+sleep 5
+"$D" node "$root/plugin/cli.mjs" status storefront >/dev/null
+sleep 75
+echo "worker reports delivered: $(reports) of 2"
+echo "failed supervision ticks: $("$D" paseo plugin logs workspace-factory | grep -c 'supervise tick failed' || true)"

@@ -3,8 +3,6 @@
 // freshSteer, including the real agent-create executor.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildSteerCreate } from '../plugin/server/core/steer-create.mjs';
 import { validateConfig } from '../plugin/server/core/config.mjs';
@@ -12,6 +10,7 @@ import { switchSteer, freshSteer, steerStatus, agentUsage, writeCheckpoint } fro
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { resolveSteerHolders } from '../plugin/server/core/discovery.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -142,7 +141,7 @@ const fakeGit = () => (cwd, args) => {
   throw new Error(`unexpected git ${args.join(' ')}`);
 };
 
-const LOCK_TMP = mkdtempSync(join(tmpdir(), 'wsf-fresh-'));
+const LOCK_TMP = tempDir('wsf-fresh-');
 const testLock = (name, fn) => withLock(name, fn, { dir: LOCK_TMP });
 
 // ---------------------------------------------------------------- usage

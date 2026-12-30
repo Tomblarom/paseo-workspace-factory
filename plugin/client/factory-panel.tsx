@@ -1,20 +1,17 @@
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
-import { useHosts, useRpc } from "@getpaseo/plugin/client";
-import { Icon, Modal } from "@getpaseo/plugin/client/ui";
+import { useAgents, useHosts, useRpc, useWorkspace } from "@getpaseo/plugin/client";
+import { Icon, Modal, ScrollView, TextInput } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { AccessibilityInfo, findNodeHandle, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
+import { AccessibilityInfo, findNodeHandle, Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
 import type { TextStyle, ViewStyle } from "react-native";
 import {
   factoryApply,
   factoryAssign,
-  factoryAssignPreview,
   factoryCheckpoint,
-  factoryCheckpointPreview,
   factoryCleanup,
   factoryFresh,
-  factoryFreshPreview,
   factoryPlan,
   factoryQuota,
   factoryResume,
@@ -23,9 +20,7 @@ import {
   factoryScopesCandidates,
   factoryStatus,
   factorySteerAdd,
-  factorySteerAddPreview,
   factorySwitch,
-  factorySwitchPreview,
 } from "../shared/factory.js";
 import { factoryHelp } from "../shared/factory-args.js";
 import type {
@@ -35,23 +30,14 @@ import type {
   FactoryResultStore,
   SteerAddPreviewInputs,
 } from "./factory-store.js";
-import { label, record, registrationFailure, registrationPreview, REGISTER_WORKSPACE, UNREGISTERED_WORKSPACE, type FactorySteerFeed } from "./factory-workspace-state.js";
+import { record, registrationFailure, registrationNeedsSettings, registrationPreview, REGISTER_WORKSPACE, type FactorySteerFeed } from "./factory-workspace-state.js";
 import { FactoryWorkspaceActivity } from "./factory-workspace-activity.js";
 import { FactoryWorkspaceResources } from "./factory-workspace-resources.js";
 import { factorySupervisionSettings } from "../shared/settings.js";
 import { useAutosave } from "./settings-autosave.js";
+import { FactoryConfigSections } from "./settings-factory.js";
 import { FactoryWorkspaceStatus } from "./factory-workspace-status.js";
 import { describeFactoryResult, type FactoryResultActions } from "./factory-result-card.js";
-
-export type { FactoryResultActions } from "./factory-result-card.js";
-
-const factoryViews = [
-  { name: "Overview", icon: "LayoutDashboard" },
-  { name: "Steers", icon: "Compass" },
-  { name: "Resources", icon: "Gauge" },
-  { name: "Activity", icon: "Activity" },
-] as const;
-type FactoryView = typeof factoryViews[number]["name"] | "Diagnostics";
 
 function text(value: unknown): string {
   if (value === null || value === undefined) return "-";
@@ -94,25 +80,27 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   const callSteerAdd = useRpc(factorySteerAdd);
   const [repo, setRepo] = useState("");
   const result = useSyncExternalStore(results.subscribe, results.getResult, results.getResult);
-  const [view, setView] = useState<FactoryView>(() => {
-    const needsReview = result?.kind.endsWith("Preview") ||
-      (result?.kind === "plan" && result.plan.plans.some((plan) => plan.ops.length > 0));
-    return needsReview ? "Diagnostics" : "Overview";
-  });
   const setFactoryResult = results.setResult;
-  const lastResult = useRef(result);
-  const scroll = useRef<ScrollView>(null);
+  const scroll = useRef<NativeScrollView>(null);
   const dashboard = useRef<View>(null);
-  const tabHandles = useRef<Partial<Record<FactoryView, View | null>>>({});
-  const [focusedSteerId, setFocusedSteerId] = useState<string | null>(null);
-  const selectView = (next: FactoryView, steerAgentId?: string) => {
-    setFocusedSteerId(next === "Steers" ? steerAgentId ?? null : null);
-    setView(next);
-  };
-  const openView = (next: FactoryView, steerAgentId?: string) => {
-    selectView(next, steerAgentId);
-    if (!steerAgentId) requestAnimationFrame(() => tabHandles.current[next]?.focus());
-  };
+  const diagnosticsContent = useRef<View>(null);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
+  const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
+  const [commandModal, setCommandModal] = useState(false);
+  const [setupSettingsOpen, setSetupSettingsOpen] = useState(false);
+  const lastResult = useRef<FactoryPanelResult | null>(null);
+  const agents = useAgents({
+    hosts: [host.id],
+    where: (agent) => agent.workspaceId === workspaceId && !agent.background,
+    groupBy: (agent) => agent.pendingPermissions.length ? "permission" : agent.status,
+  });
+  const workerPermissions = new Set(agents.find(({ key }) => key === "permission")?.items.map(({ id }) => id));
+  const workspaceRevision = useWorkspace(workspaceId, ({ hostId, metadata }) => hostId === host.id ? JSON.stringify([
+    metadata.wsf, metadata["wsf.checkpoint"], metadata["wsf.workers"],
+  ]) : null);
+  const liveStates = agents.map(({ key, items }) => `${key}:${items.map(({ id }) => id).sort().join(",")}`).sort();
+  const liveSignature = JSON.stringify([workspaceRevision, liveStates]);
   const focusContent = useCallback((element: View) => {
     requestAnimationFrame(() => {
       if (!dashboard.current) return;
@@ -126,15 +114,6 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
       });
     });
   }, [layout.platform]);
-  useEffect(() => {
-    if (result && result !== lastResult.current) {
-      setFocusedSteerId(null);
-      setView("Diagnostics");
-    }
-    lastResult.current = result;
-  }, [result]);
-  useEffect(() => { scroll.current?.scrollTo({ y: 0, animated: false }); }, [view, result]);
-
   const workspaceStatus = useQuery({
     queryKey: ["workspace-factory", "status", host.id, workspaceId],
     queryFn: async () => {
@@ -145,49 +124,47 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
     enabled: !offline,
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
+    refetchInterval: (query) => query.state.data && !query.state.data.unregistered ? 60_000 : false,
     retry: false,
   });
+
+  const { refetch: refetchStatus } = workspaceStatus;
+  const registered = Boolean(workspaceStatus.data && !workspaceStatus.data.unregistered);
+  const previousLiveSignature = useRef(liveSignature);
+  useEffect(() => {
+    if (!registered || offline || liveSignature === previousLiveSignature.current) return;
+    previousLiveSignature.current = liveSignature;
+    // Coalesce the agent and workspace updates for the same turn.
+    const timer = setTimeout(() => { void refetchStatus(); }, 750);
+    return () => clearTimeout(timer);
+  }, [liveSignature, offline, refetchStatus, registered]);
+
+  useEffect(() => {
+    if (!result || (!workspaceStatus.data && !workspaceStatus.error) || result === lastResult.current) return;
+    lastResult.current = result;
+    if (registered) {
+      setDiagnosticsOpen(true);
+      requestAnimationFrame(() => {
+        if (diagnosticsContent.current) focusContent(diagnosticsContent.current);
+      });
+    } else {
+      setCommandModal(true);
+    }
+  }, [focusContent, registered, result, workspaceStatus.data, workspaceStatus.error]);
 
   const styles = useMemo(
     () => ({
       screen: {
         flex: 1,
-        gap: layout.compact ? 8 : 12,
         backgroundColor: theme.colors.surface0,
       },
       dashboard: {
         alignSelf: "center" as const,
         width: "100%" as const,
-        maxWidth: 1100,
-        padding: layout.compact ? 12 : 22,
+        maxWidth: 820,
+        padding: layout.compact ? 12 : 24,
         gap: layout.compact ? 10 : 14,
       },
-      header: {
-        flexDirection: "row" as const,
-        alignItems: "center" as const,
-        justifyContent: "space-between" as const,
-        gap: 8,
-      },
-      navigation: {
-        flexDirection: "row" as const,
-        flexWrap: "wrap" as const,
-        gap: layout.compact ? 2 : 10,
-        borderBottomColor: theme.colors.border,
-        borderBottomWidth: 1,
-      },
-      viewButton: {
-        flexDirection: "row" as const,
-        alignItems: "center" as const,
-        justifyContent: "center" as const,
-        paddingHorizontal: layout.compact ? 7 : 12,
-        minHeight: 42,
-        gap: 6,
-        borderBottomWidth: 2,
-        borderBottomColor: "transparent",
-      },
-      selectedView: { borderBottomColor: theme.colors.accent },
-      viewLabel: { color: theme.colors.foregroundMuted, fontSize: 13, fontWeight: "500" as const },
-      selectedViewLabel: { color: theme.colors.foreground, fontWeight: "600" as const },
       label: { color: theme.colors.foregroundMuted, fontSize: 13 },
       body: { color: theme.colors.foreground, fontSize: 14 },
       hash: { color: theme.colors.foreground, fontSize: 14 },
@@ -255,10 +232,11 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   const registration = useMutation({
     mutationFn: async () => registrationPreview(await callPlan({ workspaceId, registerWorkspace: true }), workspaceId),
     onSuccess: (preview) => {
-      if (preview.status === "blocked") fail(preview.message);
       if (preview.status === "registered") void workspaceStatus.refetch();
     },
-    onError: (error) => fail(registrationFailure(error, "preview")),
+    onError: (error) => {
+      if (registrationNeedsSettings(error)) setSetupSettingsOpen(true);
+    },
   });
   const confirmRegistration = useMutation({
     mutationFn: async (hash: string) => {
@@ -266,14 +244,12 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
       const outcome = Array.isArray(report) && report.length === 1 ? record(report[0]) : undefined;
       return outcome?.status === "complete" ? null : registrationFailure(outcome?.error, "apply");
     },
-    onSuccess: (problem) => {
+    onSuccess: () => {
       registration.reset();
-      if (problem) fail(problem);
       void workspaceStatus.refetch();
     },
-    onError: (error) => {
+    onError: () => {
       registration.reset();
-      fail(registrationFailure(error, "apply"));
       void workspaceStatus.refetch();
     },
   });
@@ -496,25 +472,27 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
     });
   };
 
-  const tools = view === "Diagnostics" ? (
+  const resultActions = {
+    busy,
+    apply: (hash: string) => applyMutation.mutate(hash),
+    confirmCheckpoint,
+    confirmSwitch,
+    confirmResume,
+    confirmFresh,
+    confirmAssign,
+    confirmSteerAdd,
+  };
+  const resultCard = result ? describeFactoryResult(result, resultActions) : null;
+  const pauseDisabled = offline || paused === undefined || pauseAction.isPending;
+  const setupError = registration.data?.status === "blocked" ? registration.data.message
+    : registration.error ? registrationFailure(registration.error, "preview")
+      : confirmRegistration.error ? registrationFailure(confirmRegistration.error, "apply")
+        : confirmRegistration.data ?? null;
+  const sectionProps = { theme, styles };
+  const resourcesProps = { workspaceId, layout, host, offline, styles };
+
+  const commands = (
     <>
-      {busy ? <Text style={styles.label}>Working…</Text> : null}
-      {result ? (
-        <ResultView
-          result={result}
-          styles={styles}
-          actions={{
-            busy,
-            apply: (hash: string) => applyMutation.mutate(hash),
-            confirmCheckpoint,
-            confirmSwitch,
-            confirmResume,
-            confirmFresh,
-            confirmAssign,
-            confirmSteerAdd,
-          }}
-        />
-      ) : null}
       <Text accessibilityRole="header" style={styles.body}>Commands</Text>
       <Text style={styles.label}>
         Project (optional): owner/repo, scope id, workspace id (wks_…) or folder path. Leave empty for
@@ -608,73 +586,12 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
         </Pressable>
       </View>
     </>
-  ) : null;
+  );
 
   return (
     <ScrollView ref={scroll} style={styles.screen}>
       <View ref={dashboard} collapsable={false} testID="factory-dashboard" style={styles.dashboard}>
-      <View style={styles.header}>
-        <View style={styles.row}>
-          <Icon name="Factory" size={18} color={theme.colors.foregroundMuted} />
-          <Text style={[styles.body, { fontWeight: "600" }]}>Workspace Factory</Text>
-        </View>
-        <View style={styles.row}>
-          <Pressable accessibilityRole="button" accessibilityLabel={paused ? "Resume Factory" : "Pause Factory"}
-            disabled={offline || paused === undefined || pauseAction.isPending}
-            accessibilityState={{ disabled: offline || paused === undefined || pauseAction.isPending, busy: pauseAction.isPending }}
-            onPress={() => pauseAction.mutate(!paused)}
-            style={({ pressed }) => [{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 38,
-              paddingHorizontal: 8, borderRadius: 6, opacity: offline || paused === undefined ? 0.6 : 1 },
-              (pressed || paused) && { backgroundColor: theme.colors.surface2 }]}>
-            <Icon name={paused ? "Play" : "Pause"} size={15} color={theme.colors.foregroundMuted} />
-            <Text style={styles.label}>{paused ? "Resume Factory" : "Pause Factory"}</Text>
-          </Pressable>
-          <Pressable accessibilityRole="button" accessibilityLabel="Diagnostics" aria-expanded={view === "Diagnostics"}
-            style={({ pressed }) => [{ flexDirection: "row", alignItems: "center", gap: 6, minHeight: 38,
-              borderRadius: 6, paddingHorizontal: 8 }, (pressed || view === "Diagnostics") && { backgroundColor: theme.colors.surface2 }]}
-            onPress={() => selectView(view === "Diagnostics" ? "Overview" : "Diagnostics")}>
-            <Icon name="Terminal" size={15} color={theme.colors.foregroundMuted} />
-            {!layout.compact ? <Text style={styles.label}>Diagnostics</Text> : null}
-          </Pressable>
-        </View>
-      </View>
-      {supervisionErrors.pause ? <Text accessibilityRole="alert" style={styles.error}>{supervisionErrors.pause}</Text> : null}
-      <View accessibilityRole="tablist" style={styles.navigation}>
-        {factoryViews.map(({ name, icon }, index) => (
-          <Pressable
-            key={name}
-            ref={(handle) => { tabHandles.current[name] = handle; }}
-            accessibilityRole="tab"
-            aria-selected={view === name}
-            {...(layout.platform === "web" ? {
-              tabIndex: view === name || (view === "Diagnostics" && index === 0) ? 0 : -1,
-              onKeyDown: (event: { key: string; preventDefault(): void }) => {
-                const next = event.key === "Home" ? 0 : event.key === "End" ? factoryViews.length - 1
-                  : event.key === "ArrowLeft" ? (index + factoryViews.length - 1) % factoryViews.length
-                    : event.key === "ArrowRight" ? (index + 1) % factoryViews.length : null;
-                if (next === null) return;
-                event.preventDefault();
-                const target = factoryViews[next].name;
-                selectView(target);
-                tabHandles.current[target]?.focus();
-              },
-            } : {})}
-            style={({ pressed }) => [styles.viewButton, view === name && styles.selectedView,
-              pressed && { backgroundColor: theme.colors.surface1 }]}
-            onPress={() => selectView(name)}
-          >
-            {!layout.compact ? <Icon name={icon} size={15} color={view === name ? theme.colors.accent : theme.colors.foregroundMuted} /> : null}
-            <Text style={[styles.viewLabel, view === name && styles.selectedViewLabel]}>{name}</Text>
-          </Pressable>
-        ))}
-      </View>
-      {view === "Resources" ? (
-        <FactoryWorkspaceResources workspaceId={workspaceId} layout={layout} host={host} offline={offline} styles={styles} />
-      ) : view === "Activity" ? (
-        <FactoryWorkspaceActivity workspaceId={workspaceId} layout={layout} host={host} offline={offline} styles={styles} navigation={props.navigation} />
-      ) : view !== "Diagnostics" ? (
         <FactoryWorkspaceStatus
-          view={view}
           workspaceId={workspaceId}
           layout={layout}
           host={host}
@@ -687,34 +604,117 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
           statusError={workspaceStatus.error}
           statusFetching={workspaceStatus.isFetching}
           offline={offline}
-          refresh={() => { void workspaceStatus.refetch(); }}
-          setup={() => registration.mutate()}
-          setupBusy={busy}
-          openView={openView}
-          focusedSteerId={focusedSteerId}
+          refresh={() => { void refetchStatus(); }}
+          setup={() => { confirmRegistration.reset(); registration.mutate(); }}
+          setupBusy={registration.isPending || confirmRegistration.isPending}
+          setupError={setupError}
+          paused={!offline && paused === true}
+          resumeFactory={() => pauseAction.mutate(false)}
+          resumeFactoryDisabled={pauseDisabled}
+          confirmation={resultCard?.confirmation ? resultCard.title : undefined}
+          reviewConfirmation={() => {
+            setDiagnosticsOpen(true);
+            requestAnimationFrame(() => {
+              if (diagnosticsContent.current) focusContent(diagnosticsContent.current);
+            });
+          }}
+          workerPermissions={workerPermissions}
           focusContent={focusContent}
         />
-      ) : tools}
-      {registrationReview ? (
-        <Modal open title={REGISTER_WORKSPACE} onOpenChange={(open) => {
-          if (!open && !confirmRegistration.isPending) registration.reset();
-        }}>
-          <Modal.Content contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingBottom: 12 }}>
-            {registrationReview.changes.map((change) => <Text key={change} style={styles.body}>{change}</Text>)}
-            <View style={styles.row}>
-              <Pressable accessibilityRole="button" style={styles.button}
-                disabled={offline || confirmRegistration.isPending}
-                onPress={() => confirmRegistration.mutate(registrationReview.hash)}>
-                <Text style={styles.buttonText}>{confirmRegistration.isPending ? "Registering…" : "Confirm registration"}</Text>
-              </Pressable>
-              <Pressable accessibilityRole="button" style={{ padding: 10 }} disabled={confirmRegistration.isPending}
-                onPress={() => registration.reset()}><Text style={styles.body}>Cancel</Text></Pressable>
-            </View>
-          </Modal.Content>
-        </Modal>
-      ) : null}
+        {supervisionErrors.pause ? <Text accessibilityRole="alert" style={styles.error}>{supervisionErrors.pause}</Text> : null}
+        {registered ? (
+          <View style={[styles.card, { padding: 0, gap: 0, borderRadius: 12 }]}>
+            <Disclosure {...sectionProps} title="Usage" icon="Gauge" open={usageOpen} toggle={() => setUsageOpen(!usageOpen)}>
+              <FactoryWorkspaceResources {...resourcesProps} view="usage" />
+            </Disclosure>
+            <Disclosure {...sectionProps} title="Activity" icon="Activity" open={activityOpen} toggle={() => setActivityOpen(!activityOpen)}>
+              <FactoryWorkspaceActivity {...resourcesProps} navigation={props.navigation} />
+            </Disclosure>
+            <Disclosure {...sectionProps} title="Diagnostics" icon="Terminal" open={diagnosticsOpen} toggle={() => setDiagnosticsOpen(!diagnosticsOpen)} last>
+              <View ref={diagnosticsContent} collapsable={false} {...(layout.platform === "web" ? { tabIndex: -1 as const } : {})}
+                style={{ gap: 10 }}>
+                {busy ? <Text style={styles.label}>Working…</Text> : null}
+                {result ? <ResultView result={result} styles={styles} actions={resultActions} /> : null}
+                <View style={styles.row}>
+                  <Pressable accessibilityRole="button" accessibilityLabel="Refresh workspace status"
+                    disabled={offline || workspaceStatus.isFetching} onPress={() => { void refetchStatus(); }} style={styles.button}>
+                    <Text style={styles.buttonText}>{workspaceStatus.isFetching ? "Checking…" : "Refresh workspace status"}</Text>
+                  </Pressable>
+                  <Pressable accessibilityRole="button" disabled={pauseDisabled} accessibilityState={{ busy: pauseAction.isPending }}
+                    onPress={() => pauseAction.mutate(!paused)} style={styles.button}>
+                    <Text style={styles.buttonText}>{paused ? "Resume Factory" : "Pause Factory"}</Text>
+                  </Pressable>
+                </View>
+                <FactoryWorkspaceResources {...resourcesProps} view="diagnostics" />
+                {commands}
+              </View>
+            </Disclosure>
+          </View>
+        ) : null}
+        {commandModal && !registered && result ? (
+          <Modal open title="Diagnostics" onOpenChange={setCommandModal}>
+            <Modal.Content>
+              <ResultView result={result} styles={styles} actions={resultActions} />
+            </Modal.Content>
+          </Modal>
+        ) : null}
+        {setupSettingsOpen ? (
+          <Modal open title="Configure Workspace Factory" onOpenChange={setSetupSettingsOpen}>
+            <Modal.Content>
+              <Text style={styles.body}>Set up this host and choose a model for your steer. Your settings save as you go.</Text>
+              <FactoryConfigSections theme={theme} layout={layout} onContinueSetup={() => {
+                setSetupSettingsOpen(false);
+                registration.mutate();
+              }} />
+            </Modal.Content>
+          </Modal>
+        ) : null}
+        {registrationReview ? (
+          <Modal open title={REGISTER_WORKSPACE} onOpenChange={(open) => {
+            if (!open && !confirmRegistration.isPending) registration.reset();
+          }}>
+            <Modal.Content contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingBottom: 12 }}>
+              {registrationReview.changes.map((change) => <Text key={change} style={styles.body}>{change}</Text>)}
+              <View style={styles.row}>
+                <Pressable accessibilityRole="button" style={styles.button}
+                  disabled={offline || confirmRegistration.isPending}
+                  onPress={() => confirmRegistration.mutate(registrationReview.hash)}>
+                  <Text style={styles.buttonText}>{confirmRegistration.isPending ? "Registering…" : "Confirm registration"}</Text>
+                </Pressable>
+                <Pressable accessibilityRole="button" style={{ padding: 10 }} disabled={confirmRegistration.isPending}
+                  onPress={() => registration.reset()}><Text style={styles.body}>Cancel</Text></Pressable>
+              </View>
+            </Modal.Content>
+          </Modal>
+        ) : null}
       </View>
     </ScrollView>
+  );
+}
+
+function Disclosure({ theme, styles, title, icon, open, toggle, last, children }: {
+  theme: PluginWorkspacePanelProps["theme"];
+  styles: FactoryResultStyles;
+  title: string;
+  icon: string;
+  open: boolean;
+  toggle: () => void;
+  last?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <View style={!last && { borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
+      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} onPress={toggle}
+        style={({ pressed }) => ({
+          minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderRadius: 10,
+          backgroundColor: pressed ? theme.colors.surface2 : "transparent",
+        })}>
+        <Icon name={icon} size={16} color={theme.colors.foregroundMuted} />
+        <Text style={[styles.body, { flex: 1, fontWeight: "600" }]}>{title}</Text>
+        <Icon name={open ? "ChevronDown" : "ChevronRight"} size={16} color={theme.colors.foregroundMuted} />
+      </Pressable>
+      {open ? <View style={{ padding: 12, gap: 8 }}>{children}</View> : null}
+    </View>
   );
 }
 

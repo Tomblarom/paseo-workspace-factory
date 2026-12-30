@@ -2,7 +2,7 @@
 // account-switch tab carries `zerosub.continued-from=<originId>` (stable
 // source id, no copied labels) and/or a `zerosub-switch` timeline row with
 // `continuedIn`; the factory moves role/slot to the live tab itself
-// (kapybara-org/zerosub#119). Never touches live agents or RPC: all state
+// (example-org/zerosub#119). Never touches live agents or RPC: all state
 // below is built by hand.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';

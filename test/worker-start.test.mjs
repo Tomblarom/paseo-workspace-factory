@@ -4,6 +4,8 @@ import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.m
 import { WORKER_ROLE_PROMPT } from '../plugin/server/core/role-prompts.mjs';
 import { startScopedWorker } from '../plugin/server/core/workers.mjs';
 import { createExecutors } from '../plugin/server/core/apply.mjs';
+import { WORKERS_KEY } from '../plugin/server/core/supervision.mjs';
+import { BRIEF_BUDGET, buildResumeBrief } from '../plugin/server/core/steer.mjs';
 
 function setup() {
   const workspaceId = 'wks_example';
@@ -11,8 +13,10 @@ function setup() {
   const parentId = 'example-steer';
   const state = { activeSteer: 'B', epoch: 3, scope: { id: scope } };
   const requests = [];
+  const metadata = { [METADATA_KEY]: state };
   const workspace = {
-    refresh: async () => ({ metadata: { [METADATA_KEY]: state } }),
+    refresh: async () => ({ metadata }),
+    setMetadata: async (patch) => Object.assign(metadata, structuredClone(patch)),
     agents: {
       create: async (request) => {
         requests.push(request);
@@ -24,7 +28,7 @@ function setup() {
     },
   };
   return {
-    requests, state,
+    requests, state, metadata,
     options: {
       client: { workspaces: { ref: () => workspace }, agents: { list: async () => ({ entries: [{ id: parentId, title: 'Steer B', workspaceId, labels: { [LABEL.scope]: scope, [LABEL.role]: 'steer', [LABEL.slot]: 'B' } }], pageInfo: { hasMore: false } }) } },
       status: { state: structuredClone(state), workspace: { id: workspaceId }, repo: scope,
@@ -90,4 +94,49 @@ test('worker start requires the active steer and rejects a stale epoch', async (
   state.epoch++;
   await assert.rejects(startScopedWorker({ ...options, apply: true }), /changed since discovery/);
   assert.deepEqual(requests, []);
+});
+
+test('worker start keeps the full assignment for a resume with no opening turn in the timeline', async () => {
+  const { options, metadata } = setup();
+  const task = [
+    'Inspect synthetic import failures.',
+    '```text', 'CHECKPOINT', 'task: Example input', '```',
+    `${'Details for reproduction. '.repeat(30)}Expected output: one report.`,
+  ].join('\n');
+  const { agentId } = await startScopedWorker({ ...options, prompt: task, apply: true });
+  const worker = metadata[WORKERS_KEY][agentId];
+  assert.equal(worker.task, task);
+  const brief = buildResumeBrief({
+    ...options.status,
+    workers: [{ id: agentId, title: options.title, owner: 'B' }],
+    openWorkers: [{ id: agentId, ...worker }],
+  }, { agentId });
+  assert.match(brief, /^> task: Example input$/m);
+  assert.match(brief, /Expected output: one report\./);
+  assert.equal(brief.match(/^CHECKPOINT$/gm).length, 1);
+});
+
+test('a 100,000-character worker assignment is an excerpt in the bounded resume brief', async () => {
+  const { options, metadata, requests } = setup();
+  const intro = 'Inspect the imports.\n';
+  const end = '\nFinal requirement: report it.';
+  const task = intro + 'Verify the build.\n'.repeat(6000).slice(0, 100_000 - intro.length - end.length) + end;
+  const { agentId } = await startScopedWorker({ ...options, prompt: task, apply: true });
+  assert.ok(requests[0].prompt.startsWith(task));
+  const worker = metadata[WORKERS_KEY][agentId];
+  assert.equal(worker.task, task);
+  const brief = buildResumeBrief({
+    ...options.status,
+    workers: [{ id: agentId, title: options.title, owner: 'B' }],
+    openWorkers: [{ id: agentId, ...worker }],
+  }, {
+    agentId,
+    workerLastAnswer: 'CHECKPOINT\ntask: Inspect imports\ntests: smoke passed\nnext: Rerun E2E',
+  });
+  assert.ok(brief.length <= BRIEF_BUDGET, `brief length: ${brief.length}`);
+  assert.match(brief, /Task \(excerpt\): Inspect the imports\./);
+  assert.match(brief, /^> Verify the build\.$/m);
+  assert.doesNotMatch(brief, /Final requirement/);
+  assert.match(brief, /See the worker register/);
+  assert.match(brief, /^next: Rerun E2E$/m);
 });

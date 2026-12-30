@@ -18,7 +18,7 @@ export { DRAIN_GRACE_MS, isDrainMarkerActive };
 const BUSY = new Set(['running', 'initializing']);
 
 export const DRAIN_DEFAULT_TIMEOUT_MS = 10 * 60_000;
-export const DRAIN_POLL_MS = 2000;
+const DRAIN_POLL_MS = 2000;
 export const DRAIN_KEY = `${METADATA_KEY}.drain`;
 
 /** Builds the `wsf.drain` marker drain stores while it waits ({ startedAt, timeoutAt, pid }). */

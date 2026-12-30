@@ -34,12 +34,12 @@ export function hasSteerBrief(agent, entry) {
 }
 
 /** Stored bounds from the data model: entries are clipped, never rejected. */
-export const NOTE_MAX = 1500;
-export const EXCERPT_MAX = 1500;
-export const ERROR_MAX = 300;
+const NOTE_MAX = 1500;
+const EXCERPT_MAX = 1500;
+const ERROR_MAX = 300;
 const FRESH_HINT_REASON_MAX = 300;
 /** Settings baseline ids (provider/model/thinking/speed/session) are clipped, never rejected. */
-export const SETTINGS_ID_MAX = 200;
+const SETTINGS_ID_MAX = 200;
 
 export function clipText(value, max) {
   if (typeof value !== 'string') return value;
@@ -98,18 +98,6 @@ export function buildSettingsBaseline({ provider = null, model = null, thinking 
     turnId: clean(turnId),
     at: stamp,
   };
-}
-
-/**
- * True when the stored baseline is comparable to the live session: both
- * carry the same non-empty session id. A session change (reopen, clear,
- * rewind) or a missing baseline is Unknown, never a warning.
- */
-export function isComparableBaseline(baseline, liveSessionId) {
-  const stored = baseline?.sessionId;
-  if (typeof stored !== 'string' || !stored) return false;
-  if (typeof liveSessionId !== 'string' || !liveSessionId) return false;
-  return stored === liveSessionId;
 }
 
 /**
@@ -183,6 +171,7 @@ export function isOpenTurnBeforeRestart(entry, daemonStartedAt) {
  * Builds one restart interrupted record (P1 daemon-restart, P3
  * planned-restart) in the C2 shape plus the reason. Bounds are clipped, never
  * rejected. Outcome defaults to canceled: the turn never completed.
+ * @param {{ at: string, reason: string, error?: string | null, excerpt?: string | null, git?: { branch: string, sha: string, changes: number } | null, outcome?: string }} options
  */
 export function buildRestartInterrupted({ at, reason, error = null, excerpt = null, git = null, outcome = 'canceled' }) {
   return {

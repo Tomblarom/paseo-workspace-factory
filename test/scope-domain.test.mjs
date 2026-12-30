@@ -14,7 +14,7 @@ import { createRunner } from '../plugin/server/core/factory.mjs';
 import { applyPlans, createExecutors, createAuthorization } from '../plugin/server/core/apply.mjs';
 import { ASSIGNMENT_KEY, assignScope, buildAssignment } from '../plugin/server/core/assign.mjs';
 import { steerStatus, buildResumeBrief, CHECKPOINT_KEY } from '../plugin/server/core/steer.mjs';
-import { scopeRows, formatScopeRows } from '../plugin/server/core/scopes-view.mjs';
+import { scopeRows } from '../plugin/server/core/scopes-view.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
 
 const CONFIG = {
@@ -356,15 +356,9 @@ test('scopes groups domains with children, tags and inboxes', () => {
   assert.deepEqual(team.children, ['web']);
   assert.deepEqual(team.inbox, ['web: domain:needs-api']);
   const hub = rows.find((r) => r.id === 'hub');
+  assert.deepEqual(web.checkpoint.escalations, ['hub:needs-release']);
   assert.deepEqual(hub.inbox, ['web: hub:needs-release']);
-  const text = formatScopeRows(rows);
-  const lines = text.split('\n');
-  assert.deepEqual(lines.map((l) => l.split(' [')[0]), ['hub', 'team-a', 'web', 'other']);
-  assert.match(lines[2], /domain team-a/);
-  assert.match(lines[1], /domain \(1 children\)/);
-  assert.match(lines[2], /domain: domain:needs-api/);
-  assert.match(lines[1], /inbox: web: domain:needs-api/);
-  assert.match(lines[0], /inbox: web: hub:needs-release/);
+
 });
 
 test('status and resume brief show the domain and open domain items', async () => {
@@ -417,7 +411,7 @@ test('sequential enrollment: domain first, then the child with --domain (K13: on
   assert.equal(scopes.find((s) => s.id === 'web').domain, 'team-a');
   const state = { workspaces: world.workspaces, agents: world.agents, projects: world.projects };
   assert.deepEqual(scopeRows(state).find((r) => r.id === 'team-a').children, ['web']);
-  assert.match(formatScopeRows(scopeRows(state)), /web \[dir\][^\n]*domain team-a/);
+  assert.equal(scopeRows(state).find((r) => r.id === 'web').domain, 'team-a');
   const [childDiscovery] = await runner.discoverAll([{ local: '/p/web' }]);
   assert.equal(steerStatus(childDiscovery).domain, 'team-a');
 });
@@ -446,10 +440,7 @@ test('scopes and status show the domain for multiple live workspaces of a scope'
   provisionDir(world, { path: '/p/moved', id: 'web', domain: 'team-a', epoch: 1 });
   const state = { workspaces: world.workspaces, agents: world.agents, projects: world.projects };
   const rows = scopeRows(state);
-  assert.equal(rows.filter((r) => r.id === 'web').length, 2);
-  const lines = formatScopeRows(rows).split('\n').filter((l) => l.startsWith('web '));
-  assert.equal(lines.length, 2, 'both live workspace rows print');
-  assert.ok(lines.every((l) => l.includes('domain team-a')), lines.join('\n'));
+  assert.deepEqual(rows.filter((r) => r.id === 'web').map((r) => r.domain), ['team-a', 'team-a']);
   const runner = runnerFor(world);
   const [fresh] = await runner.discoverAll([{ local: '/p/moved' }]);
   assert.equal(steerStatus(fresh).domain, 'team-a');

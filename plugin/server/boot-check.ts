@@ -15,14 +15,16 @@ import {
   isOpenTurnBeforeRestart,
 } from "./core/agent-state.mjs";
 import { isAdvisorSteer } from "./core/config.mjs";
-import { factoryIdentity, isStaleOpenTurn } from "../shared/auto-checkpoint.js";
+import { factoryIdentity, isStaleOpenTurn, openTurnOf } from "../shared/auto-checkpoint.js";
 import { RESUME_CLEAR_DEFAULTS, bootResumeReason } from "../shared/idle-cleanup.js";
 import { continuedFromId, resolveFactoryLabels, resolveContinuations } from "./core/zerosub.mjs";
+import { readWorkers } from "./core/supervision.mjs";
+import { isExplicitScopeWorker } from "./worker-wakes.js";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 const AGENTS_KEY = `${METADATA_KEY}.agents`;
 
-export interface BootMark {
+interface BootMark {
   agentId: string;
   scopeId: string;
   workspaceId: string;
@@ -30,7 +32,7 @@ export interface BootMark {
   cause?: "interrupted" | "closed";
 }
 
-export interface BootCheckDeps {
+interface BootCheckDeps {
   getDaemonStartedAt?: () => Promise<string | null> | string | null;
   daemonBootProgress?: { load(): unknown; save(state: { daemonStartedAt: string }): void };
   now?: () => string;
@@ -62,8 +64,10 @@ export function daemonBootProgress(stateDir = runtime().stateDir) {
   };
 }
 
-async function healReloadOpenTurns(paseo: any, scopes: any[], agents: any[], nowMs: number, takeLock: NonNullable<BootCheckDeps["lock"]>) {
+async function healReloadOpenTurns(paseo: any, scopes: any[], agents: any[], at: string,
+  takeLock: NonNullable<BootCheckDeps["lock"]>, marked: BootMark[]) {
   const agentsById = new Map(agents.map((agent) => [agent.id, agent]));
+  const nowMs = Date.parse(at);
   const stale = (agent: any, entry: any) => agent && !agent.archivedAt &&
     ((entry?.openTurnId && entry.openTurnId === entry.lastTurnId && !agent.activeTurn &&
         agent.status !== "running" && agent.status !== "initializing") ||
@@ -74,7 +78,10 @@ async function healReloadOpenTurns(paseo: any, scopes: any[], agents: any[], now
     if (!candidates.length) continue;
     await retryOnLockBusy(() => takeLock(scope.workspaceId, async (held) => {
       const workspace = paseo.workspaces.ref(scope.workspaceId);
-      const entries = { ...(await workspace.refresh())?.metadata?.[AGENTS_KEY] };
+      const metadata = (await workspace.refresh())?.metadata ?? {};
+      const entries = { ...metadata[AGENTS_KEY] };
+      const workers = readWorkers(metadata);
+      const interrupted: BootMark[] = [];
       let changed = false;
       for (const id of candidates) {
         const entry = entries[id];
@@ -82,11 +89,23 @@ async function healReloadOpenTurns(paseo: any, scopes: any[], agents: any[], now
         const live = (await paseo.agents.ref(id).refresh())?.agent;
         if (!stale(live, entry)) continue;
         entries[id] = { ...entry, openTurnId: null, turnStartedAt: null };
+        // A supervisor restart can retain startedAt. A closed worker with an
+        // unmatched turn marker still needs the normal post-boot wake.
+        const turnId = openTurnOf(entry);
+        if (turnId && live.status === "closed" && !live.activeTurn && isExplicitScopeWorker(live, scope.id) &&
+            workers[id]?.state === "running" && !workers[id].retired) {
+          entries[id] = {
+            ...entries[id], lastTurnId: turnId, lastTurnEndedAt: at, outcome: "canceled",
+            interrupted: buildRestartInterrupted({ at, reason: "daemon-restart", error: "Worker closed before its turn outcome was recorded" }),
+          };
+          interrupted.push({ agentId: id, scopeId: scope.id, workspaceId: scope.workspaceId, cause: "interrupted" });
+        }
         changed = true;
       }
       if (changed) {
         held.verify();
         await workspace.setMetadata({ [AGENTS_KEY]: entries });
+        marked.push(...interrupted);
       }
     }));
   }
@@ -122,13 +141,13 @@ function restartAction(entry: unknown, metadata: Record<string, unknown>, daemon
  * Parses `paseo daemon status --json` output: field `startedAt` (Paseo 0.16.2).
  * Returns null when the output has no usable startedAt.
  */
-export function parseDaemonStartedAt(output: string): string | null {
+function parseDaemonStartedAt(output: string): string | null {
   const status = output.trim() ? (JSON.parse(output) as { startedAt?: unknown } | null) : null;
   const startedAt = status?.startedAt;
   return typeof startedAt === "string" && startedAt ? startedAt : null;
 }
 
-export type DaemonStatusRunner = (binary: string, args: string[]) => string;
+type DaemonStatusRunner = (binary: string, args: string[]) => string;
 
 /**
  * Daemon start time from `paseo daemon status --json`. Deliberately run
@@ -280,7 +299,7 @@ export async function runBootCheck({
     return marked;
   }
   if (asRecord(daemonBootProgress?.load())?.daemonStartedAt === daemonStartedAt) {
-    await healReloadOpenTurns(paseo, scopes, state.agents ?? [], Date.parse(nowFn()), takeLock);
+    await healReloadOpenTurns(paseo, scopes, state.agents ?? [], nowFn(), takeLock, marked);
     return marked;
   }
 
@@ -451,13 +470,7 @@ export async function runBootCheck({
           if (item.resumeWhenClosed) flagResume(item.agentId, item.role);
           continue;
         }
-        const interrupted = (buildRestartInterrupted as unknown as (args: {
-          at: string;
-          reason: string;
-          error: string;
-          excerpt: string | null;
-          git: { branch: string; sha: string; changes: number } | null;
-        }) => Record<string, unknown>)({
+        const interrupted = buildRestartInterrupted({
           at,
           reason: "daemon-restart",
           error: "daemon restarted during turn",
@@ -531,10 +544,8 @@ let checking = false;
 const bootMarks: BootMark[] = [];
 
 /**
- * Runs the boot check once per plugin process. The server entry receives no
- * PaseoApi of its own, so index.server.ts calls this on the first available
- * handle (first turn, RPC, or subscription) — effectively at plugin start,
- * before any new turn is recorded. Null means the check still needs to finish.
+ * Runs the boot check once per plugin process using the server's daemon
+ * handle. Null means the check still needs to finish.
  */
 export async function ensureBootChecked(paseo: any, deps: BootCheckDeps = {}): Promise<BootMark[] | null> {
   if (checked) return [];

@@ -2,26 +2,57 @@
 const HEADER = /^\s*(?:#{1,6}\s*)?(?:\*\*|__)?`*\s*CHECKPOINT\s*:?\s*`*(?:\*\*|__)?\s*$/i;
 const FIELD = /^\s*(?:[-*+]\s+)?(?:\*\*|__|`)?([a-z][\w-]*(?:[ \t]+[\w-]+)*)\s*(?:(?:\*\*|__|`)\s*:|:(?:\*\*|__|`)?)\s*(.*)$/i;
 const CANONICAL_FIELD = /^\s*[-*]?\s*(task|goal|tests|blockers|next|status|workers)\s*:\s*(.*)$/i;
+const LIST_ITEM = /^\s*(?:[-*+]\s+|\d+[.)]\s+)(.+)$/;
 const FIELD_NAMES = new Set(['task', 'goal', 'tests', 'blockers', 'next', 'status']);
 const FENCE = /^\s*(`{3,}|~{3,})(.*)$/;
 const NONE = /^(keine?|none|n\/a|[-–—])\.?$/i;
 const normalize = (value) => String(value ?? '').trim().replace(/\s+/g, ' ');
 
+function optionalValue(input) {
+  const value = normalize(input).replace(/^(?:\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`)$/, (_, a, b, c) => a ?? b ?? c);
+  return value && !NONE.test(value) ? value : null;
+}
+
 function readFields(lines, start, end, { requireAll = false, fenced = false, canonical = false } = {}) {
   const fields = Object.create(null);
+  const items = { tests: [], blockers: [] };
   let current = null;
+  let fieldIndent = 0;
+  let fieldBulletIndent = -1;
   let lastField = start - 1;
   let blank = false;
   for (let i = start; i < end; i += 1) {
     const line = lines[i].trimEnd();
     if (FENCE.test(line) || HEADER.test(line)) break;
-    const rawMatch = line.match(canonical ? CANONICAL_FIELD : FIELD);
+    const field = line.match(FIELD);
+    const name = field?.[1].toLowerCase();
+    const rawMatch = canonical ? line.match(CANONICAL_FIELD) : field;
     const match = rawMatch && (canonical || !current || FIELD_NAMES.has(rawMatch[1].toLowerCase()) || !/^(?:\t|  )/.test(line))
       ? rawMatch : null;
-    if (match) {
+    const list = current === 'tests' || current === 'blockers' ? items[current] : null;
+    // The final form accepts adjacent bullets under a bare field and nested
+    // bullets under a bulleted field. Detached bullets cannot extend the field.
+    const indent = line.length - line.trimStart().length;
+    const bullet = list && line.match(LIST_ITEM);
+    const item = bullet && name !== 'workers' && !FIELD_NAMES.has(name) &&
+      (!canonical || (!blank && indent >= fieldIndent && indent > fieldBulletIndent)) &&
+      (indent > fieldBulletIndent || !field || !optionalValue(fields[current]) || list.length ||
+        (current === 'blockers' && /^(user|domain|hub|steer|review)$/.test(name)));
+    if (item) {
+      list.push(bullet[1]);
+      lastField = i;
+    } else if (list?.length && !match && /^\s+\S/.test(line) &&
+        (!canonical || (!blank && !bullet && indent > fieldIndent))) {
+      list[list.length - 1] += ' ' + line.trim();
+      lastField = i;
+    } else if (match) {
       current = match[1].toLowerCase();
-      if (FIELD_NAMES.has(current)) fields[current] = match[2];
-      else if ((canonical || (requireAll && lastField < start)) && current !== 'workers') return null;
+      fieldIndent = indent;
+      fieldBulletIndent = LIST_ITEM.test(line) ? indent : -1;
+      if (FIELD_NAMES.has(current)) {
+        fields[current] = match[2];
+        if (current === 'tests' || current === 'blockers') items[current] = [];
+      } else if ((canonical || (requireAll && lastField < start)) && current !== 'workers') return null;
       lastField = i;
     } else if (line) {
       if (canonical || (!current && requireAll)) return null;
@@ -33,16 +64,9 @@ function readFields(lines, start, end, { requireAll = false, fenced = false, can
   }
   const task = normalize(fields.task);
   if (!task || (requireAll && ['tests', 'blockers', 'next'].some((key) => fields[key] === undefined))) return null;
-  const optional = (key) => {
-    const value = normalize(fields[key]).replace(/^(?:\*\*([^*]+)\*\*|__([^_]+)__|`([^`]+)`)$/, (_, a, b, c) => a ?? b ?? c);
-    return value && !NONE.test(value) ? value : null;
-  };
-  const list = (key) => {
-    const value = optional(key);
-    return value ? [value] : [];
-  };
-  const status = optional('status')?.toLowerCase();
-  const goal = optional('goal');
+  const list = (key) => [fields[key], ...items[key]].map(optionalValue).filter((value) => value !== null);
+  const status = optionalValue(fields.status)?.toLowerCase();
+  const goal = optionalValue(fields.goal);
   return {
     lastField,
     checkpoint: {
@@ -50,7 +74,7 @@ function readFields(lines, start, end, { requireAll = false, fenced = false, can
       ...(goal ? { goal } : {}),
       tests: list('tests'),
       blockers: list('blockers'),
-      next: optional('next'),
+      next: optionalValue(fields.next),
       ...(['done', 'partial', 'blocked'].includes(status) ? { status } : {}),
     },
   };
@@ -104,8 +128,7 @@ export function parseFinalCheckpointBlock(text) {
 
 /**
  * True when every blocker of the last block is a `user:` item and its status
- * doesn't claim a result. Reads the raw lines because the parsed field joins
- * list items and skips unindented `- user:` ones. Everything ambiguous counts
+ * doesn't claim a result. Reads raw lines to reject ambiguous inputs. Everything ambiguous counts
  * as a real blocker, so the steer hears about it: unlabelled items, other
  * labels, unindented extra lines, a repeated field and an unknown status.
  */

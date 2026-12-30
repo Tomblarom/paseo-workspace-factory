@@ -10,14 +10,17 @@ const { createFactoryResultStores } = await import('../client/factory-store.ts')
 const {
   createFactorySteerFeed,
   handoverRouteLabel,
-  pendingWorkspaceWork,
+  steerAttention,
   registrationFailure,
+  registrationNeedsSettings,
   registrationPreview,
   steerActionEligibility,
   steerConditions,
+  steerPresentation,
   steerCreateAction,
   steerModelName,
   workspaceSteers,
+  workspaceWorkers,
 } = await import('../client/factory-workspace-state.ts');
 const { faceFor } = await import('../client/steer-pill.ts');
 
@@ -26,6 +29,16 @@ const steer = (agentId, overrides = {}) => ({
   state: 'running', liveStatus: 'running', warmth: 'cold', tokens: 128_000,
   large: true, limited: true, awaitingUpdate: false, quotaRows: [], headerFacts: ['Estimated'],
   permissionNeeded: true, stagedBrief: true, ...overrides,
+});
+
+test('setup documents name the registered Command Center action', () => {
+  const entry = readFileSync(new URL('../index.client.tsx', import.meta.url), 'utf8');
+  const label = entry.match(/id: "factory-open-panel",\s+title: "([^"]+)"/)?.[1];
+  assert.ok(label);
+  for (const file of ['../../README.md', '../OVERVIEW.md', '../../docs/getting-started.md', '../../docs/workflow-provider-limit.md']) {
+    const doc = readFileSync(new URL(file, import.meta.url), 'utf8');
+    assert.ok(doc.includes(`**${label}**`), `${file} must name the Command Center action`);
+  }
 });
 
 test('only one eligible steer may control the current workspace', () => {
@@ -43,25 +56,37 @@ test('only one eligible steer may control the current workspace', () => {
   assert.equal(collision.ambiguous, true);
 });
 
-test('running, large context, quota and pending actions remain visible together', () => {
-  const active = steer('a', { active: true, warmth: 'warm' });
-  const conditions = steerConditions(active);
-  assert.equal(conditions.runtime, 'Running');
-  assert.equal(conditions.context, `${active.tokens.toLocaleString()} tokens · large`);
-  assert.equal(conditions.cache, 'Warm (estimated)');
-  assert.equal(conditions.quota, 'Quota limited');
-  assert.equal(conditions.attention, 'Permission requested · Brief staged');
-  const unknown = steerConditions(steer('b', {
+test('steer state chooses one action and distinguishes a stalled move from in-progress work', () => {
+  const cases = [
+    [{ state: 'running', liveStatus: 'running', limited: true }, false, 'Working', 'open'],
+    [{ state: 'warm' }, false, 'Idle', 'open'],
+    [{ state: 'warm' }, true, 'Paused', 'open'],
+    [{ liveStatus: 'error', limited: true, state: 'running' }, false, 'Limit reached', 'handover'],
+    [{ liveStatus: 'error', state: 'unknown' }, false, 'Error', 'open'],
+    [{ state: 'limited', limited: true }, false, 'Limit reached', 'handover'],
+    [{ state: 'needs-resume' }, false, 'Needs resume', 'resume'],
+    [{ state: 'waiting', detail: 'Account move needs a session restart' }, false, 'Stalled', 'handover'],
+    [{ state: 'waiting', detail: 'Factory operation in progress' }, false, 'Waiting', 'open'],
+  ];
+  for (const [row, paused, state, primary] of cases) {
+    const display = steerPresentation(steer('a', { liveStatus: 'idle', limited: false, ...row }), paused);
+    assert.equal(display.state, state);
+    assert.equal(display.primary, primary);
+    assert.ok(display.icon && display.tone);
+  }
+  assert.equal(steerPresentation(steer('a'), false, true).state, 'Status unavailable');
+});
+
+test('context, cache, and quota only show observed or estimated values', () => {
+  assert.deepEqual(steerConditions(steer('a', { warmth: 'warm' })), {
+    context: '128,000 tokens', cache: 'Warm (estimated)', quota: null,
+  });
+  assert.deepEqual(steerConditions(steer('b', {
     state: 'unknown', liveStatus: null, tokens: null, warmth: 'unknown', headerFacts: [], large: false, limited: false,
-  }));
-  assert.equal(unknown.runtime, 'Unknown');
-  assert.equal(unknown.context, 'Context unknown');
-  assert.equal(unknown.cache, 'Cache unknown');
-  assert.equal(unknown.quota, 'Quota unknown');
-  const quotaRows = [{ usedPct: 35.2, stale: false }, { usedPct: 79.9, stale: false }];
-  assert.equal(steerConditions(steer('a', { limited: false, quotaRows })).quota, '80% used');
-  assert.equal(steerConditions(steer('a', { limited: false, quotaRows: [...quotaRows, { usedPct: 99, stale: true }] })).quota,
-    'Awaiting quota update');
+  })), { context: null, cache: null, quota: null });
+  const quotaRows = [{ usedPct: 0, stale: false }, { usedPct: 99, stale: true }];
+  assert.equal(steerConditions(steer('a', { quotaRows, awaitingUpdate: true })).quota, '0% used');
+  assert.equal(steerConditions(steer('a', { quotaRows: quotaRows.slice(1) })).quota, null);
 });
 
 test('a namespaced steer model takes its display name from the provider catalog', () => {
@@ -76,30 +101,39 @@ test('handover names the live model, thinking and ZeroSub account', () => {
   const catalog = [{ id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', defaultThinkingOptionId: 'high',
     thinkingOptions: [{ id: 'high', label: 'High' }] }];
   assert.equal(handoverRouteLabel({ model: 'openai/gpt-6.2-sol', thinking: 'high', accountAlias: 'Subscription 2' }, catalog),
-    'GPT-6.2 Sol, High, ZeroSub Subscription 2');
+    'GPT-6.2 Sol · High · ZeroSub Subscription 2');
   assert.equal(handoverRouteLabel({ model: 'gpt-6.2-sol', thinking: null }, catalog),
-    'GPT-6.2 Sol, High, ZeroSub account unknown');
-  assert.equal(handoverRouteLabel({ model: null, thinking: null }), 'Model unknown, Default thinking, ZeroSub account unknown');
+    'GPT-6.2 Sol · High');
+  assert.equal(handoverRouteLabel({ model: null, thinking: null }), 'Default thinking');
 });
 
-test('attention preserves the affected steer and metrics only count observed work', () => {
-  const active = steer('a', { active: true });
-  const recovering = steer('b', { slot: 'B', state: 'needs-resume', permissionNeeded: false, stagedBrief: false,
-    detail: 'Last reply failed · recovery pending' });
-  const pending = pendingWorkspaceWork({
-    openWorkers: [{ id: 'registered', state: 'blocked' }],
-    pendingWorkerWakeCount: 2,
-    workers: [{ id: 'registered', status: 'running' }, { id: 'unregistered', status: 'running' }],
-  }, [active, recovering]);
-  assert.equal(pending.workerCount, 2);
-  assert.equal(pending.workerRunning, 1);
-  assert.deepEqual(pending.workerItems, ['Blocked workers (1)', 'Worker updates queued (2)']);
-  assert.equal(pending.operationCount, 5);
-  assert.deepEqual(pending.steerItems.map(({ kind, steer: row }) => [kind, row.agentId]),
-    [['permission', 'a'], ['brief', 'a'], ['recovery', 'b']]);
-  assert.equal(pending.steerItems[2].detail, recovering.detail);
-  assert.equal(pendingWorkspaceWork(undefined, [active]).operationCount, null);
-  assert.equal(pendingWorkspaceWork(undefined, []).workerCount, null);
+test('workers merge live titles and runtime with registered tasks and requests', () => {
+  const workers = workspaceWorkers({
+    openWorkers: [
+      { id: 'named', task: 'Write CSV tests', state: 'running' },
+      { id: 'waiting', task: 'Choose a format', state: 'waiting-user' },
+    ],
+    workers: [
+      { id: 'named', title: 'CSV tests', status: 'running' },
+      { id: 'permission', title: 'Download endpoint', status: 'running' },
+      { id: 'done', title: 'Permissions', status: 'idle', supervisedState: 'done' },
+    ],
+  }, new Set(['permission']));
+  assert.deepEqual(workers.map(({ id, title, task, signal, permissionNeeded }) => [id, title, task, signal?.label, permissionNeeded]), [
+    ['named', 'CSV tests', 'Write CSV tests', 'Working', false],
+    ['permission', 'Download endpoint', undefined, 'Waiting for you', true],
+    ['done', 'Permissions', undefined, 'Done', false],
+    ['waiting', 'Choose a format', undefined, 'Waiting for you', false],
+  ]);
+});
+
+test('steer attention includes requests and recovery while work in progress stays out', () => {
+  assert.deepEqual(steerAttention(steer('a')).map(({ kind }) => kind), ['permission', 'brief']);
+  const waiting = steer('b', { state: 'waiting', permissionNeeded: false, stagedBrief: false });
+  assert.deepEqual(steerAttention({ ...waiting, detail: 'Factory operation in progress' }), []);
+  assert.deepEqual(steerAttention({ ...waiting, state: 'needs-resume', detail: 'Last reply failed' }), [
+    { kind: 'recovery', detail: 'Last reply failed' },
+  ]);
 });
 
 test('reset and recovery can both be available while preserving the menu guards', () => {
@@ -145,8 +179,8 @@ test('Create Steer works with zero assigned steers and shares the unregistered s
   assert.equal(steerCreateAction({ ...status, unregistered: true }, true), null);
   assert.equal(steerCreateAction(undefined, false), null);
   const source = readFileSync(new URL('../client/factory-workspace-status.tsx', import.meta.url), 'utf8');
-  assert.match(source, /title=\{REGISTER_WORKSPACE\}[\s\S]*?onPress=\{setup\}/);
-  assert.match(source, /title="Create Steer"[\s\S]*?disabled=\{!createAction\}[\s\S]*?createAction === "register"\) setup\(\)/);
+  assert.match(source, /name=\{REGISTER_WORKSPACE\}[\s\S]*?onPress=\{setup\}/);
+  assert.match(source, /title="Create Steer"[\s\S]*?disabled=\{createAction !== "create"\}/);
 });
 
 test('registration review describes the confirmed steps and confines failures to actionable copy', () => {
@@ -163,8 +197,10 @@ test('registration review describes the confirmed steps and confines failures to
   assert.equal(review({ observed: { mainWorkspace: { id: 'wks_other' } } }).status, 'blocked');
   const message = 'Several tabs are named Steer B. Rename or archive the extra tabs in Paseo, then select Register workspace again.';
   assert.deepEqual(review({ status: 'conflict', conflicts: [{ reason: 'confirm with --adopt B=internal-id', message }] }), { status: 'blocked', message });
-  assert.match(registrationFailure(new Error('All codex accounts are exhausted'), 'apply'), /Select Quota in Diagnostics/);
-  assert.match(registrationFailure(new Error('State changed since the dry-run (fresh plan hash differs); run a new dry-run'), 'apply'), /Select Register workspace in Overview/);
+  assert.equal(registrationNeedsSettings(new Error('Set the GitHub owner in Factory settings to run the factory')), true);
+  assert.equal(registrationNeedsSettings(new Error('All codex accounts are exhausted')), false);
+  assert.match(registrationFailure(new Error('All codex accounts are exhausted'), 'apply'), /choose an available model/);
+  assert.match(registrationFailure(new Error('State changed since the dry-run (fresh plan hash differs); run a new dry-run'), 'apply'), /Select Register workspace in Factory/);
   assert.doesNotMatch(registrationFailure(new Error('Cannot adopt internal-id --adopt'), 'apply'), /--adopt|internal-id/);
   const source = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
   assert.match(source, /<Modal open title=\{REGISTER_WORKSPACE\}[\s\S]*?onPress=\{\(\) => confirmRegistration\.mutate\(registrationReview\.hash\)\}/);
@@ -172,7 +208,7 @@ test('registration review describes the confirmed steps and confines failures to
 
 test('the Factory panel and the pill explain a steer title conflict and how to resolve it', () => {
   const row = steer('internal-id', { state: 'unknown', slot: 'B', detail: 'Membership ambiguous' });
-  const detail = pendingWorkspaceWork(undefined, [row]).steerItems.find(({ kind }) => kind === 'membership').detail;
+  const detail = steerAttention(row).find(({ kind }) => kind === 'membership').detail;
   assert.equal(faceFor(row).title, detail);
   assert.match(detail, /More than one tab may hold Steer B\. Rename or archive/);
   assert.match(detail, /select Refresh in Factory/);
@@ -193,10 +229,12 @@ test('a result goes to its originating workspace and host registration', () => {
 });
 
 
-test('the overview shows checkpoint tests and blockers without expanding a control', () => {
-  const source = readFileSync(new URL('../client/factory-workspace-status.tsx', import.meta.url), 'utf8');
-  assert.doesNotMatch(source, /Checkpoint details|showCheckpoint/);
-  assert.match(source, /\{checkpoint \? \([\s\S]*?checkpointConfidence[\s\S]*?tests\.map[\s\S]*?blockers\.map/);
+test('Factory shows checkpoint work and requests before the worker and standby lists', () => {
+  const status = readFileSync(new URL('../client/factory-workspace-status.tsx', import.meta.url), 'utf8');
+  assert.match(status, />Current work<[\s\S]*?tests\.map[\s\S]*?>Needs you<[\s\S]*?blockers\.map[\s\S]*?>Workers<[\s\S]*?>Other steers</);
+  const panel = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
+  assert.doesNotMatch(panel, /tablist/);
+  assert.match(panel, /<FactoryWorkspaceStatus[\s\S]*?<Disclosure[^>]*title="Usage"[\s\S]*?<Disclosure[^>]*title="Activity"[\s\S]*?<Disclosure[^>]*title="Diagnostics"/);
 });
 
 test('the command card presents formatted output, structured details and errors', () => {
@@ -211,6 +249,14 @@ test('the command card presents formatted output, structured details and errors'
 
   const rows = [{ id: 'o/r', kind: 'github', workspaceId: 'wks_main' }];
   assert.equal(describeFactoryResult({ kind: 'scopes', scopes: { rows } }, {}).details, rows);
+});
+
+test('the quota command omits unavailable states and retains measured states', () => {
+  const pools = [{ pool: 'one', state: 'unknown' }, { pool: 'two', state: 'warn' }];
+  const accounts = [{ account: 'one', state: 'unknown' }, { account: 'two', state: 'ok' }];
+  const card = describeFactoryResult({ kind: 'quota', quota: { pools, accounts } }, {});
+  assert.deepEqual(card.details.pools, [{ pool: 'one' }, pools[1]]);
+  assert.deepEqual(card.details.accounts, [{ account: 'one' }, accounts[1]]);
 });
 
 test('plan and command previews keep their confirmation behavior in the command card', () => {

@@ -5,7 +5,7 @@ import { resolveProfile } from '../plugin/server/core/models.mjs';
 import { failoverChain } from '../plugin/server/core/supervision.mjs';
 import { buildAssignment } from '../plugin/server/core/assign.mjs';
 import { buildResumeBrief } from '../plugin/server/core/steer.mjs';
-import { accountExhausted, formatQuotaLine, freshMaxUsedPct, liveAgentPool, parseUsageJson, profilePool, quotaEntry, quotaExhausted } from '../plugin/server/core/quota.mjs';
+import { accountExhausted, formatQuotaLine, freshMaxUsedPct, liveAgentPool, parseUsageReports, profilePool, quotaEntry, quotaExhausted } from '../plugin/server/core/quota.mjs';
 import { normalizeZerosubState } from '../plugin/server/core/zerosub.mjs';
 
 const config = {
@@ -154,13 +154,12 @@ test('pool exhaustion honors explicit limits but never an ordinary reset', () =>
   assert.equal(quotaExhausted({ p: { sessionPct: 95 } }, 'p', 90, NOW), true);
 });
 
-test('usage JSON parsing is fail-soft and extracts the 5h window', () => {
-  const output = JSON.stringify([{ sourceLabel: 'claude', lastSuccessful: { report: { windows: [
+test('usage report projection uses the last successful 5h window', () => {
+  const output = [{ sourceLabel: 'claude', lastSuccessful: { report: { windows: [
     { id: 'five-hour', usedPct: 82, resetsAt: '2026-11-24T15:00:00Z' },
-  ] } } }]);
-  assert.deepEqual(parseUsageJson(output), { claude: { sessionPct: 82, sessionWindow: '5-hour', sampledAt: null, resetsAt: '2026-11-24T15:00:00Z' } });
-  assert.deepEqual(parseUsageJson('{broken'), {});
-  assert.deepEqual(parseUsageJson(null), {});
+  ] } } }];
+  assert.deepEqual(parseUsageReports(output), { claude: { sessionPct: 82, sessionWindow: '5-hour', sampledAt: null, resetsAt: '2026-11-24T15:00:00Z' } });
+  assert.deepEqual(parseUsageReports([]), {});
 });
 
 test('usage reports for distinct accounts leave shared pool evidence unknown in either order', () => {
@@ -172,13 +171,13 @@ test('usage reports for distinct accounts leave shared pool evidence unknown in 
   const noQuota = { ...other, report: { status: 'error', error: 'synthetic quota failure' } };
   const claude = record('usage-3', 'claude', [{ id: '5h', usedPct: null, remainingPct: 22 }, { id: 'weekly', usedPct: 80 }]);
   for (const pair of [[full, other], [other, full], [full, noQuota], [noQuota, full]]) {
-    const snapshot = parseUsageJson({ sources: [...pair, claude] });
+    const snapshot = parseUsageReports([...pair, claude]);
     assert.deepEqual(snapshot, { claude: { sessionPct: 78, sessionWindow: '5-hour', weeklyPct: 80 } });
     assert.equal(quotaEntry(snapshot, 'codex'), null);
     assert.equal(quotaExhausted(snapshot, 'codex'), false);
     assert.equal(formatQuotaLine(config, snapshot, { currentPool: 'codex' }), null);
   }
-  assert.deepEqual(parseUsageJson([full]), { codex: { sessionPct: 99, sessionWindow: '5-hour', weeklyPct: 98 } });
+  assert.deepEqual(parseUsageReports([full]), { codex: { sessionPct: 99, sessionWindow: '5-hour', weeklyPct: 98 } });
 });
 
 

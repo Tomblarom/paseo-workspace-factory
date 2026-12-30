@@ -7,17 +7,14 @@ import { register } from "node:module";
 
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
+const { cacheAgeMs, coolingMinutesForTtl, resolveCacheTtl, resolveWarmth } = await import("../shared/cache-profiles.ts");
 const {
   STEER_STATE_LABELS,
-  cacheAgeMs,
-  coolingMinutesForTtl,
   formatCountdown,
   isLargeContext,
   projectSteer,
-  resolveCacheTtl,
   resolveContextTokens,
   resolveQuota,
-  resolveWarmth,
   zerosubSupported,
 } = await import("../shared/steer-state.ts");
 

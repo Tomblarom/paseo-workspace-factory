@@ -4,8 +4,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { freshSteer, reconcileFreshDelivery, steerStatus, switchSteer } from '../plugin/server/core/steer.mjs';
 import { steerPrivacyAdmission } from '../plugin/server/core/config.mjs';
@@ -19,6 +17,7 @@ import { scopeRows } from '../plugin/server/core/scopes-view.mjs';
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
 import { AGENTS_KEY } from '../plugin/server/core/agent-state.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -156,7 +155,7 @@ const fakeGit = () => (cwd, args) => {
   throw new Error(`unexpected git ${args.join(' ')}`);
 };
 
-const LOCK_TMP = mkdtempSync(join(tmpdir(), 'wsf-refresh-'));
+const LOCK_TMP = tempDir('wsf-refresh-');
 const testLock = (name, fn) => withLock(name, fn, { dir: LOCK_TMP });
 
 // ------------------------------------------------------- non-active steer

@@ -4,14 +4,13 @@
 // only; no daemon.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { firstRewindPoint, readRewindPoint, rewindAndBrief, rewindSameTab } from '../plugin/server/core/rewind.mjs';
 import { buildRewindRecord, buildRefreshPacket, freshRewindIdempotent, freshSteer, steerStatus } from '../plugin/server/core/steer.mjs';
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
 import { AGENTS_KEY } from '../plugin/server/core/agent-state.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -141,7 +140,7 @@ const fakeGit = () => (cwd, args) => {
   throw new Error(`unexpected git ${args.join(' ')}`);
 };
 
-const LOCK_TMP = mkdtempSync(join(tmpdir(), 'wsf-rewind-'));
+const LOCK_TMP = tempDir('wsf-rewind-');
 const testLock = (name, fn) => withLock(name, fn, { dir: LOCK_TMP });
 
 /** Fake DaemonClient factory: timeline payload plus per-method behaviors ('ok' or an Error to throw). */

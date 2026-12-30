@@ -296,7 +296,7 @@ export function FactorySteerOperation({
         return;
       }
       afterDelivery({
-        head: `Steer ${applied.to} is now active (epoch ${applied.epoch}).`,
+        head: `Steer ${applied.to} now coordinates this workspace.`,
         tail: "The previous tab keeps its chat; it no longer coordinates.",
         toAgentId: applied.stagedTo ?? current.toAgentId,
         slot: current.to,

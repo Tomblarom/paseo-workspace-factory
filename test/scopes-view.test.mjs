@@ -1,7 +1,7 @@
 // Offline tests for the hub overview (plugin/server/core/scopes-view.mjs) with fake Paseo state.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scopeRows, scopeCandidates, formatScopeRows, formatScopeCandidates } from '../plugin/server/core/scopes-view.mjs';
+import { scopeRows, scopeCandidates } from '../plugin/server/core/scopes-view.mjs';
 
 const NOW = Date.parse('2026-11-23T12:00:00.000Z');
 const ago = (ms) => new Date(NOW - ms).toISOString();
@@ -72,10 +72,6 @@ test('missing checkpoint, usage and active steer stay null without crashing', ()
   assert.equal(row.usage, null);
   assert.equal(row.active, null);
   assert.equal(row.epoch, 1);
-  const text = formatScopeRows([row]);
-  assert.match(text, /steer -/);
-  assert.match(text, /cp none/);
-  assert.match(text, /ctx n\/a/);
 });
 
 test('dir scopes show the deprecated local alias and workspaces without metadata are skipped', () => {
@@ -87,20 +83,6 @@ test('dir scopes show the deprecated local alias and workspaces without metadata
   const dir = rows.find((r) => r.workspaceId === 'wks_dir1');
   assert.equal(dir.kind, 'dir');
   assert.equal(dir.legacyAlias, 'local/notes');
-  assert.match(formatScopeRows([dir]), /alias local\/notes \(deprecated\)/);
-});
-
-test('one text line per scope carries all hub fields', () => {
-  const text = formatScopeRows(scopeRows(githubState(), { now: () => NOW }));
-  assert.equal(text.split('\n').length, 1);
-  assert.match(text, /example\/web \[github\]/);
-  assert.match(text, /steer A codex\/gpt-6\.2-sol/);
-  assert.match(text, /epoch 3/);
-  assert.match(text, /cp 2h/);
-  assert.match(text, /next: "Cut a release"/);
-  assert.match(text, /hub: hub:needs-review/);
-  assert.match(text, /ctx 12000\/200000 \(6%\)/);
-  assert.equal(formatScopeRows([]), '(no live scopes)');
 });
 
 test('candidates list unadopted workspaces with agents and a plan suggestion', () => {
@@ -129,39 +111,50 @@ test('candidates list unadopted workspaces with agents and a plan suggestion', (
   const wt = rows.find((r) => r.workspaceId === 'wks_wt');
   assert.equal(wt.worktree, true);
   assert.equal(wt.suggestedPlan, '/factory plan workspace:wks_wt');
-  const text = formatScopeCandidates(rows);
-  assert.match(text, /wks_plain "Scratch" \/tmp\/scratch/);
-  assert.match(text, /plan: \/factory plan workspace:wks_wt/);
-  assert.match(text, /agent-1 "Explore" \(codex\/gpt-6\.2-sol, idle\)/);
-  assert.match(text, /agent-2 "Child" \(codex\/gpt-6\.2-sol, idle\) parent agent-1/);
-  assert.equal(formatScopeCandidates([]), '(no adoption candidates)');
+  assert.equal(plain.directory, '/tmp/scratch');
 });
 
 test('composer candidate suggestions use slash syntax and quote local paths', () => {
   const state = { workspaces: [{ id: 'wks_plain', title: 'Main', workspaceDirectory: '/tmp/my project', metadata: {} }] };
-  assert.equal(scopeCandidates(state, { factoryCmd: '/factory' })[0].suggestedPlan, '/factory plan --local "/tmp/my project"');
-  assert.equal(scopeCandidates(state, { factoryCmd: 'paseo-factory' })[0].suggestedPlan, "paseo-factory plan --local '/tmp/my project'");
+  assert.equal(scopeCandidates(state)[0].suggestedPlan, '/factory plan --local "/tmp/my project"');
 });
 
 test('scopeCandidates suggests workspace:<id> for non-Main local workspaces even on unshared folders', () => {
   const state = {
     workspaces: [
-      { id: 'wks_front', title: 'Frontkamera · Kamera-Recherche', workspaceDirectory: '/p/frontkamera-3q0', metadata: {} },
+      { id: 'wks_front', title: 'Gallery · Photo-Research', workspaceDirectory: '/p/photo-gallery', metadata: {} },
     ],
   };
-  const candidates = scopeCandidates(state, { factoryCmd: '/factory' });
+  const candidates = scopeCandidates(state);
   assert.equal(candidates[0].suggestedPlan, '/factory plan workspace:wks_front');
 });
 
 test('scopeCandidates suggests workspace:<id> when multiple workspaces share a local directory', () => {
   const state = {
     workspaces: [
-      { id: 'wks_main', title: 'Caddy2k · Main', workspaceDirectory: '/p/caddy2k-archive', metadata: { wsf: { main: true, activeSteer: 'A', epoch: 1, scope: { id: 'caddy2k-archive', kind: 'dir', locator: '/p/caddy2k-archive' } } } },
-      { id: 'wks_kamera', title: 'Kamera Recherche', workspaceDirectory: '/p/caddy2k-archive', metadata: {} },
+      { id: 'wks_main', title: 'Sample-Router · Main', workspaceDirectory: '/p/sample-router-archive', metadata: { wsf: { main: true, activeSteer: 'A', epoch: 1, scope: { id: 'sample-router-archive', kind: 'dir', locator: '/p/sample-router-archive' } } } },
+      { id: 'wks_photo', title: 'Photo Research', workspaceDirectory: '/p/sample-router-archive', metadata: {} },
     ],
   };
-  const candidates = scopeCandidates(state, { factoryCmd: '/factory' });
+  const candidates = scopeCandidates(state);
   assert.equal(candidates.length, 1);
-  assert.equal(candidates[0].workspaceId, 'wks_kamera');
-  assert.equal(candidates[0].suggestedPlan, '/factory plan workspace:wks_kamera');
+  assert.equal(candidates[0].workspaceId, 'wks_photo');
+  assert.equal(candidates[0].suggestedPlan, '/factory plan workspace:wks_photo');
+});
+
+test('scope rows suggest archiving old closed non-active agents on completed work', () => {
+  const state = githubState();
+  const scope = state.workspaces[0];
+  const old = ago(8 * 86_400_000);
+  Object.assign(state.agents[0], { status: 'closed', updatedAt: old });
+  state.agents.push(
+    { ...steer({ id: 'later', workspaceId: scope.id, slot: 'B', repo: 'example/web' }), status: 'closed', updatedAt: old },
+    { ...steer({ id: 'recent', workspaceId: scope.id, slot: 'C', repo: 'example/web' }), status: 'closed', updatedAt: ago(86_400_000) },
+  );
+  scope.metadata['wsf.checkpoint'].status = 'done';
+  const [row] = scopeRows(state, { now: () => NOW });
+  assert.deepEqual(row.archiveSuggestions, ['later']);
+  assert.ok(state.agents.every((agent) => !agent.archivedAt));
+  scope.metadata['wsf.checkpoint'].epoch -= 1;
+  assert.equal(scopeRows(state, { now: () => NOW })[0].archiveSuggestions, undefined);
 });

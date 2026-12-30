@@ -4,7 +4,7 @@
 // superseded via continuedFrom, and no duplicate rows appear.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { scopeRows, formatScopeRows, formatStatus } from '../plugin/server/core/scopes-view.mjs';
+import { scopeRows, formatStatus } from '../plugin/server/core/scopes-view.mjs';
 import { discoverRepository } from '../plugin/server/core/discovery.mjs';
 import { steerStatus } from '../plugin/server/core/steer.mjs';
 import { CONTINUED_FROM_LABEL } from '../plugin/server/core/zerosub.mjs';
@@ -64,9 +64,6 @@ test('scopes view shows the live continuation tab as holder, origin marked super
   assert.deepEqual(row.usage, { usedTokens: 3000, maxTokens: 200000 });
   // One row per scope, no duplicate holder rows.
   assert.equal(scopeRows(continuationState(), { now: () => NOW }).length, 1);
-  const text = formatScopeRows([row]);
-  assert.match(text, /steer A codex\/gpt-6\.2-sol/);
-  assert.match(text, /continued-from steer-origin/);
 });
 
 test('scopes view follows timeline switches the same way', () => {
@@ -79,7 +76,6 @@ test('scopes view follows timeline switches the same way', () => {
   const [plain] = scopeRows(state, { now: () => NOW });
   assert.equal(plain.active.id, 'steer-origin');
   assert.equal(plain.active.continuedFrom, undefined);
-  assert.ok(!formatScopeRows([plain]).includes('continued-from'));
 });
 
 test('scopes view without a continuation stays unchanged', () => {
@@ -94,7 +90,6 @@ test('scopes view without a continuation stays unchanged', () => {
   };
   const [row] = scopeRows(state, { now: () => NOW });
   assert.deepEqual(row.active, { slot: 'A', id: 'steer-a', model: 'codex/gpt-6.2-sol', status: 'idle' });
-  assert.ok(!formatScopeRows([row]).includes('continued-from'));
 });
 
 const DIR_CONFIG = {

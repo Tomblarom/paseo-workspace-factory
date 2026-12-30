@@ -1,7 +1,7 @@
 {
   "name": "paseo-workspace-factory-plugin",
   "private": true,
-  "version": "0.0.0",
+  "version": "0.1.0",
   "license": "MIT",
   "description": "Drive the Paseo workspace factory from inside Paseo: slash commands, panel, settings.",
   "files": [
@@ -23,7 +23,7 @@
     "test": "node --test test/*.mjs"
   },
   "devDependencies": {
-    "@getpaseo/plugin": "0.17.4",
+    "@getpaseo/plugin": "0.23.0",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^22.10.0",
     "@types/react": "~19.2.0",

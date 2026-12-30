@@ -43,7 +43,7 @@ export function steerRouteNames(model: string | null, thinking: string | null, c
   const options = resolved?.thinkingOptions;
   const thinkingId = thinking ?? resolved?.defaultThinkingOptionId ?? options?.find((option) => option.isDefault)?.id;
   return {
-    modelName: modelDisplayName(id, resolved?.label) ?? "Model unknown",
+    modelName: modelDisplayName(id, resolved?.label),
     thinkingName: options?.find((option) => option.id === thinkingId)?.label || thinkingId || "Default thinking",
   };
 }

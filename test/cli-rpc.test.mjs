@@ -103,9 +103,28 @@ test('steer add applies only the previewed creation', async () => {
   };
   const result = await invoke(['steer', 'add', 'app', '--slot', 'C', '--profile', 'sol', '--apply'], { responses });
   assert.deepEqual(result.calls.map((c) => c.method), ['factory.steer.add.preview', 'factory.steer.add']);
-  assert.deepEqual(result.calls[1].input, { repo: 'app', slot: 'C', profile: 'sol', fingerprint: 'fp', revision: 'r', creationId: 'id' });
+  assert.deepEqual(result.calls[1].input, { repo: 'app', slot: 'C', projectMode: true, profile: 'sol', fingerprint: 'fp', revision: 'r', creationId: 'id' });
   assert.equal(result.stdout, 'created');
   await assert.rejects(invoke(['steer', 'add', '--slot', 'C', '--spec', 'x/y', '--profile', 'sol']), /either/);
+});
+
+test('model and thinking options reach worker start and both steer creation RPCs', async () => {
+  const responses = {
+    'factory.steer.add.preview': { text: 'preview', fingerprint: 'fp', revision: 'r', creationId: 'id' },
+    'factory.steer.add': { text: 'created' },
+    'factory.worker.start': { text: 'preview' },
+  };
+  const flags = ['--model', 'codex/new-model', '--thinking', 'high'];
+  const steer = await invoke(['steer', 'add', '--slot', 'C', ...flags, '--apply'], { responses });
+  const worker = await invoke(['worker', 'start', '--task', 'Check it', ...flags], { responses, env: { PASEO_AGENT_ID: 'steer-a' } });
+  for (const { input } of [...steer.calls, ...worker.calls]) {
+    assert.equal(input.spec, 'codex/new-model');
+    assert.equal(input.thinking, 'high');
+    assert.equal(input.projectMode, true);
+  }
+  await assert.rejects(invoke(['worker', 'start', '--task', 'Check it', '--profile', 'existing', ...flags], {
+    responses, env: { PASEO_AGENT_ID: 'steer-a' },
+  }), /either --model or --profile/);
 });
 
 test('resume read-only and --apply call factory.resume and factory.resume.apply', async () => {
@@ -216,6 +235,57 @@ test('switch dry-run, --apply, --no-send and self-takeover call factory.switch.p
   assert.match(applied.stdout, /--- reply of Steer B\nOK$/);
 });
 
+test('switch confirms a committed handoff after an RPC timeout without applying again', async () => {
+  const preview = { workspaceId: 'wks_1', from: 'A', fromId: 's-a', to: 'B', toId: 's-b', epoch: 5, fingerprint: 'fp-sw', packet: 'HANDOFF' };
+  const error = Object.assign(new Error('Timeout waiting for message (60000ms)'), { code: 'DAEMON_REQUEST_TIMEOUT' });
+  const result = await invoke(['switch', 'o/r', '--to', 'B', '--apply', '--wait'], {
+    responses: { 'factory.switch.preview': preview, 'factory.switch': error,
+      'factory.status': { workspace: { id: 'wks_1' }, state: { epoch: 5, activeSteer: 'B', activeAgentId: 's-b' } } },
+  });
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout, /Switched: Steer A → B .*confirmed after RPC timeout.*brief delivery unconfirmed/);
+  assert.deepEqual(result.calls.map((call) => call.method), ['factory.switch.preview', 'factory.switch', 'factory.status']);
+  assert.deepEqual(result.calls[2].input, { workspaceId: 'wks_1' });
+});
+
+test('a self-takeover confirmed after timeout prints the checkpoint from the confirmed state', async () => {
+  const preview = { workspaceId: 'wks_1', from: 'A', fromId: 's-a', to: 'B', toId: 's-b', epoch: 5,
+    fingerprint: 'fp-before-checkpoint', packet: 'Old handoff: Run smoke tests' };
+  const error = Object.assign(new Error('Timeout waiting for message'), { code: 'DAEMON_REQUEST_TIMEOUT' });
+  const status = {
+    workspace: { id: 'wks_1' }, state: { epoch: 5, activeSteer: 'B', activeAgentId: 's-b' },
+    checkpoint: { epoch: 4, task: 'Finish the import', tests: ['smoke passed'], next: 'Run E2E' },
+  };
+  const responses = { 'factory.switch.preview': preview, 'factory.switch': error, 'factory.status': status };
+  const argv = ['switch', 'o/r', '--to', 'B', '--apply'];
+  const env = { PASEO_AGENT_ID: 's-b' };
+  const result = await invoke(argv, { env, responses });
+  assert.equal(result.exitCode, 0);
+  assert.match(result.stdout, /^Switched: Steer A → B \(epoch 5\) · confirmed after RPC timeout/);
+  assert.match(result.stdout, /CHECKPOINT\ntask: Finish the import\ntests: smoke passed\nblockers: none\nnext: Run E2E/);
+  assert.doesNotMatch(result.stdout, /Run smoke tests/);
+  assert.deepEqual(result.calls.map((call) => call.method), ['factory.switch.preview', 'factory.switch', 'factory.status']);
+
+  status.checkpoint.epoch = 3;
+  const stale = await invoke(argv, { env, responses });
+  assert.equal(stale.stdout, 'Switched: Steer A → B (epoch 5) · confirmed after RPC timeout');
+});
+
+test('switch distinguishes an exact queued request from an unrelated update after an RPC timeout', async () => {
+  const preview = { workspaceId: 'wks_1', from: 'A', fromId: 's-a', to: 'B', toId: 's-b', epoch: 5, fingerprint: 'fp-sw', requestingTurn: 'turn-a', packet: '' };
+  const error = new Error('RPC timed out');
+  const queued = { to: 'B', toId: 's-b', fromId: 's-a', turnId: 'turn-a', checkpointReady: true, waitingFor: 'Steer A to become idle' };
+  const responses = { 'factory.switch.preview': preview, 'factory.switch': error,
+    'factory.status': { workspace: { id: 'wks_1' }, state: { epoch: 4, queuedSwitch: queued } } };
+  const argv = ['switch', 'o/r', '--to', 'B', '--apply'];
+  const result = await invoke(argv, { responses });
+  assert.match(result.stdout, /queued, waiting for Steer A to become idle/);
+  queued.turnId = 'another-turn';
+  await assert.rejects(invoke(argv, { responses }), /handoff could not be verified/);
+  responses['factory.status'].state = { epoch: 5, activeSteer: 'B', activeAgentId: 'other-agent' };
+  await assert.rejects(invoke(argv, { responses }), /handoff could not be verified/);
+});
+
 test('assign dry-run and --apply call factory.assign.preview and factory.assign', async () => {
   const hash = '0123456789abcdef';
   const dry = await invoke(['assign', 'o/r', '--task', 'Ship it'], {
@@ -230,7 +300,7 @@ test('assign dry-run and --apply call factory.assign.preview and factory.assign'
   await assert.rejects(invoke(['assign', 'other', '--confirm', hash]), /uses the saved scope and options/);
   await assert.rejects(invoke(['assign', '--confirm', hash, '--no-send']), /uses the saved scope and options/);
 
-  const applied = await invoke(['assign', 'o/r', '--task', 'Ship it', '--apply', '--no-send', '--expect-epoch', '2'], {
+  const applied = await invoke(['assign', 'o/r', '--task', 'Ship it', '--apply', '--no-send', '--expect-epoch', '2', '--to', 'a'], {
     responses: {
       'factory.assign.preview': { scope: 'o/r', epoch: 2, slot: 'A', steerId: 's-a', packet: 'PKT', fingerprint: 'fp-a' },
       'factory.assign': { scope: 'o/r', epoch: 2, slot: 'A', steerId: 's-a', applied: true, delivered: false, packet: 'PKT' },
@@ -239,19 +309,19 @@ test('assign dry-run and --apply call factory.assign.preview and factory.assign'
   });
   assert.equal(applied.calls[0].input.save, undefined);
   assert.deepEqual(applied.calls[1].input, {
-    repo: 'o/r', cwd: '/work/demo', task: 'Ship it', tests: [], blockers: [], callerId: 'hub-a', expectEpoch: 2, fingerprint: 'fp-a', send: false,
+    repo: 'o/r', cwd: '/work/demo', task: 'Ship it', tests: [], blockers: [], callerId: 'hub-a', to: 'A', expectEpoch: 2, fingerprint: 'fp-a', send: false,
   });
-  assert.match(applied.stdout, /^Assigned: o\/r epoch 2/);
+  assert.match(applied.stdout, /^Assigning to Steer A \(s-a\) in o\/r\.\nAssigned: o\/r epoch 2/);
 });
 
-test('removed and unknown commands point to /factory without connecting', async () => {
+test('unsupported CLI commands point to /factory without connecting', async () => {
   let connected = false;
   const connectRpc = async () => { connected = true; throw new Error('should not connect'); };
   for (const cmd of ['plan', 'apply', 'fresh', 'model', 'models', 'cleanup', 'drain']) {
-    await assert.rejects(runCli([cmd], { connectRpc }), new RegExp(`/factory ${cmd}`));
+    await assert.rejects(runCli([cmd], { connectRpc }), /\/factory/);
   }
-  await assert.rejects(runCli(['worker', 'set', '1', 'sol'], { connectRpc }), /\/factory worker set/);
-  await assert.rejects(runCli(['worker', 'rm', '1'], { connectRpc }), /\/factory worker rm/);
+  await assert.rejects(runCli(['worker', 'set', '1', 'sol'], { connectRpc }), /Unknown worker command set.*\/factory worker/);
+  await assert.rejects(runCli(['worker', 'rm', '1'], { connectRpc }), /Unknown worker command rm.*\/factory worker/);
   await assert.rejects(runCli(['bogus'], { connectRpc }), /\/factory/);
   assert.equal(connected, false);
 });

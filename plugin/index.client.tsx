@@ -1,4 +1,4 @@
-import { settingsRpc, type RpcInput } from "@getpaseo/plugin";
+import { type RpcInput } from "@getpaseo/plugin";
 import { useEffect, useSyncExternalStore } from "react";
 import type {
   PluginAgentCommandContext,
@@ -90,7 +90,7 @@ function buildSteerMenuBehavior(
       case "handover": {
         const { target } = entry;
         return { ...item, behavior: { kind: "action", onPress: () => {
-          if (target && !entry.disabled) return actions.handover(row, target);
+          if (!entry.disabled) return actions.handover(row, target);
         } } };
       }
       case "reset":
@@ -242,7 +242,8 @@ export default function contribute(client: PluginClientContext) {
     id: "factory",
     title: "Factory",
     icon: "Factory",
-    locations: ["workspace"],
+    locations: ["workspace", "explorer"],
+    minWidth: 520,
     Component: FactoryWorkspacePanel,
   });
   client.addSlashCommand({

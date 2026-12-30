@@ -3,12 +3,11 @@
 // packet travels on the error for the caller to keep. Fake state only.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { freshSteer } from '../plugin/server/core/steer.mjs';
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 const REPO = 'example-owner/example-repo';
 const CONFIG = {
@@ -126,7 +125,7 @@ const fakeGit = () => (cwd, args) => {
   throw new Error(`unexpected git ${args.join(' ')}`);
 };
 
-const LOCK_TMP = mkdtempSync(join(tmpdir(), 'wsf-fresh-bound-'));
+const LOCK_TMP = tempDir('wsf-fresh-bound-');
 const testLock = (name, fn) => withLock(name, fn, { dir: LOCK_TMP });
 const fakeLookup = async () => null;
 const creates = (world) => world.calls.filter((c) => c[0] === 'agent.create');

@@ -182,10 +182,6 @@ export const FACTORY_COMMANDS: Record<string, CommandHelp> = {
   },
 };
 
-export const FACTORY_USAGE = Object.values(FACTORY_COMMANDS)
-  .map((entry) => entry.usage)
-  .join("\n");
-
 /** Overview shown by /factory and /factory help. */
 export function factoryHelp(topic?: string): string {
   if (topic) {
@@ -222,7 +218,7 @@ export function factoryHelp(topic?: string): string {
   ].join("\n");
 }
 
-export type FactoryCommand =
+type FactoryCommand =
   | { command: "status"; repo?: string }
   | { command: "scopes"; candidates: boolean }
   | { command: "cleanup" }
@@ -259,7 +255,7 @@ interface ModelEdit {
 }
 
 /** Model priorities and profile tags live in Factory settings. */
-export type ModelsCommand =
+type ModelsCommand =
   | { command: "worker" | "steer"; action: "list" }
   | { command: "worker"; action: "pick"; repo?: string }
   | ({ command: "worker"; action: "set"; n: string } & ModelEdit)
@@ -400,7 +396,7 @@ function checkWorkerPosition(value: string): string {
 }
 
 /** Split --adopt input: SLOT=<id> pairs (single entry). Slots are uppercase. */
-export interface PlanAdoptInput {
+interface PlanAdoptInput {
   adopt: Record<string, string>;
 }
 
@@ -425,7 +421,7 @@ function parseAdoptPair(pair: string, into: PlanAdoptInput): void {
  * single-entry adoption map, exactly like the CLI. Throws plain Errors with
  * the CLI message; the parser re-raises them with usage via fail().
  */
-export function splitAdoptPairs(values: string[]): PlanAdoptInput {
+function splitAdoptPairs(values: string[]): PlanAdoptInput {
   const into: PlanAdoptInput = { adopt: {} };
   for (const pair of values.flatMap((v) => v.split(",")).filter(Boolean)) {
     parseAdoptPair(pair, into);
@@ -776,14 +772,12 @@ export function parseFactoryArgs(args: string): FactoryCommand {
         ? { command: "worker", action: "pick", repo: args[0] }
         : { command: "worker", action: "pick" };
     }
-    if (action === "rm") {
-      if (sub === "steer") return fail("Edit model priorities in Factory settings. To remove a steer from the scope, archive its tab in Paseo after handing over any active work.");
+    if (sub === "worker" && action === "rm") {
       checkAllowed(flags, "worker rm", ["dry-run"]);
       if (args.length !== 1) fail("worker rm needs exactly one position.");
       return { command: sub, action: "rm", n: checkWorkerPosition(args[0]), dryRun };
     }
-    if (action === "set") {
-      if (sub === "steer") return fail("Edit model priorities in Factory settings. To change a live steer's model, use that tab's Paseo model controls.");
+    if (sub === "worker" && action === "set") {
       checkAllowed(flags, "worker set", ["thinking", "mode", "profile", "dry-run"]);
       if (args.length !== 2) fail("worker set needs a position and a profile or provider/model.");
       const spec = args[1];

@@ -2,7 +2,7 @@ import type { WakeEvent } from "./worker-wakes.js";
 
 /** Paseo batches notifications for up to 10 seconds before it delivers them. */
 export const NATIVE_REPORT_GRACE_MS = 15_000;
-export interface NativeReport {
+interface NativeReport {
   at: string;
   steerTurnId?: string | null;
 }

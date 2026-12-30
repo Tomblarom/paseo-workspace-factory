@@ -24,7 +24,6 @@ export function activationMenuBehavior(
 export const STEER_MENU_LABELS = {
   activate: "Activate Steer",
   retryActivation: "Retry activation delivery",
-  handover: "Handover",
   reset: "Reset Steer",
   copyBrief: "Copy current brief",
   openFactory: "Open Factory",
@@ -58,7 +57,7 @@ export function stageComposerText(
 }
 
 type BriefInput = RpcInput<typeof factorySteerBrief>;
-export type BriefRpc = (input: BriefInput) => Promise<RpcOutput<typeof factorySteerBrief>>;
+type BriefRpc = (input: BriefInput) => Promise<RpcOutput<typeof factorySteerBrief>>;
 export type BriefTarget = Omit<Extract<BriefInput, { action: "send" | "dismiss" }>, "action">;
 export interface ComposerTransferAttempt { claimId: string; placed: boolean; uncertain?: boolean }
 
@@ -138,8 +137,8 @@ function handoverReason(
     return { eligible: false, reason: "Permission request pending", needsRecovery: false };
   }
   if (!opts.forActivation && steerQuotaConfirmation(row) === "depleted") {
-    const reset = row.resetUnknown || !row.resetAt ? "reset unknown" : "waiting for reset";
-    return { eligible: false, reason: `Quota depleted (${reset})`, needsRecovery: false };
+    const reset = row.resetUnknown || !row.resetAt ? "" : " (waiting for reset)";
+    return { eligible: false, reason: `Quota depleted${reset}`, needsRecovery: false };
   }
   return { eligible: true, reason: null, needsRecovery: row.state === "needs-resume" };
 }
@@ -175,7 +174,7 @@ export function handoffTargets(
       agentId: row.agentId,
       provider: row.provider,
       model: row.model,
-      route: row.handoverRoute ?? `${modelName}, ${thinkingName}, ${row.accountAlias ? `ZeroSub ${row.accountAlias}` : "ZeroSub account unknown"}`,
+      route: row.handoverRoute ?? [modelName, thinkingName, row.accountAlias ? `ZeroSub ${row.accountAlias}` : null].filter(Boolean).join(", "),
       state: row.state,
       context: steerContextFace(row),
       eligible: verdict.eligible,
@@ -195,13 +194,13 @@ export function steerQuotaConfirmation(row: SteerPillRow): QuotaConfirmation | n
 }
 
 export function quotaConfirmationText(quota: QuotaConfirmation, row?: Pick<SteerPillRow, "resetAt" | "resetUnknown">): string {
-  if (quota === "unknown") return "Quota is unknown. The provider may reject a new turn.";
-  if (!row?.resetAt || row.resetUnknown) return "Quota is depleted. The reset time is unknown.";
+  if (quota === "unknown") return "The provider may reject a new turn.";
+  if (!row?.resetAt || row.resetUnknown) return "Quota is depleted.";
   return `Quota is depleted. Reported reset: ${new Date(row.resetAt).toLocaleString()}.`;
 }
 
 export function resetQuotaConfirmationText(quota: QuotaConfirmation, row?: Pick<SteerPillRow, "resetAt" | "resetUnknown">): string {
-  if (quota === "unknown") return "Quota is unknown.";
+  if (quota === "unknown") return "Quota could not be verified.";
   return `${quotaConfirmationText(quota, row)} The continuation brief will be prepared for manual delivery.`;
 }
 
@@ -235,19 +234,10 @@ export function isExpiredPreviewError(error: unknown): boolean {
 }
 
 // ---------------------------------------------------------------------------
-// Per-agent results
-// ---------------------------------------------------------------------------
-
-/** Result key per host and agent, so one steer's result never replaces another's. */
-export function steerResultKey(hostId: string, agentId: string): string {
-  return `${hostId}::${agentId}`;
-}
-
-// ---------------------------------------------------------------------------
 // Native menu descriptor
 // ---------------------------------------------------------------------------
 
-export type SteerMenuEntryDescriptor =
+type SteerMenuEntryDescriptor =
   | { kind: "separator"; id: string }
   | {
     kind: "activate";
@@ -265,7 +255,7 @@ export type SteerMenuEntryDescriptor =
     title: string;
     icon: string;
     disabled: boolean;
-    target: { slot: string; agentId: string } | null;
+    target: { slot: string; agentId: string };
   }
   | { kind: "reset" | "copy-brief" | "open-factory"; id: string; title: string; icon: string; disabled?: boolean };
 
@@ -287,14 +277,8 @@ export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): Ste
   }
 
   const destinations = self.active ? targets.filter(({ agentId }) => agentId !== self.agentId) : [];
-  if (destinations.length === 0) {
-    items.push({
-      kind: "handover", id: "handover", title: STEER_MENU_LABELS.handover, icon: "ArrowRightLeft",
-      disabled: true, target: null,
-    });
-  }
   for (const { slot, agentId, eligible, reason, context, route } of destinations) {
-    const base = `Handover to Steer ${slot} · ${context.state} · ${route}`;
+    const base = [`Handover to Steer ${slot}`, context.state, route].filter(Boolean).join(" · ");
     items.push({
       kind: "handover", id: `handover-${agentId}`, title: !eligible && reason ? `${base} (${reason})` : base,
       icon: "ArrowRight", disabled: !eligible, target: { slot, agentId },

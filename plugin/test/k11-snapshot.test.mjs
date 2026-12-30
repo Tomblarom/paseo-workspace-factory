@@ -4,8 +4,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 register("./ts-resolve-hooks.mjs", import.meta.url);
@@ -18,10 +16,11 @@ const { scopeHolder } = await import("../server/core/scope-guard.mjs");
 const { resolveWakeTarget } = await import("../server/core/supervision.mjs");
 import { LABEL, METADATA_KEY } from "../server/core/paseo.mjs";
 import { CONTINUED_FROM_LABEL } from "../server/core/zerosub.mjs";
+import { tempDir } from "../../test/temp-dir.mjs";
 
 // ---------------------------------------------------------------- fixtures
 
-const ROOT = mkdtempSync(join(tmpdir(), "k11-rpc-"));
+const ROOT = tempDir("k11-rpc-");
 const SCOPE = "web";
 const MAIN = "wks_main";
 

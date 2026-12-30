@@ -18,7 +18,7 @@ import { runtime } from './runtime.mjs';
 
 
 export class LockBusy extends Error {}
-export class LockError extends Error {}
+class LockError extends Error {}
 
 /** Retry a short metadata operation on lock contention. Never wrap a native effect in this retry. */
 export async function retryOnLockBusy(fn, { timeoutMs = 2_000, delayMs = 50 } = {}) {

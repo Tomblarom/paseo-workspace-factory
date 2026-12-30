@@ -1,7 +1,7 @@
 // P1 decision only: callers supply eligibility and observations from the same
 // scope/account/settings snapshot. Effects keep their existing execution guards.
 // Quota percentages are admission evidence, never a cross-provider cost score.
-export const ROUTING_STRATEGIES = ['efficiency', 'balanced', 'preference'];
+const ROUTING_STRATEGIES = ['efficiency', 'balanced', 'preference'];
 const KINDS = new Set(['continue', 'move', 'handover', 'renewal', 'create']);
 const ORDER = {
   efficiency: ['uncachedInputTokens', 'preparationTurns', 'latencyMs', 'preferenceRank'],

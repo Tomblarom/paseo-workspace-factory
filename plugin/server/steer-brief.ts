@@ -11,8 +11,8 @@ import { readPrivacyAdmission } from "./steer-admission.js";
 import { cleanupIdentity } from "../shared/idle-cleanup.js";
 
 const takeLock = withLock as any;
-export type SteerBriefDeps = SteerDeliveryDeps;
-export interface StagedBriefIdentity { stageId: string; epoch: number | null }
+type SteerBriefDeps = SteerDeliveryDeps;
+interface StagedBriefIdentity { stageId: string; epoch: number | null }
 
 function steerOrThrow(state: any, agentId: string): void {
   const agent = (state.agents ?? []).find((a: any) => a?.id === agentId);

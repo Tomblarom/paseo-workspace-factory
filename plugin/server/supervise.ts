@@ -3,13 +3,14 @@
 // steer that is active at send time, a watchdog timer (stale marking,
 // unanswered-wake failover), and the post-boot combined wake. Workers belong
 // to the scope, so delivery re-reads the scope state. The plugin never archives and
-// never wakes background agents. Design: docs/design/supervision-design.md.
+// never wakes background agents.
 //
 // All register rules come from the core (./core/supervision.mjs)
 // and are never duplicated here; plugin-only text and scans live in
 // ../shared/supervise.ts. Only erasable TypeScript: node --test imports this
 // file with type stripping (see plugin/test/ts-resolve-hooks.mjs).
 import { deliverSteer, dispatchAssignmentReport, finishSteerDelivery, isAutomaticActivation, pendingSteerDelivery, type EventBatch, type SteerDeliveryDeps } from "./steer-delivery.js";
+import { applyResume } from "./resume-apply.js";
 import { ASSIGNMENT_KEY } from "./core/assign.mjs";
 import { scopeHolder } from "./core/scope-guard.mjs";
 import { isAdvisorSteer } from "./core/config.mjs";
@@ -21,7 +22,7 @@ import { readCleanupAction, readEffectReceipt, readStagedSteerBrief, readSteerAc
 import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyAdmission, steerRouteFailure } from "./steer-admission.js";
 import { managedSteerRouteCandidate, noSuitableSteerPolicy, readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type ManagedCreation, type RoutingSnapshot } from "./steer-routing.js";
 import { hasActiveAgentWork } from "./agent-context.js";
-import { canMarkWorkerStale, filterStaleWorkerEvents, isExplicitScopeWorker, type WakeEvent } from "./worker-wakes.js";
+import { activeWorkerTurn, canMarkWorkerStale, filterStaleWorkerEvents, isExplicitScopeWorker, workerHasBackgroundWork, type WakeEvent } from "./worker-wakes.js";
 import { retryWorkerHandover } from "./core/workers.mjs";
 import * as paseoCore from "./core/paseo.mjs";
 import * as scopeCore from "./core/scope.mjs";
@@ -60,7 +61,6 @@ const {
   formatWakeMessage,
   isBatchDue,
   markWakeSent,
-  openWorkers,
   planWake,
   queuePendingWake,
   readWorkers,
@@ -75,7 +75,7 @@ const {
   zerosubPendingTarget,
 } = S;
 const { AGENTS_KEY, updateAgentEntry } = AS;
-const { QUOTA_DEFAULTS, accountForAgent, liveAgentPool, quotaExhausted } = Q;
+const { QUOTA_DEFAULTS, accountForAgent, liveAgentPool } = Q;
 import { factoryIdentity, isStaleOpenTurn, liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import { waitsOnlyForUser } from "../shared/checkpoint-block.mjs";
 import { NATIVE_REPORT_GRACE_MS, findNativeReports } from "./native-reports.js";
@@ -98,6 +98,7 @@ import {
   scopeLastWakeAt,
   steerWakeResponse,
   type SupervisionSettings,
+  type WorkerAutoResume,
 } from "../shared/supervise.js";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
@@ -106,7 +107,7 @@ const OWNER_KEY = "wsf.owner";
 const BUSY_STATUSES = ["running", "initializing"];
 const FACTORY_CMD = "paseo-factory";
 
-export interface SettingsSource {
+interface SettingsSource {
   settings?: SupervisionSettings | null;
   getSettings?: () => Promise<SupervisionSettings | null>;
   getConfig?: () => Promise<any>;
@@ -137,24 +138,18 @@ export interface SuperviseDeps extends SettingsSource, ZerosubSource {
 }
 
 // ---------------------------------------------------------------------------
-// Module state: the daemon handle (lent by hooks, like the cold sweep), the
-// quiet-period flags, failover progress, and the last watchdog scan. All
+// Module state: quiet-period flags, failover progress, and watchdog scan. All
 // in-memory: after a restart everything recomputes from the register and the
 // agent activity, and the boot check re-arms the combined wake.
 // ---------------------------------------------------------------------------
 
-let supervisionPaseo: any = null;
 let bootCheckDone = false;
-let draining = false;
 let lastWatchdogScanMs = 0;
 const failoverAsked = new Map<string, { epoch: number | null; activeSlot: string | null; asked: string[]; updatedAt: string }>();
 const sendingScopeWakes = new Set<string>();
 /** First sighting (epoch ms) of each agent's current ZeroSub pending move. */
 const zerosubPendingSince = new Map<string, number>();
 
-export function captureSupervisionPaseo(paseo: any): void {
-  if (paseo) supervisionPaseo = paseo;
-}
 
 export function isBootCheckDone(): boolean {
   return bootCheckDone;
@@ -162,20 +157,6 @@ export function isBootCheckDone(): boolean {
 
 export function markBootCheckDone(): void {
   bootCheckDone = true;
-}
-
-export function isDraining(): boolean {
-  return draining;
-}
-
-/**
- * Arms the drain quiet period explicitly (tests, manual quiet). Production
- * quiet also engages via the wsf.drain marker the CLI/plugin drain writes in
- * every scope's main workspace; every quiet check ORs the flag with the
- * scope's marker (stale markers past timeoutAt + 1 min are ignored).
- */
-export function setDraining(value: boolean): void {
-  draining = value;
 }
 
 /** Failover progress for tests (a copy). */
@@ -187,11 +168,9 @@ export function failoverStateForTests(): Record<string, { activeSlot: string | n
   return out;
 }
 
-/** Clears flags, failover progress, the scan stamp, and the handle; tests only. */
+/** Clears the boot flag, failover progress, the scan stamp, and the handle; tests only. */
 export function resetSupervisionForTests(): void {
-  supervisionPaseo = null;
   bootCheckDone = false;
-  draining = false;
   lastWatchdogScanMs = 0;
   failoverAsked.clear();
   sendingScopeWakes.clear();
@@ -302,7 +281,7 @@ function deliveryDeps(deps: SuperviseDeps): SteerDeliveryDeps {
 export async function supervisionQuiet(paseo: any, workspaceIds: string[], deps: SuperviseDeps = {}): Promise<string | null> {
   if (await deps.delivery?.isFactoryPaused?.()) return "paused";
   if (!(deps.bootCheckDone ?? isBootCheckDone())) return "boot";
-  if (deps.draining ?? isDraining()) return "drain";
+  if (deps.draining) return "drain";
   const { nowMs } = stampsOf(deps);
   for (const id of new Set(workspaceIds)) {
     const meta = await refreshWorkspaceMeta(paseo, id);
@@ -426,7 +405,7 @@ function domainHubSteers(
  * plan --adopt-worker, or created before the plugin ran). Never overwrites an
  * existing entry; the caller checks first.
  */
-export async function backfillWorker(
+async function backfillWorker(
   paseo: any,
   scope: any,
   agent: any,
@@ -452,7 +431,7 @@ export async function backfillWorker(
 // agent.create.after: register agents started by a labelled scope steer.
 // ---------------------------------------------------------------------------
 
-export interface CreateAfterResult {
+interface CreateAfterResult {
   ok: boolean;
   action: "registered" | "skip" | "disabled";
   reason?: string;
@@ -523,7 +502,6 @@ export async function handleCreateAfter(
   context: { paseo: any },
   deps: SuperviseDeps = {},
 ): Promise<CreateAfterResult> {
-  captureSupervisionPaseo(context?.paseo);
   try {
     return await runCreateAfter(context.paseo, payload?.agent ?? null, deps);
   } catch (error) {
@@ -538,7 +516,7 @@ export async function handleCreateAfter(
 // Wakes: always to the steer that is active at send time.
 // ---------------------------------------------------------------------------
 
-export interface SendWakeResult {
+interface SendWakeResult {
   sent: boolean;
   reason?: string;
   detail?: string;
@@ -571,10 +549,14 @@ async function skipNativeReports(
 ): Promise<{ events: WakeEvent[]; held: boolean }> {
   const { nowMs } = stampsOf(deps);
   const isRecent = (stamp: unknown) => nowMs - Date.parse(String(stamp ?? "")) < NATIVE_REPORT_GRACE_MS;
-  const reports = await findNativeReports(paseo, target.id, events);
+  const reports = await findNativeReports(paseo, target.id, events.filter((event) => event.state !== "overdue"));
   const remaining: WakeEvent[] = [];
   let held = false;
   for (const event of events) {
+    if (event.state === "overdue") {
+      remaining.push(event);
+      continue;
+    }
     const report = reports.get(event.workerId);
     const steerTurnEnded = Boolean(report?.steerTurnId && targetEntry?.lastTurnId === report.steerTurnId);
     if (report && steerTurnEnded && targetEntry?.outcome === "completed") {
@@ -807,15 +789,31 @@ interface WorkerTurn {
   error: string | null;
   checkpoint: ReturnType<typeof import("../shared/checkpoint-block.mjs").parseCheckpointBlock>;
   timelineUnavailable?: boolean;
+  promptMessageId?: string;
+  quotaLimit?: WorkerAutoResume["quotaLimit"];
 }
 
-export async function prepareWorkerTurn(turn: WorkerTurn, deps: SuperviseDeps) {
+export async function prepareWorkerTurn(turn: WorkerTurn, deps: SuperviseDeps, paseo: any) {
   const settings = await resolveSettings(deps);
   if (!settings?.enabled) return null;
   const switchRow = findZerosubSwitch(turn.entries);
-  return { ...turn, settings, switchRow,
+  const hasBackgroundWork = turn.outcome === "completed" && !turn.checkpoint && !turn.timelineUnavailable &&
+    await workerHasBackgroundWork(paseo, turn.agent.id) === true;
+  return { ...turn, settings, switchRow, hasBackgroundWork,
     zerosub: await resolveZerosub({ ...deps.delivery, ...deps }),
   };
+}
+
+function workerAutoResume(turn: WorkerTurn, previous: WorkerAutoResume | undefined, epoch: number, nowMs: number): WorkerAutoResume | undefined {
+  if (turn.outcome !== "failed" || !turn.turnId || !Number.isInteger(epoch) ||
+      /\b(?:abort(?:ed|error)?|cancel(?:ed|led|lation)?|user interrupt)\b/i.test(turn.error ?? "")) return undefined;
+  if (previous?.attempted && (!turn.promptMessageId || turn.promptMessageId === previous.messageId ||
+      turn.promptMessageId.startsWith("wsf-worker-auto-resume-"))) return previous;
+  const providerFailure = /\b(?:50[0234]|service unavailable|provider (?:unavailable|overloaded|internal error)|overloaded_error|model_capacity_exhausted|capacity exhausted)\b/i;
+  const networkFailure = /\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|ENOTFOUND|network error|connection (?:reset|refused|timed out|closed)|socket hang up)\b/i;
+  if (!turn.quotaLimit && !providerFailure.test(turn.error ?? "") && !networkFailure.test(turn.error ?? "")) return undefined;
+  return { turnId: turn.turnId, epoch, messageId: `wsf-worker-auto-resume-${turn.agent.id}-${turn.turnId}`,
+    userMessageAt: turn.agent.lastUserMessageAt ?? null, notBefore: nowMs + 30_000, quotaLimit: turn.quotaLimit ?? null };
 }
 
 /** Runs under the turn hook's workspace lock, alongside the agent entry update. */
@@ -848,7 +846,12 @@ export function recordWorkerTurn(
     }),
   }, agent.id, ack ? "checkpoint-done" : event);
   const entry = updated[agent.id];
+  const waitingForBackground = event === "turn-no-checkpoint" && turn.hasBackgroundWork;
+  if (waitingForBackground) entry.state = "running";
   const newState = entry.state;
+  const retry = workerAutoResume(turn, current?.autoResume, wsfOf(metadata)?.epoch, nowMs);
+  if (retry && zerosubSwitchFollowup(switchRow).decision !== "suppress") entry.autoResume = retry;
+  else delete entry.autoResume;
   const identicalPending = current?.pendingWake?.digest === digest;
   const isFailureEvent = event === "turn-failed" || event === "turn-canceled";
   const newTurnAfterFinish = Boolean(current?.followUpAt && (!current?.lastFinishedAt || Date.parse(current.followUpAt) >= Date.parse(current.lastFinishedAt)));
@@ -856,7 +859,7 @@ export function recordWorkerTurn(
   const missingCheckpoint = event === "turn-no-checkpoint";
   // Preserve any undelivered wake across follow-up acks/duplicates; only a new
   // deliverable report (or explicit zerosub continuation) supersedes it.
-  entry.pendingWake = current?.pendingWake ?? null;
+  entry.pendingWake = current?.pendingWake?.state === "overdue" ? null : current?.pendingWake ?? null;
   const lastMessageAt = Date.parse(agent.lastUserMessageAt ?? "");
   if (lastMessageAt >= Date.parse(current?.lastFinishedAt ?? "") &&
       !(Date.parse(current?.followUpAt ?? "") >= lastMessageAt)) entry.followUpAt = agent.lastUserMessageAt;
@@ -869,6 +872,7 @@ export function recordWorkerTurn(
   const done = (action: TurnAfterResult["action"], reason?: string, send?: boolean) => ({
     register: updated, result: { ok: true, action, reason, event, state: newState }, send,
   });
+  if (waitingForBackground) return done("skipped", "waiting-for-background-work");
   if (ack || repeated) return done("skipped", ack ? "acknowledgment" : "duplicate-report");
   if (missingCheckpoint && current?.missingCheckpointReminded) return done("skipped", "checkpoint-already-requested");
   if (zerosubSwitchFollowup(switchRow).decision === "suppress") {
@@ -880,7 +884,7 @@ export function recordWorkerTurn(
     lastWakeAt: scopeLastWakeAt(register),
     batchMinutes: settings.batchMinutes,
     wakeDebounceSeconds: settings.wakeDebounceSeconds,
-    draining: (deps.draining ?? isDraining()) || isDrainMarkerActive(metadata[DRAIN_METADATA_KEY], nowMs),
+    draining: deps.draining || isDrainMarkerActive(metadata[DRAIN_METADATA_KEY], nowMs),
     bootCheckDone: deps.bootCheckDone ?? isBootCheckDone(),
     zerosub,
     zerosubPendingSince: trackZerosubPending(agent.id, zerosub ? zerosubPendingTarget(zerosub, agent.id) : null, nowMs),
@@ -912,7 +916,7 @@ export async function finishWorkerTurn(
   }
 }
 
-export interface ArchiveAfterResult {
+interface ArchiveAfterResult {
   ok: boolean;
   action: "removed" | "skipped" | "disabled";
   reason?: string;
@@ -940,7 +944,6 @@ export async function runArchiveAfter(
 
 /** Never throws out of the hook (log and continue). */
 export async function handleArchiveAfter(payload: { agent: { id: string } }, context: { paseo: any }, deps: SuperviseDeps = {}): Promise<ArchiveAfterResult> {
-  captureSupervisionPaseo(context?.paseo);
   try {
     return await runArchiveAfter(context.paseo, payload?.agent ?? null, deps);
   } catch (error) {
@@ -951,7 +954,7 @@ export async function handleArchiveAfter(payload: { agent: { id: string } }, con
 
 // ---------------------------------------------------------------------------
 // Pending deliveries are retried one brief per scope per tick.
-export interface RetryWakeBriefResult {
+interface RetryWakeBriefResult {
   attempted: boolean;
   delivered: boolean;
   reason?: string;
@@ -1012,7 +1015,7 @@ export async function retryPendingWakeBrief(
 // Batch flush: due pending wakes go out as one combined wake per scope.
 // ---------------------------------------------------------------------------
 
-export interface FlushResult {
+interface FlushResult {
   flushed: boolean;
   reason?: string;
   detail?: string;
@@ -1030,7 +1033,7 @@ export async function flushScope(
   if (!settings?.enabled && !deps.delivery) return { flushed: false, reason: "disabled" };
   const { nowMs } = stampsOf(deps);
   const flushedMeta = await refreshWorkspaceMeta(paseo, scope.workspaceId);
-  if ((deps.draining ?? isDraining()) || isDrainMarkerActive(flushedMeta[DRAIN_METADATA_KEY], nowMs)) {
+  if (deps.draining || isDrainMarkerActive(flushedMeta[DRAIN_METADATA_KEY], nowMs)) {
     return { flushed: false, reason: "drain" };
   }
   if (!(deps.bootCheckDone ?? isBootCheckDone())) return { flushed: false, reason: "boot" };
@@ -1089,6 +1092,19 @@ export async function flushAllScopes(paseo: any, deps: SuperviseDeps & { state?:
         logOf(deps)(`[factory] supervise: assignment recovery for ${scope.id} failed (${error instanceof Error ? error.message : String(error)})`);
       }
     }
+    if (settings?.enabled && deps.buildBrief && !deps.draining &&
+        (deps.bootCheckDone ?? isBootCheckDone()) && !isDrainMarkerActive(meta?.[DRAIN_METADATA_KEY], stampsOf(deps).nowMs)) {
+      for (const [agentId, entry] of Object.entries(readWorkers(meta)) as [string, { state?: string; retired?: boolean; autoResume?: WorkerAutoResume }][]) {
+        const retry = entry.autoResume;
+        if (entry.retired || entry.state !== "interrupted" || !retry?.turnId || retry.attempted || retry.notBefore > stampsOf(deps).nowMs) continue;
+        try {
+          await applyResume(paseo, { agentId, workspaceId: scope.workspaceId }, { ...deliveryDeps(deps),
+            autoWorkerTurn: retry.turnId, now: () => stampsOf(deps).nowIso, buildBrief: deps.buildBrief });
+        } catch (error) {
+          logOf(deps)(`[factory] supervise: worker resume for ${scope.id} failed (${error instanceof Error ? error.message : String(error)})`);
+        }
+      }
+    }
     const hasBrief = Object.values(meta?.[AGENTS_KEY] ?? {}).some((entry) => retryableDelivery(entry, meta, settings?.enabled === true));
     if (!hasBrief && !meta?.[METADATA_KEY]?.workerHandover && !meta?.[METADATA_KEY]?.queuedSwitch && !(settings?.enabled && collectPendingWakes(readWorkers(meta)).length)) continue;
     try {
@@ -1106,7 +1122,7 @@ export async function flushAllScopes(paseo: any, deps: SuperviseDeps & { state?:
 // Boot finished: restart marks interrupt workers, then one combined wake.
 // ---------------------------------------------------------------------------
 
-export interface BootFinishedResult {
+interface BootFinishedResult {
   ok: boolean;
   action: "wakes" | "disabled";
   marked: string[];
@@ -1176,7 +1192,7 @@ export async function runBootFinished(
       log(`[factory] supervise: boot mark failed (${error instanceof Error ? error.message : String(error)})`);
     }
   }
-  const drainingFlag = deps.draining ?? isDraining();
+  const drainingFlag = deps.draining;
   const { nowMs } = stampsOf(deps);
   const agentById = new Map<string, any>((paseoState.agents ?? []).map((agent: any) => [agent?.id, agent]));
   const wakes: { scopeId: string; sent: boolean; reason?: string }[] = [];
@@ -1276,7 +1292,6 @@ export async function handleBootFinished(
   marks: { agentId?: unknown; scopeId?: unknown }[] | null,
   deps: SuperviseDeps = {},
 ): Promise<BootFinishedResult> {
-  captureSupervisionPaseo(paseo);
   try {
     return await runBootFinished(paseo, marks, deps);
   } catch (error) {
@@ -1289,7 +1304,7 @@ export async function handleBootFinished(
 // Failover: an unanswered wake walks the candidate chain.
 // ---------------------------------------------------------------------------
 
-export interface FailoverResult {
+interface FailoverResult {
   action: "failover" | "wait" | "answered" | "busy" | "clear" | "abort" | "none";
   reason?: string;
   to?: { kind: string; slot?: string | null; steerId: string; scopeId?: string | null } | null;
@@ -1931,7 +1946,7 @@ export async function runFailoverCheck(
 // Watchdog scan and timer.
 // ---------------------------------------------------------------------------
 
-export interface WatchdogResult {
+interface WatchdogResult {
   ran: boolean;
   backfilled: string[];
   removed: string[];
@@ -1960,7 +1975,7 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
   const paseoState = deps.state ?? ((await readPaseoState(paseo)) as any);
   const scopes = listScopes(paseoState);
   const result: WatchdogResult = { ran: true, backfilled: [], removed: [], reconciled: [], stale: [], failovers: [] };
-  const drainingFlag = deps.draining ?? isDraining();
+  const drainingFlag = deps.draining;
   const bootDone = deps.bootCheckDone ?? isBootCheckDone();
   for (const scope of scopes) {
     try {
@@ -2016,8 +2031,34 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
           state?: unknown;
           startedAt?: unknown;
           lastWakeAt?: unknown;
+          pendingWake?: { state?: string; turnId?: string };
         };
         const agentEntry = asRecord(agentState[id]);
+        const overdueTurn = (live: any, worker: any, agentRecord: any) => {
+          if (worker?.retired || !isExplicitScopeWorker(live, scope.id) ||
+              (worker?.pendingWake && worker.pendingWake.state !== "overdue")) return null;
+          const turn = activeWorkerTurn(live, agentRecord);
+          return turn && turn.turnId !== worker?.lastOverdueTurnId && shouldMarkStale({
+            entry: worker, nowMs, staleMinutes: settings.staleMinutes, lastActiveMs: Date.parse(turn.startedAt ?? ""),
+          }) ? turn.turnId : null;
+        };
+        const obsoleteWake = typed.pendingWake?.state === "overdue" &&
+          activeWorkerTurn(agent, agentEntry)?.turnId !== typed.pendingWake.turnId;
+        if (overdueTurn(agent, entry, agentEntry) || obsoleteWake) {
+          const live = await refreshAgent(paseo, id);
+          await updateWorkerEntry({
+            client: paseo, workspaceId: mainId, workerId: id, lock,
+            patch: (current: any, metadata: Record<string, any>) => {
+              const turnId = overdueTurn(live, current, metadata[AGENTS_KEY]?.[id]);
+              if (turnId) return { lastOverdueTurnId: turnId, pendingWake: { state: "overdue", queuedAt: nowIso, turnId } };
+              if (live && current?.pendingWake?.state === "overdue" &&
+                  activeWorkerTurn(live, metadata[AGENTS_KEY]?.[id])?.turnId !== current.pendingWake.turnId) {
+                return { pendingWake: null };
+              }
+              return null;
+            },
+          });
+        }
         const busy =
           (agent && (isBusyStatus(agent.status) || agent.activeTurn !== null && agent.activeTurn !== undefined)) ||
           liveOpenTurnOf(agent, agentEntry, nowMs) !== null;
@@ -2041,17 +2082,15 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
             agent?.updatedAt,
             typed.startedAt,
           );
-          if (
-            shouldMarkStale({
-              entry: typed,
-              nowMs,
-              lastActiveMs: lastActive ?? NaN,
-              staleMinutes: settings.staleMinutes,
-            })
-          ) {
-            // Use one conditional write so a concurrent removal or reassignment
-            // cannot be undone by the watchdog creating an entry from old data.
+          const stale = { entry: typed, nowMs, lastActiveMs: lastActive ?? NaN, staleMinutes: settings.staleMinutes };
+          if (shouldMarkStale(stale)) {
+            // Background work or an unavailable query buys one extra stale interval.
+            const backgroundLimit = settings.staleMinutes * 2;
+            const checkBackground = !shouldMarkStale({ ...stale, staleMinutes: backgroundLimit });
             const live = await refreshAgent(paseo, id);
+            if (!canMarkWorkerStale(live, agentEntry) ||
+                (checkBackground && await workerHasBackgroundWork(paseo, id) !== false)) continue;
+            // Recheck the same threshold against current activity before marking stale.
             const updated = await updateWorkerEntry({
               client: paseo,
               workspaceId: mainId,
@@ -2059,7 +2098,7 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
               patch: (current: any, currentMeta: Record<string, any>) => {
                 const currentAgentEntry = currentMeta[AGENTS_KEY]?.[id];
                 if (!canMarkWorkerStale(live, currentAgentEntry) || !shouldMarkStale({
-                  entry: current, nowMs, staleMinutes: settings.staleMinutes,
+                  entry: current, nowMs, staleMinutes: checkBackground ? settings.staleMinutes : backgroundLimit,
                   lastActiveMs: maxStampMs(currentAgentEntry?.lastTurnEndedAt, live?.lastUserMessageAt,
                     live?.updatedAt, current?.startedAt) ?? NaN,
                 })) return null;
@@ -2091,8 +2130,9 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
   return result;
 }
 
-export interface SupervisionTimerDeps {
-  ensureBoot?: (paseo: any) => void;
+interface SupervisionTimerDeps {
+  paseo: any;
+  ensureBoot?: () => void;
   getSettings: () => Promise<SupervisionSettings | null>;
   getConfig?: () => Promise<any>;
   getZerosub?: SuperviseDeps["getZerosub"];
@@ -2109,6 +2149,7 @@ export interface SupervisionTimerDeps {
  * unanswered wakes use the independent watchdog cadence.
  */
 export function startSupervisionTimer({
+  paseo,
   ensureBoot,
   getSettings,
   intervalMs = 10_000,
@@ -2124,10 +2165,9 @@ export function startSupervisionTimer({
   let checking = false;
   let lastDeferred = new Map<string, string>();
   const timer = setInterval(() => {
-    if (stopped || checking || !supervisionPaseo) return;
+    if (stopped || checking) return;
     checking = true;
-    const paseo: any = supervisionPaseo;
-    if (!isBootCheckDone()) ensureBoot?.(paseo);
+    if (!isBootCheckDone()) ensureBoot?.();
     void (async () => {
       try {
         const settings = await getSettings();

@@ -95,7 +95,7 @@ export function ModelSettingsSections(props: ModelSettingsProps) {
                   <SettingsRow
                     key={name}
                     label={`${index + 1}. ${name}`}
-                    hint={profile ? profileSummary(profile, entries) : "Unknown profile"}
+                    hint={profile ? profileSummary(profile, entries) : "Profile is missing"}
                     error={fieldErrors[field]}
                   >
                     <View style={{ flexDirection: "row", gap: 4 }}>

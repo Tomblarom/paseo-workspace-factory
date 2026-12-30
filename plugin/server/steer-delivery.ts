@@ -20,7 +20,6 @@ import { type ZerosubSource } from "./zerosub-runtime.js";
 import { steerQuotaAdmission as quotaOnlyAdmission, activationQuotaAdmission, quotaAdmission, movedAccountAdmission, readAdmissionSnapshot, readPrivacyAdmission, type AdmissionDeps } from "./steer-admission.js";
 import { routeMatchesIntent } from "./core/routing.mjs";
 import { readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type RoutingIntent } from "./steer-routing.js";
-export { decideSteerDelivery } from "./steer-routing.js";
 import {
   cleanupIdentity, formatResumeMessage, isClaudeProvider, RESUME_PENDING_REASON,
   type CleanupSettings, type ResumeClearSettings,
@@ -86,7 +85,7 @@ interface DeliveryInput {
   intent?: RoutingIntent;
 }
 
-export interface PendingSteerDelivery {
+interface PendingSteerDelivery {
   wakeId: string;
   renewal: Renewal;
   phase: Phase;
@@ -445,7 +444,7 @@ async function releaseUnattemptedAssignment(paseo: any, previous: AssignmentTarg
 }
 
 /** Reserve the existing K7 action even when the recipient is currently busy. */
-export async function reserveAssignmentDelivery(
+async function reserveAssignmentDelivery(
   paseo: any, input: { workspaceId: string; agentId: string; epoch: number; scopeId: string; actionId: string; text: string; sourceWorkspaceId: string },
   deps: SteerDeliveryDeps = {},
 ): Promise<DeliveryResult> {
@@ -1036,9 +1035,9 @@ ${pending.note}` : brief;
                 (event.queuedAt !== undefined ? queued.queuedAt !== event.queuedAt : Date.parse(queued.queuedAt) > Date.parse(pending.queuedAt)) ||
                 (event.digest && queued.digest !== event.digest));
               const latestWake = worker.lastWakeAt && worker.lastWakeAt > at ? worker.lastWakeAt : at;
-              const report = !batch.takeover && event.digest ? event : undefined;
+              const report = !batch.takeover && (event.digest || event.state === "overdue") ? event : undefined;
               if (latestWake === worker.lastWakeAt && (batch.takeover || superseded || !queued) &&
-                  (!report || worker.reportedDigests?.includes(report.digest))) return null;
+                  (!report?.digest || worker.reportedDigests?.includes(report.digest))) return null;
               const marked = markSent(worker, { at, clearPending: !batch.takeover && !superseded, report, takeover: Boolean(batch.takeover) });
               return marked;
             },

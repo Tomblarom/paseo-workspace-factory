@@ -89,7 +89,7 @@ export function formatSteerQuota(agent: { id: string; provider?: string; model?:
   const sampledAt = quotaSampleAt(accountId ? account : pool, !accountId && pool ? quotaSampledAt : null);
   const name = accountId ? accountAliases.get(accountId) ?? "Linked account" : "Provider pool";
   const label = pending ? `${name} (move pending)` : name;
-  if (sampledAt === null || sampledAt > now) return `${label} · usage unknown`;
+  if (sampledAt === null || sampledAt > now) return label;
   if (isQuotaSampleStale(sampledAt, now, quotaSampleMinutes)) return `${label} · usage sample stale`;
   const windows: ReportedWindow[] = accountId
     ? account?.windows?.length
@@ -100,7 +100,7 @@ export function formatSteerQuota(agent: { id: string; provider?: string; model?:
   const used = windows
     .map(({ alias, usedPct, resetsAt }) => quotaWindow(alias, usedPct, sampledAt, resetsAt, now, quotaSampleMinutes))
     .flatMap(({ alias, usedPct }) => usedPct === null ? [] : [`${alias} ${Number(usedPct.toFixed(1))}% used`]);
-  return `${label} · ${used.length ? used.join(", ") : "usage unknown"}`;
+  return used.length ? `${label} · ${used.join(", ")}` : label;
 }
 
 function iso(ms: number | null): string | null {

@@ -1,6 +1,6 @@
 import { AGENTS_KEY, currentFreshHint, updateAgentEntry } from "./core/agent-state.mjs";
 import { METADATA_KEY, readPaseoState } from "./core/paseo.mjs";
-import { QUOTA_DEFAULTS, quotaEntry } from "./core/quota.mjs";
+import { quotaEntry } from "./core/quota.mjs";
 import { evaluateQuota } from "../shared/quota-engine.mjs";
 import { listScopes } from "./core/scope.mjs";
 import { isCleanupProtected, WORKERS_KEY } from "./core/supervision.mjs";
@@ -57,19 +57,6 @@ let effectBlock: { at: string; reason: string } | null = null;
 let lastMode: string | null = null;
 let daily: { day: string; count: number } = { day: "", count: 0 };
 
-/**
- * The daemon handle for the timer. The server entry receives no PaseoApi of
- * its own, so hook, RPC, and subscription contexts lend theirs; the timer
- * ticks idle until the first one arrives.
- * Limitation: a headless daemon with zero interaction never captures a
- * handle, so its first sweep waits for the first contact.
- */
-let sweepPaseo: any = null;
-
-export function captureSweepPaseo(paseo: any): void {
-  if (paseo) sweepPaseo = paseo;
-}
-
 /** Reads the C5 settings document; null fails the sweep closed. */
 export async function readCleanupSettings(handle: {
   read: () => Promise<{ status: string; values?: unknown }>;
@@ -91,7 +78,7 @@ export function noteEffectFailure(reason: string): void {
   );
 }
 
-export function isEffectBlocked(): boolean {
+function isEffectBlocked(): boolean {
   return effectBlock !== null;
 }
 
@@ -154,14 +141,14 @@ function openWorkerCount(workers: Record<string, unknown>): number {
   return count;
 }
 
-export interface SweepResult {
+interface SweepResult {
   agentId: string;
   action: string;
   sent: boolean;
   reason: string;
 }
 
-export interface SweepDeps {
+interface SweepDeps {
   paseo: any;
   settings: CleanupSettings;
   nowMs?: number;
@@ -183,7 +170,7 @@ export interface SweepDeps {
   rewindFn?: SweepRewind;
 }
 
-export interface CleanupQuotaCheck {
+interface CleanupQuotaCheck {
   /** Agent to resolve through the ZeroSub routes; without it the pool fallback applies. */
   agentId?: string | null;
   /** Normalized ZeroSub state; null/undefined keeps the provider-pool check. */
@@ -545,9 +532,9 @@ async function sweepAgent(
   return { agentId: agent.id, action: recheck.action, sent: true, reason: recheck.reason };
 }
 
-export type CleanupKind = "clear" | "compact";
+type CleanupKind = "clear" | "compact";
 
-export interface RunCleanupOptions {
+interface RunCleanupOptions {
   /** Main workspace id; resolved from the agent labels when absent. */
   workspaceId?: string;
   liveIds?: string[] | null;
@@ -564,7 +551,7 @@ export interface RunCleanupOptions {
   lock?: (name: string, fn: (held: { verify: () => void }) => Promise<any>) => Promise<any>;
 }
 
-export interface RunCleanupResult {
+interface RunCleanupResult {
   workspaceId: string;
   sessionId: string | null;
   kind: CleanupKind;
@@ -667,7 +654,8 @@ export async function runCleanup(
   return { workspaceId, sessionId, kind, reason };
 }
 
-export interface TimerDeps {
+interface TimerDeps {
+  paseo: SweepDeps["paseo"];
   readSettings: () => Promise<CleanupSettings | null>;
   intervalMs?: number;
   log?: (message: string) => void;
@@ -681,9 +669,9 @@ export interface TimerDeps {
 
 /**
  * Runs sweepOnce on an interval; the remover stops it (server cleanup).
- * Ticks idle until a hook, RPC, or subscription context lends a daemon handle.
  */
 export function startCleanupTimer({
+  paseo,
   readSettings,
   intervalMs = CACHE_CHECK_INTERVAL_MS,
   log = console.log,
@@ -695,9 +683,8 @@ export function startCleanupTimer({
   let stopped = false;
   let sweeping = false;
   const timer = setInterval(() => {
-    if (stopped || sweeping || !sweepPaseo) return;
+    if (stopped || sweeping) return;
     sweeping = true;
-    const paseo: any = sweepPaseo;
     void (async () => {
       try {
         const settings = await readSettings();

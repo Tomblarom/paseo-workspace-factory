@@ -63,7 +63,7 @@ function sdkRequire(cliPath) {
 }
 
 /** Loads the SDK that ships with the installed CLI, so both always match the daemon release. */
-export async function loadSdk(cliPath = paseoBinary()) {
+async function loadSdk(cliPath = paseoBinary()) {
   const require = sdkRequire(cliPath);
   return import(pathToFileURL(require.resolve('@getpaseo/client')).href);
 }
@@ -199,7 +199,7 @@ export function agentUsage(agent) {
 }
 
 /** Restart reasons written by the boot check (P1) and drain (P3). */
-export const RESTART_REASONS = ['daemon-restart', 'planned-restart'];
+const RESTART_REASONS = ['daemon-restart', 'planned-restart'];
 
 /** True for an interrupted reason that means "killed by a restart". */
 export function isRestartReason(reason) {

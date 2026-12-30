@@ -1,14 +1,16 @@
 {
   "id": "workspace-factory",
   "name": "Workspace Factory",
-  "description": "Coordinate Paseo steers and workers across models and accounts while preserving work through handovers and recovery.",
+  "description": "Keep coding work moving when an agent hits its usage limit. Another steer takes over the saved task and receives running workers’ reports.",
   "icon": "assets/icon.png",
   "media": [
-    "assets/factory-dashboard.png",
-    "assets/factory-handoff.png",
-    "assets/factory-register-workspace.png"
+    "assets/hero.png",
+    "assets/desktop.png",
+    "assets/handover.png",
+    "assets/phone.png",
+    "assets/dark.png"
   ],
   "requirements": {
-    "paseo": ">=0.17.1"
+    "paseo": ">=0.23.0"
   }
 }

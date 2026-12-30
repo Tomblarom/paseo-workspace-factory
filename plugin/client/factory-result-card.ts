@@ -40,7 +40,12 @@ export function describeFactoryResult(result: FactoryPanelResult, actions: Facto
     case "quota": {
       const { sampledAt, warnPct, exhaustedPct, pools, accounts, steers, workers } = result.quota;
       return { title: "Quota", summary: `Warn at ${warnPct}% · exhausted at ${exhaustedPct}%`,
-        details: { sampledAt, pools, accounts, steers, workers } };
+        details: {
+          sampledAt,
+          pools: pools.map(({ state, ...pool }) => state === "unknown" ? pool : { ...pool, state }),
+          accounts: accounts?.map(({ state, ...account }) => state === "unknown" ? account : { ...account, state }),
+          steers, workers,
+        } };
     }
     case "plan": {
       const { hash, plans } = result.plan;
@@ -68,7 +73,7 @@ export function describeFactoryResult(result: FactoryPanelResult, actions: Facto
           executed: Array.isArray(row?.executed) ? row.executed.length : 0 })) };
     }
     case "checkpointPreview":
-      return { title: "Checkpoint preview", summary: `${result.repo ?? "Current workspace"} · epoch ${result.preview.epoch ?? "unknown"}`,
+      return { title: "Checkpoint preview", summary: [result.repo ?? "Current workspace", result.preview.epoch == null ? null : `epoch ${result.preview.epoch}`].filter(Boolean).join(" · "),
         details: result.preview.fields, confirmation: { label: "Confirm checkpoint", press: actions.confirmCheckpoint } };
     case "checkpointWritten": {
       const checkpoint = record(result.written.checkpoint);
@@ -91,7 +96,7 @@ export function describeFactoryResult(result: FactoryPanelResult, actions: Facto
       const target = kind === "worker" ? "worker" : `Steer ${slot}`;
       if (refreshMode === "noop") return { title: "Refresh preview", summary: `${target} is already empty.` };
       const replacement = refreshMode === "new-agent";
-      return { title: "Refresh preview", summary: `${replacement ? "Replace" : "Rewind"} ${target} · ${provider ?? "?"}/${model ?? "?"}`, output: packet,
+      return { title: "Refresh preview", summary: [`${replacement ? "Replace" : "Rewind"} ${target}`, [provider, model].filter(Boolean).join("/")].filter(Boolean).join(" · "), output: packet,
         warnings: [...(replacement ? ["The previous agent will be archived. Paseo may route the replacement to a different account."] : []),
           ...(checkpoint ? [] : ["No task checkpoint. Confirm it with the user first."]), ...(warnings ?? [])],
         confirmation: { label: replacement ? "Create replacement and archive previous agent" : "Rewind and deliver", press: actions.confirmFresh } };

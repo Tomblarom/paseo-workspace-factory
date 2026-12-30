@@ -20,7 +20,7 @@ import {
 import { getQuotaSampledAt, getQuotaSnapshot } from "./quota.js";
 import { readZerosubStateSafe } from "./zerosub-runtime.js";
 
-export const CATALOG_TTL_MS = 60_000;
+const CATALOG_TTL_MS = 60_000;
 
 let cache: { at: number; entries: any[] } | null = null;
 
@@ -29,7 +29,7 @@ export function resetCatalogCache(): void {
   cache = null;
 }
 
-export async function loadCatalog(paseo: any, now: () => number = Date.now): Promise<any[]> {
+async function loadCatalog(paseo: any, now: () => number = Date.now): Promise<any[]> {
   if (cache && now() - cache.at < CATALOG_TTL_MS) return cache.entries;
   const result = await paseo.providers.snapshot();
   const entries = Array.isArray(result?.entries) ? result.entries : [];
@@ -117,10 +117,6 @@ export async function setModels(
   hostSettings: HostSettingsReader | null,
   now: () => number = Date.now,
 ) {
-  // Old clients can still call the RPC with these actions.
-  if (input.action === "steer-set" || input.action === "steer-rm") {
-    throw new Error("Edit model priorities in Factory settings. Manage live steers in their Paseo tabs.");
-  }
   if (!hostSettings) throw new Error("Factory settings are not available; open Factory settings and save them again");
   const state = structuredClone(await hostSettings.read());
   if (state.status !== "ready") {

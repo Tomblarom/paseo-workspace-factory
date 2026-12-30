@@ -284,7 +284,7 @@ test('each brief emits a single checkpoint, quotes pasted blocks, and identifies
 });
 
 test('any clipped checkpoint field uses whole words and names the concrete inspect command', () => {
-  for (const field of ['task', 'goal', 'tests', 'blockers', 'next']) {
+  for (const field of ['goal', 'tests', 'blockers', 'next']) {
     const word = 'abcdefghijklm';
     const value = (word + ' ').repeat(200);
     const cp = { task: 'A short task', epoch: 3, [field]: ['tests', 'blockers'].includes(field) ? [value] : value };
@@ -295,4 +295,61 @@ test('any clipped checkpoint field uses whole words and names the concrete inspe
     assert.match(packet, new RegExp(`node /plugins/wsf/cli.mjs status ${REPO} --json`));
     assert.match(packet, /brief truncated/);
   }
+});
+
+test('both checkpoint parsers preserve bulleted blockers and their continuation', async () => {
+  const { parseFinalCheckpointBlock } = await import('../plugin/shared/checkpoint-block.mjs');
+  const answer = [
+    '```text', 'CHECKPOINT', 'task: Ship it', 'tests:', '- npm test', '- tsc passed',
+    'blockers: none', '- user: Confirm the release', '  by Monday.',
+    '- domain: Request the fixture', 'next: Wait', 'status: partial', '```',
+  ].join('\n');
+  for (const parse of [parseCheckpointBlock, parseFinalCheckpointBlock]) {
+    const checkpoint = parse(answer);
+    assert.deepEqual(checkpoint?.tests, ['npm test', 'tsc passed']);
+    assert.deepEqual(checkpoint?.blockers, ['user: Confirm the release by Monday.', 'domain: Request the fixture']);
+  }
+});
+
+test('both checkpoint parsers keep colon-prefixed bullets after inline values', async () => {
+  const { parseFinalCheckpointBlock } = await import('../plugin/shared/checkpoint-block.mjs');
+  const expected = {
+    task: 'Fix imports', tests: ['smoke passed', 'E2E: import failed'],
+    blockers: ['pending fixtures', 'Dependency: restore access'], next: 'Rerun E2E',
+  };
+  for (const [fieldPrefix, bulletPrefix] of [['', ''], ['- ', '  ']]) {
+    const answer = [
+      '```text', 'CHECKPOINT', fieldPrefix + 'task: Fix imports',
+      fieldPrefix + 'tests: smoke passed', bulletPrefix + '- E2E: import failed',
+      fieldPrefix + 'blockers: pending fixtures', bulletPrefix + '- Dependency: restore access',
+      fieldPrefix + 'next: Rerun E2E', '```',
+    ].join('\n');
+    assert.deepEqual(parseCheckpointBlock(answer), expected);
+    assert.deepEqual(parseFinalCheckpointBlock(answer), expected);
+  }
+  assert.equal(parseFinalCheckpointBlock('```text\nCHECKPOINT\ntask: Fix imports\ntests: smoke passed\nUnlabelled reply prose\nblockers: none\nnext: retry\n```'), null);
+});
+
+test('the final checkpoint rejects detached test bullets', async () => {
+  const { parseFinalCheckpointBlock } = await import('../plugin/shared/checkpoint-block.mjs');
+  for (const tests of [
+    ['tests: smoke passed', '', '- Release policy: manual'],
+    ['  tests: smoke passed', '- Release policy: manual'],
+    ['  tests: smoke passed', '  - E2E: import failed', '- Release policy: manual'],
+  ]) {
+    const block = ['```text', 'CHECKPOINT', 'task: Fix imports', ...tests, 'blockers: none', 'next: retry', '```'].join('\n');
+    assert.equal(parseFinalCheckpointBlock(block), null, tests.join('\n'));
+  }
+});
+
+test('handoff keeps the full task and shortens the quoted previous answer', () => {
+  const task = 'keep this requirement '.repeat(60) + 'and this ending.';
+  const lastMessage = 'prior answer '.repeat(100) + 'answer ending';
+  const packet = buildHandoff(handoffStatus({ task, epoch: 3 }), {
+    ...HANDOFF_ARGS, budget: 2400, lastMessage, maxLastChars: 2000,
+  });
+  assert.equal(parseCheckpointBlock(packet).task, task);
+  assert.ok(packet.length <= 2400);
+  assert.match(packet, /^> prior answer/m);
+  assert.doesNotMatch(packet, /answer ending/);
 });

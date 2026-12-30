@@ -1,5 +1,4 @@
-// Steer-state projection for the Factory composer pill (docs/design/steer-menu.md,
-// step 1). Pure module: it imports only the sibling cache reference (plus one
+// Steer-state projection for the Factory composer pill. Pure module: it imports only the sibling cache reference (plus one
 // erased type), so plain node:test can use it. The server feed
 // (server/steer-feed.ts) assembles the input from live state; the pill and
 // menu actions (steps 2-5) are not built here.
@@ -24,11 +23,11 @@ import {
   type CleanupProfile,
 } from "./cache-profiles.js";
 import type { NeedsResumeReason } from "./idle-cleanup.js";
-import { QUOTA_DEFAULTS, QUOTA_SAMPLE_MINUTES } from "./defaults.mjs";
+import { QUOTA_DEFAULTS } from "./defaults.mjs";
 import { evaluateQuota, quotaEntry, quotaStamp } from "./quota-engine.mjs";
 
 /** Face states in priority order (highest first); Unknown is the fallback. */
-export const STEER_STATES = [
+const STEER_STATES = [
   "running",
   "limited",
   "waiting",
@@ -73,14 +72,10 @@ export type SteerPrimaryAction =
   | "reload-or-open";
 
 /** Quota defaults; single source is QUOTA_DEFAULTS in ./defaults.mjs. */
-export const STEER_QUOTA_WARN_PCT = QUOTA_DEFAULTS.warnPct;
-export const STEER_QUOTA_EXHAUSTED_PCT = QUOTA_DEFAULTS.exhaustedPct;
-
-/** Default quota sampling cadence in minutes (supervision settings floor). */
-export const STEER_QUOTA_SAMPLE_MINUTES = QUOTA_SAMPLE_MINUTES;
+const STEER_QUOTA_EXHAUSTED_PCT = QUOTA_DEFAULTS.exhaustedPct;
 
 /** Fallback context floor; mirrors CLEANUP_DEFAULTS in idle-cleanup.ts. */
-export const STEER_MIN_CONTEXT_TOKENS = 100_000;
+const STEER_MIN_CONTEXT_TOKENS = 100_000;
 
 function stampMs(value: unknown): number | null {
   if (typeof value !== "string" || !value) return null;
@@ -97,8 +92,6 @@ function finiteNumber(value: unknown): number | null {
 // Cache TTL and warmth
 // ---------------------------------------------------------------------------
 
-export { cacheAgeMs, coolingMinutesForTtl, resolveCacheTtl, resolveWarmth } from "./cache-profiles.js";
-export type { ClaudeBilling, CacheTtl, CacheWarmth, WarmthResult } from "./cache-profiles.js";
 
 // ---------------------------------------------------------------------------
 // Context size
@@ -141,14 +134,14 @@ export function isLargeContext(
 // Quota
 // ---------------------------------------------------------------------------
 
-export type ZerosubWaiting = "idle" | "turn" | "background" | "restart";
+type ZerosubWaiting = "idle" | "turn" | "background" | "restart";
 
 const ZEROSUB_WAITING: ReadonlySet<string> = new Set(["idle", "turn", "background", "restart"]);
 
 /** Explicit ZeroSub state versions the projection understands (missing = v1). */
 const SUPPORTED_ZEROSUB_VERSIONS: ReadonlySet<string> = new Set(["1", "v1"]);
 
-export interface SteerZerosubWindow {
+interface SteerZerosubWindow {
   id: string;
   usedPct: number | null;
   resetsAt: string | null;
@@ -158,7 +151,7 @@ export interface SteerZerosubWindow {
   models?: string[];
 }
 
-export interface SteerZerosubAccount {
+interface SteerZerosubAccount {
   id: string;
   status?: string;
   sampledAt?: string | null;
@@ -169,7 +162,7 @@ export interface SteerZerosubAccount {
   exhausted?: boolean;
 }
 
-export interface SteerZerosubState {
+interface SteerZerosubState {
   version?: unknown;
   accounts?: SteerZerosubAccount[];
   agentAccount?: Record<string, string>;
@@ -177,7 +170,7 @@ export interface SteerZerosubState {
   waiting?: Record<string, string>;
 }
 
-export interface SteerPoolEntry {
+interface SteerPoolEntry {
   sessionPct?: unknown;
   usedPct?: unknown;
   weeklyPct?: unknown;
@@ -201,7 +194,7 @@ function waitingOf(zerosub: SteerZerosubState, agentId: string): ZerosubWaiting 
   return ZEROSUB_WAITING.has(value) ? (value as ZerosubWaiting) : null;
 }
 
-export interface QuotaBlocker {
+interface QuotaBlocker {
   label: string;
   resetsAt: string | null;
 }
@@ -216,7 +209,7 @@ export interface QuotaRow {
   stale: boolean;
 }
 
-export interface QuotaInput {
+interface QuotaInput {
   nowMs: number;
   agentId: string;
   /** Live model id for model-window matching. */
@@ -237,7 +230,7 @@ export interface QuotaInput {
   limitRecovered?: boolean;
 }
 
-export interface QuotaResult {
+interface QuotaResult {
   source: "account" | "pool" | "none";
   /** Live route: pendingAccountId wins (it is the current session). */
   accountId: string | null;
@@ -321,7 +314,7 @@ export function resolveQuota(input: QuotaInput): QuotaResult {
 
 export type SteerMembership = "resolved" | "ambiguous" | "unknown";
 
-export interface SteerProjectionInput {
+interface SteerProjectionInput {
   nowMs: number;
   agentId: string;
   /** False renders Unknown (transient disconnect keeps the last verified push). */
@@ -378,7 +371,7 @@ export interface SteerProjectionInput {
   exhaustedPct?: number;
 }
 
-export interface SteerProjection {
+interface SteerProjection {
   state: SteerFaceState;
   label: string;
   warmth: CacheWarmth;
@@ -538,7 +531,7 @@ export function projectSteer(input: SteerProjectionInput): SteerProjection {
       headerFacts.push(warmth.warmth === "warm" ? `Warm · cooling in ${left}` : `Cooling · cold in ${left}`);
     }
     if (quota.limited && state !== "limited") {
-      headerFacts.push(quota.resetUnknown || !quota.resetAt ? "Waiting for reset · reset unknown" : "Waiting for reset");
+      headerFacts.push("Waiting for reset");
     }
     if (freshHint) headerFacts.push("Refresh recommended");
     let nextBoundaryAt: string | null = null;

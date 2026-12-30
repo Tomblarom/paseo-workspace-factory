@@ -11,7 +11,6 @@ import { CHECKPOINT_KEY } from "./core/steer.mjs";
 import { readStagedSteerBrief, readSteerAction } from "./core/steer-action.mjs";
 import { readWorkers } from "./core/supervision.mjs";
 
-export { WORKSPACE_ACTIVITY_LIMIT };
 
 const deliveryPhases = {
   staged: { state: "pending", reason: "brief-staged", time: "queuedAt" },
@@ -57,16 +56,16 @@ type ActivityDetails =
 type ActivityOutput = RpcOutput<typeof factoryWorkspaceActivity>["events"][number];
 type ActivityContext = Pick<ActivityOutput, "participant" | "participantAgentId" | "from" | "fromAgentId" | "cause" | "renewal" | "deliveryRef">;
 type Group = { kind: NonNullable<ActivityOutput["group"]>["kind"] };
-export type WorkspaceActivityEvent = ActivityDetails & ActivityContext & Pick<ActivityOutput, "observedAt" | "group">;
+type WorkspaceActivityEvent = ActivityDetails & ActivityContext & Pick<ActivityOutput, "observedAt" | "group">;
 type DraftEvent = WorkspaceActivityEvent & { related?: Group };
 
-export interface WorkspaceActivity {
+interface WorkspaceActivity {
   kind: "recent-recorded-activity";
   events: WorkspaceActivityEvent[];
 }
 
 /** The workspace and agent membership come from the same host. */
-export interface WorkspaceActivityObservation {
+interface WorkspaceActivityObservation {
   workspace: { id: string; metadata?: Record<string, unknown> | null } | null;
   agents: readonly {
     id: string;

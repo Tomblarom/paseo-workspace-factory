@@ -397,35 +397,35 @@ test('normal local discovery is unchanged when worktrees do not match', async ()
 
 test('unknown workspace ids conflict, while local non-worktree workspaces enroll by workspace:<id> even on shared directories', async () => {
   const world = makeWorld();
-  world.checkouts['/p/caddy2k-archive'] = { remotes: {} };
+  world.checkouts['/p/sample-router-archive'] = { remotes: {} };
   const mainWs = addPlainWorkspace(world, {
-    path: '/p/caddy2k-archive',
-    title: 'Caddy2k · Main',
-    metadata: { [METADATA_KEY]: { main: true, activeSteer: 'A', epoch: 1, scope: { id: 'caddy2k-archive', kind: 'dir', locator: '/p/caddy2k-archive' } } },
+    path: '/p/sample-router-archive',
+    title: 'Sample-Router · Main',
+    metadata: { [METADATA_KEY]: { main: true, activeSteer: 'A', epoch: 1, scope: { id: 'sample-router-archive', kind: 'dir', locator: '/p/sample-router-archive' } } },
   });
-  const shared = addPlainWorkspace(world, { path: '/p/caddy2k-archive', title: 'Kamera Recherche' });
+  const shared = addPlainWorkspace(world, { path: '/p/sample-router-archive', title: 'Photo Research' });
   world.agents.push(
-    { id: 'steer-main-a', workspaceId: mainWs.id, title: 'Steer A', provider: 'codex', model: 'gpt-6.2-sol', status: 'idle', labels: { [LABEL.role]: 'steer', [LABEL.slot]: 'A', [LABEL.scope]: 'caddy2k-archive', [LABEL.repo]: 'local/caddy2k-archive' }, archivedAt: null },
-    { id: 'steer-kamera-c', workspaceId: shared.id, title: 'Steer C', provider: 'codex', model: 'gpt-6.2-sol', status: 'idle', labels: {}, archivedAt: null },
+    { id: 'steer-main-a', workspaceId: mainWs.id, title: 'Steer A', provider: 'codex', model: 'gpt-6.2-sol', status: 'idle', labels: { [LABEL.role]: 'steer', [LABEL.slot]: 'A', [LABEL.scope]: 'sample-router-archive', [LABEL.repo]: 'local/sample-router-archive' }, archivedAt: null },
+    { id: 'steer-photo-c', workspaceId: shared.id, title: 'Steer C', provider: 'codex', model: 'gpt-6.2-sol', status: 'idle', labels: {}, archivedAt: null },
   );
   const [missing] = await runnerFor(world).runPlans([{ workspace: 'wks_doesnotexist0001' }]);
   assert.equal(missing.status, 'conflict');
   assert.match(missing.conflicts[0].reason, /not found/);
 
-  const [planned] = await runnerFor(world).runPlans([{ workspace: shared.id }], { adopt: { '*': { C: 'steer-kamera-c' } } });
+  const [planned] = await runnerFor(world).runPlans([{ workspace: shared.id }], { adopt: { '*': { C: 'steer-photo-c' } } });
   assert.equal(planned.status, 'pending', JSON.stringify(planned.conflicts));
-  assert.equal(planned.repo, 'kamera-recherche');
+  assert.equal(planned.repo, 'photo-research');
   const adoptOp = planned.ops.find((op) => op.key === 'workspace.main.adopt');
-  assert.deepEqual(adoptOp?.params?.metadata?.[METADATA_KEY]?.scope, { id: 'kamera-recherche', kind: 'workspace', locator: shared.id });
-  // Must adopt Kamera Recherche's Steer C and never pull in Main's steer over legacy local/caddy2k-archive labels.
-  assert.ok(planned.ops.some((op) => op.params?.agentId === 'steer-kamera-c'));
+  assert.deepEqual(adoptOp?.params?.metadata?.[METADATA_KEY]?.scope, { id: 'photo-research', kind: 'workspace', locator: shared.id });
+  // Must adopt Photo Research's Steer C and never pull in Main's steer over legacy local/sample-router-archive labels.
+  assert.ok(planned.ops.some((op) => op.params?.agentId === 'steer-photo-c'));
   assert.ok(!planned.ops.some((op) => op.params?.agentId === 'steer-main-a'));
   assert.equal(ghCalls(world).length, 0);
 
   // Once enrolled, resolving the sibling dir scope by scope id stays unambiguous and isolated.
   shared.metadata[METADATA_KEY] = adoptOp.params.metadata[METADATA_KEY];
-  const [mainDiscovered] = await runnerFor(world).discoverAll(['caddy2k-archive']);
-  const [sharedDiscovered] = await runnerFor(world).discoverAll(['kamera-recherche']);
+  const [mainDiscovered] = await runnerFor(world).discoverAll(['sample-router-archive']);
+  const [sharedDiscovered] = await runnerFor(world).discoverAll(['photo-research']);
   assert.equal(mainDiscovered.mainWorkspace?.id, mainWs.id);
   assert.equal(sharedDiscovered.mainWorkspace?.id, shared.id);
 });
@@ -654,25 +654,25 @@ test('live github scope resolves to its own non-worktree workspace over a siblin
   const world = githubMainWorld();
   const dirClone = addPlainWorkspace(world, { path: '/p/mobile-clone', title: 'Main' });
   dirClone.metadata = { [METADATA_KEY]: { main: true, activeSteer: 'E', epoch: 1, scope: { id: 'mobile', kind: 'dir', locator: '/p/mobile-clone' } } };
-  const ghWs = addPlainWorkspace(world, { path: '/p/vag/mobile', title: 'Main' });
+  const ghWs = addPlainWorkspace(world, { path: '/p/demo/mobile', title: 'Main' });
   ghWs.metadata = { [METADATA_KEY]: { main: true, activeSteer: 'A', epoch: 1, scope: { id: MOBILE, kind: 'github', locator: MOBILE } } };
   world.checkouts['/p/mobile-clone'] = { remotes: { origin: `https://github.com/${MOBILE}.git` } };
-  world.checkouts['/p/vag/mobile'] = { remotes: { origin: `https://github.com/${MOBILE}.git` } };
+  world.checkouts['/p/demo/mobile'] = { remotes: { origin: `https://github.com/${MOBILE}.git` } };
   const [d] = await runnerForGithub(world).discoverAll([MOBILE]);
   assert.equal(d.mainWorkspace?.id, ghWs.id);
-  assert.equal(d.checkout?.path, '/p/vag/mobile');
+  assert.equal(d.checkout?.path, '/p/demo/mobile');
 });
 
 test('local non-worktree workspace enrollment reuses an existing labelled steer scope id', async () => {
   const world = makeWorld();
-  const ws = addPlainWorkspace(world, { path: '/p/frontkamera-3q0', title: 'Frontkamera · Kamera-Recherche' });
+  const ws = addPlainWorkspace(world, { path: '/p/photo-gallery', title: 'Gallery · Photo-Research' });
   world.agents.push({
     id: 'steer-a-pre', workspaceId: ws.id, archivedAt: null, status: 'idle',
     title: 'Steer A', provider: 'codex', model: 'gpt-6.2-sol',
-    labels: { [LABEL.scope]: 'frontkamera-3q0', [LABEL.repo]: 'frontkamera-3q0', [LABEL.role]: 'steer', [LABEL.slot]: 'A', [LABEL.steerRole]: 'coordinator' },
+    labels: { [LABEL.scope]: 'photo-gallery', [LABEL.repo]: 'photo-gallery', [LABEL.role]: 'steer', [LABEL.slot]: 'A', [LABEL.steerRole]: 'coordinator' },
   });
   const [p] = await runnerFor(world).runPlans([`workspace:${ws.id}`]);
   assert.equal(p.status, 'pending', JSON.stringify(p.conflicts));
-  assert.equal(p.repo, 'frontkamera-3q0');
+  assert.equal(p.repo, 'photo-gallery');
   assert.deepEqual(keys(p), ['workspace.main.adopt']);
 });

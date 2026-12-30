@@ -20,6 +20,7 @@ import { fileURLToPath } from 'node:url';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
 import { retryWorkerHandover } from '../plugin/server/core/workers.mjs';
 import { normalizeZerosubState } from '../plugin/server/core/zerosub.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -868,7 +869,7 @@ async function discoveryOf(world) {
   return (await runnerFor(world).discoverAll([FIRMWARE]))[0];
 }
 
-const LOCK_TMP = mkdtempSync(join(tmpdir(), 'wsf-lock-'));
+const LOCK_TMP = tempDir('wsf-lock-');
 const testLock = (name, fn) => withLock(name, fn, { dir: LOCK_TMP });
 const noLock = (_name, fn) => fn({ verify() {} });
 
@@ -918,6 +919,20 @@ test('switch apply: locked check-and-write, one handoff; a failed delivery keeps
   assert.equal(next.applied, true);
   assert.equal(next.delivered, false);
   assert.match(next.deliveryError, /unreachable/);
+});
+
+test('switch apply retries a briefly held workspace lock and writes once', async () => {
+  const world = makeWorld();
+  provisioned(world);
+  let held = 2;
+  const lock = (name, fn) => {
+    if (held-- > 0) throw new LockBusy('held by a turn hook');
+    return testLock(name, fn);
+  };
+  const result = await switchSteer({ client: fakeClient(world), discovery: await discoveryOf(world), toSlot: 'C', apply: true, git: fakeGit(world), lock });
+  assert.equal(result.applied && result.delivered, true);
+  assert.equal(world.workspaces[0].metadata[METADATA_KEY].epoch, 2);
+  assert.equal(world.calls.filter((c) => c[0] === 'agent.send').length, 1);
 });
 
 test('handover reparents live workers in place and preserves a retry after a partial update', async () => {
@@ -1329,8 +1344,8 @@ test('runtime settings: environment beats config beats defaults', () => {
     assert.equal(r.lockDir, '/xdg/state/paseo-workspace-factory/locks');
     assert.equal(r.paseo.bin, 'paseo');
     assert.equal(r.handoffLanguage, 'en');
-    r = configureRuntime({ handoffLanguage: 'de', runtime: { stateDir: '/cfg/state', paseo: { url: 'ws://10.0.0.5:7000/ws', bin: '/opt/paseo' } } });
-    assert.deepEqual([r.stateDir, r.paseo.bin, daemonHost(), r.handoffLanguage], ['/cfg/state', '/opt/paseo', '10.0.0.5:7000', 'de']);
+    r = configureRuntime({ handoffLanguage: 'de', runtime: { stateDir: '/cfg/state', paseo: { url: 'ws://192.0.2.5:7000/ws', bin: '/opt/paseo' } } });
+    assert.deepEqual([r.stateDir, r.paseo.bin, daemonHost(), r.handoffLanguage], ['/cfg/state', '/opt/paseo', '192.0.2.5:7000', 'de']);
     process.env.PASEO_FACTORY_STATE_DIR = '/env/state';
     assert.equal(configureRuntime({ runtime: { stateDir: '/cfg/state' } }).stateDir, '/env/state');
     assert.deepEqual(validateConfig({ ...CONFIG, handoffLanguage: 'fr' }).filter((e) => /handoffLanguage/.test(e)).length, 1);

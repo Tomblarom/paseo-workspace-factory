@@ -10,9 +10,9 @@ import { evaluateQuota, quotaEntries, quotaNumber, quotaStamp } from "../shared/
 import { getQuotaSampledAt, getQuotaSnapshot } from "./quota.js";
 import { resolveZerosub, type ZerosubSource } from "./zerosub-runtime.js";
 
-export type QuotaState = "ok" | "warn" | "exhausted";
+type QuotaState = "ok" | "warn" | "exhausted";
 
-export type QuotaPoolView = {
+type QuotaPoolView = {
   pool: string;
   sessionPct: number | null;
   weeklyPct?: number | null;
@@ -21,7 +21,7 @@ export type QuotaPoolView = {
   sampledAt: string | null;
 };
 
-export type ZeroSubAccountView = {
+type ZeroSubAccountView = {
   account: string;
   label?: string;
   family: string;

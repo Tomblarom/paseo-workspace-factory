@@ -3,7 +3,9 @@
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { connectPluginRpc } from './server/core/paseo.mjs';
+import { formatArchiveSuggestions } from './server/core/scopes-view.mjs';
 import { FACTORY_PLUGIN_ID } from './server/core/findings.mjs';
+import { formatCheckpointBlock } from './shared/checkpoint-block.mjs';
 
 const USAGE = `Usage: paseo-factory <command> [options]
   plan [scope] --adopt <slot>=<agent-id> --detach [--source-checkpoint <scope>] [--json]
@@ -15,18 +17,17 @@ const USAGE = `Usage: paseo-factory <command> [options]
   checkpoint [scope] --task <text> [--test <text>]... [--blocker <text>]... [--next <text>]
   checkpoint [scope] --from-agent <steer-id> [--next <text>]   take the CHECKPOINT block of its last answer
   switch [scope] (--to <slot> | --to-agent <id>) [--apply] [--no-send] [--wait] [--notify-previous] [--language en|de]
-  assign <scope> --task <text> [--test <text>]... [--blocker <text>]... [--next <text>] [--report-to <agent-id>] [--expect-epoch <n>] [--apply] [--no-send] [--json]   (report-to defaults to the calling agent)
+  assign <scope> --task <text> [--to <active slot>] [--test <text>]... [--blocker <text>]... [--next <text>] [--report-to <agent-id>] [--expect-epoch <n>] [--apply] [--no-send] [--json]   (report-to defaults to the calling agent)
   assign --confirm <hash> [--json]   apply the saved assignment
   workers [scope] [--prune] [--apply] [--json]   print the worker register (task, state, resumes); --prune removes entries whose agent is gone
   worker pick [scope] [--failed <profile> --reason <text>] [--json]   chosen worker profile plus paseo run flags
-  worker start [scope] --task <text> [--profile <name>] [--title <title>] [--apply] [--json]   start a worker from the active steer
+  worker start [scope] --task <text> [--profile <name>|--model <provider/model>] [--thinking <level>] [--mode <id>] [--title <title>] [--apply] [--json]   start a worker from the active steer
   worker list [scope] [--json]         worker priority with availability; → marks what worker pick returns
-  steer add [scope] --slot <slot> [--spec <spec>|--profile <name>] [--apply] [--json]
+  steer add [scope] --slot <slot> [--model <provider/model>|--profile <name>] [--thinking <level>] [--mode <id>] [--apply] [--json]
   help
 
 Requires the running workspace-factory Paseo plugin. Setup and management commands not listed here live in /factory in the Paseo composer.`;
 
-const REMOVED_COMMANDS = new Set(['plan', 'apply', 'fresh', 'model', 'models', 'cleanup', 'drain']);
 
 const BOOL = { type: 'boolean' };
 const STR = { type: 'string' };
@@ -37,7 +38,7 @@ const OPTIONS = {
   'from-agent': STR, 'from-steer': STR, 'report-to': STR, 'expect-epoch': STR,
   adopt: { type: 'string', multiple: true }, detach: BOOL, 'source-checkpoint': STR,
   agent: STR, prune: BOOL, title: STR, failed: STR, reason: STR, confirm: STR,
-  domain: BOOL, slot: STR, spec: STR, profile: STR,
+  domain: BOOL, slot: STR, spec: STR, profile: STR, model: STR, thinking: STR, mode: STR,
 };
 
 function omit(obj, keys) {
@@ -106,21 +107,27 @@ function formatScopes(rows) {
   if (!rows.length) return 'No scopes.';
   const sorted = [...rows].sort((a, b) => String(a.domain ?? a.id).localeCompare(String(b.domain ?? b.id)) ||
     Number(Boolean(a.domain)) - Number(Boolean(b.domain)) || a.id.localeCompare(b.id));
-  return sorted.map((row) => `${row.id} (${row.kind}${row.domain ? ` · domain ${row.domain}` : ''}) · ${row.active ? `Steer ${row.active.slot} (${row.active.id})` : 'no active steer'} · epoch ${row.epoch ?? '-'} · ${row.openWorkers ?? 0} open workers`).join('\n');
+  return sorted.map((row) => `${row.id} (${row.kind}${row.domain ? ` · domain ${row.domain}` : ''}) · ${row.active ? `Steer ${row.active.slot} (${row.active.id})` : 'no active steer'} · epoch ${row.epoch ?? '-'} · ${row.openWorkers ?? 0} open workers${row.archiveSuggestions?.length ? ` · ${formatArchiveSuggestions(row.archiveSuggestions.length)}` : ''}`).join('\n');
 }
 
 export async function runCli(argv = process.argv.slice(2), { connectRpc = connectPluginRpc, env = process.env,
   cwd = process.cwd(), out = console.log, err = console.error,
   setExitCode = (code) => { process.exitCode = code; } } = {}) {
-  if (REMOVED_COMMANDS.has(argv[0]) && !(argv[0] === 'plan' && argv.includes('--detach'))) {
-    throw new Error(`CLI command "${argv[0]}" was removed; use \`/factory ${argv[0]}\` in the Paseo composer or the Factory panel. Run \`paseo-factory --help\` for CLI commands.`);
-  }
-  if (argv[0] === 'worker' && (argv[1] === 'set' || argv[1] === 'rm')) {
-    throw new Error(`CLI command "worker ${argv[1]}" was removed; use \`/factory worker ${argv[1]}\` in the Paseo composer or the Factory settings.`);
+  if (argv[0] === 'plan' && !argv.includes('--detach')) {
+    throw new Error('Use /factory plan in the Paseo composer, or pass --adopt and --detach for a CLI takeover.');
   }
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: OPTIONS });
   const [command, ...args] = positionals;
   if (!command || command === 'help' || values.help) return out(USAGE);
+  const creation = ['steer add', 'worker start'].includes(`${command} ${args[0] ?? ''}`);
+  if (!creation && ['model', 'thinking', 'mode'].some((key) => values[key] !== undefined)) {
+    throw new Error('--model, --thinking and --mode require steer add or worker start');
+  }
+  const routeOptions = {
+    ...(values.thinking !== undefined ? { thinking: values.thinking } : {}),
+    ...(values.mode !== undefined ? { mode: values.mode } : {}),
+  };
+  if (values.model !== undefined && !/^\s*[^/\s]+\/\S/.test(values.model)) throw new Error('--model needs provider/model');
   if (values.prune && command !== 'workers') throw new Error('--prune is only accepted with workers');
   if (values.confirm !== undefined && command !== 'assign') throw new Error('--confirm is only accepted with assign');
   if (values.domain && command !== 'status') throw new Error('--domain is only accepted with status');
@@ -152,9 +159,10 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
     const scope = oneScope('steer add', rest);
     if (!values.slot) throw new Error('steer add needs --slot <slot>');
     if (values.spec !== undefined && !values.spec.trim()) throw new Error('--spec needs a non-empty value');
-    if (values.spec && values.profile) throw new Error('Use either --spec or --profile');
-    const input = { ...targetInput(scope, env), slot: values.slot,
-      ...(values.spec ? { spec: values.spec } : {}), ...(values.profile ? { profile: values.profile } : {}) };
+    if ([values.spec, values.model, values.profile].filter(Boolean).length > 1) throw new Error('Use either --model, --spec or --profile');
+    const spec = values.model ?? values.spec;
+    const input = { ...targetInput(scope, env), slot: values.slot, projectMode: true, ...routeOptions,
+      ...(spec ? { spec } : {}), ...(values.profile ? { profile: values.profile } : {}) };
     const client = await openRpc(connectRpc);
     try {
       const preview = await client.call('factory.steer.add.preview', input);
@@ -169,9 +177,6 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
 
   if (command === 'worker') {
     const [sub, ...rest] = args;
-    if (sub === 'set' || sub === 'rm') {
-      throw new Error(`CLI command "worker ${sub}" was removed; use \`/factory worker ${sub}\` in the Paseo composer or the Factory settings.`);
-    }
     if (!['pick', 'list', 'start'].includes(sub)) {
       throw new Error(`Unknown worker command ${sub ?? '(none)'}; use \`paseo-factory worker pick|list|start\`, or \`/factory worker\` in the Paseo composer.`);
     }
@@ -181,6 +186,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
     if (values.failed !== undefined && !values.reason) throw new Error('worker pick --failed needs --reason <text>');
     if (values.reason !== undefined && values.failed === undefined) throw new Error('worker pick --reason needs --failed <profile>');
     if (sub === 'start') {
+      if (values.model && values.profile) throw new Error('Use either --model or --profile');
       if (!values.task?.trim()) throw new Error('worker start needs --task <text>');
       if (!env.PASEO_AGENT_ID) throw new Error('Run worker start from the active steer');
     }
@@ -196,7 +202,8 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
         : sub === 'list'
           ? await client.call('factory.worker.list', base)
           : await client.call('factory.worker.start', {
-            ...base, callerId: env.PASEO_AGENT_ID, task: values.task,
+            ...base, callerId: env.PASEO_AGENT_ID, task: values.task, projectMode: true, ...routeOptions,
+            ...(values.model ? { spec: values.model } : {}),
             ...(values.profile ? { profile: values.profile } : {}),
             ...(values.title ? { title: values.title } : {}), ...(values.apply ? { apply: true } : {}),
           });
@@ -259,6 +266,8 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       if (!/^[0-9a-f]{16}$/.test(values.confirm)) throw new Error('--confirm needs the 16-character assignment preview hash');
     } else if (!values.task) {
       throw new Error('assign needs --task <text> or --confirm <hash>');
+    } else if (values.to !== undefined && !/^[A-Z]$/i.test(values.to)) {
+      throw new Error('assign --to needs the expected active steer slot A–Z');
     } else if (values['expect-epoch'] !== undefined && !Number.isInteger(Number.parseInt(values['expect-epoch'], 10))) {
       throw new Error('--expect-epoch needs an integer epoch from the preview');
     }
@@ -329,17 +338,42 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       const common = { ...base, ...(cwd ? { cwd } : {}), ...(values['to-agent'] ? { toAgentId: values['to-agent'] } : { to: values.to }), ...(agentId ? { callerId: agentId } : {}), ...(values.language ? { language: values.language } : {}) };
       const preview = await client.call('factory.switch.preview', common);
       noteAlias(preview, scope, err);
-      const result = values.apply
-        ? await client.call('factory.switch', {
-          ...common, fingerprint: preview.fingerprint, deliver: values['no-send'] ? 'none' : 'send',
-          notifyPrevious: Boolean(values['notify-previous']), ...(values.wait ? { wait: true } : {}),
-        })
-        : preview;
+      let result = preview;
+      if (values.apply) {
+        try {
+          result = await client.call('factory.switch', {
+            ...common, fingerprint: preview.fingerprint, deliver: values['no-send'] ? 'none' : 'send',
+            notifyPrevious: Boolean(values['notify-previous']), ...(values.wait ? { wait: true } : {}),
+          });
+        } catch (error) {
+          if (error.code !== 'DAEMON_REQUEST_TIMEOUT' && !/timed out|timeout waiting/i.test(error.message)) throw error;
+          const status = await client.call('factory.status', { workspaceId: preview.workspaceId }).catch(() => null);
+          const state = status?.workspace?.id === preview.workspaceId && preview.workspaceId ? status.state : null;
+          if (preview.toId && state && state.epoch === preview.epoch && state.activeSteer === preview.to && state.activeAgentId === preview.toId) {
+            const confirmation = `Switched: Steer ${preview.from} → ${preview.to} (epoch ${state.epoch}) · confirmed after RPC timeout`;
+            if (agentId === preview.toId) {
+              const checkpoint = status.checkpoint;
+              const current = checkpoint?.task && !checkpoint.adoptedFrom &&
+                (checkpoint.epoch === state.epoch || checkpoint.epoch === state.epoch - 1);
+              return out(current ? `${confirmation}\n---\n${formatCheckpointBlock(checkpoint)}` : confirmation);
+            }
+            return out(confirmation + (values['no-send'] ? '' : ' · brief delivery unconfirmed'));
+          }
+          const queued = state?.queuedSwitch;
+          if (queued && preview.requestingTurn && state.epoch === preview.epoch - 1 &&
+              queued.to === preview.to && queued.toId === preview.toId && queued.fromId === preview.fromId &&
+              queued.turnId === preview.requestingTurn) {
+            return out(`Handoff to Steer ${preview.to} queued, waiting for ${queued.waitingFor ?? 'the final CHECKPOINT'}.`);
+          }
+          throw new Error(`Switch RPC timed out and the handoff could not be verified. Check status before trying again. (${error.message})`, { cause: error });
+        }
+      }
       need(result, 'factory.switch', 'packet');
-      if (result.requestingTurn || preview.requestingTurn) {
-        return out(result.queued
-          ? `Handoff queued: Steer ${result.from} → ${result.to}. End this turn with your final CHECKPOINT. Factory switches after recording it and observing the steer idle.`
-          : `Dry-run: Steer ${result.from} → ${result.to}. Applying queues the handoff for the end of this turn.`);
+      if (result.queued) {
+        return out(`Handoff to Steer ${result.to} queued, waiting for the final CHECKPOINT. Factory switches after recording it and observing the steer idle.`);
+      }
+      if (!values.apply && preview.requestingTurn) {
+        return out(`Dry-run: Steer ${result.from} → ${result.to}. Applying queues the handoff for the end of this turn.`);
       }
       out(`${result.applied ? 'Switched' : 'Dry-run'}: Steer ${result.from} → ${result.to} (epoch ${result.epoch}) · handoff ${result.packetChars} characters, built without a model call${result.checkpoint ? '' : ' · NO task checkpoint'}${result.delivered ? ' · delivered' : ''}${result.deliveryPending ? ' · brief queued pending context renewal' : ''}${result.previousNotified ? ' · previous steer notified' : ''}${result.previousNoticeDetail ? ` · previous steer: ${result.previousNoticeDetail}` : ''}${result.deliveryError ? ` · delivery failed: ${result.deliveryError}` : ''}${result.renameError ? ` · title rename failed: ${result.renameError}` : ''}\n---\n${result.packet}`);
       if (result.reply !== null && result.reply !== undefined) out(`--- reply of Steer ${result.to}\n${result.reply ?? '(no answer text)'}`);
@@ -354,11 +388,16 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       const send = !values['no-send'];
       const assignInput = {
         ...base, ...(cwd ? { cwd } : {}), task: values.task, tests: values.test ?? [], blockers: values.blocker ?? [],
+        ...(values.to ? { to: values.to.toUpperCase() } : {}),
         ...(values.next ? { next: values.next } : {}), ...(values['report-to'] ? { reportTo: values['report-to'] } : {}),
         ...caller, ...(expectEpoch !== undefined ? { expectEpoch } : {}),
       };
       const preview = await client.call('factory.assign.preview', values.apply ? assignInput : { ...assignInput, save: { send } });
       noteAlias(preview, scope, err);
+      if (values.apply) {
+        const announce = values.json ? err : out;
+        announce(`Assigning to Steer ${preview.slot} (${preview.steerId}) in ${preview.scope}.`);
+      }
       result = values.apply
         ? await client.call('factory.assign', { ...assignInput, fingerprint: preview.fingerprint, send })
         : preview;

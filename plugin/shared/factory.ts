@@ -39,6 +39,7 @@ export const factoryStatus = defineRpc({
     steers: z.array(steerSummary),
     workers: z.array(workerSummary),
     pendingWorkerWakeCount: z.number().int().nonnegative().optional(),
+    archiveSuggestions: z.array(z.string()).optional(),
     scope: z.unknown().optional(),
     deprecatedAlias: z.boolean().optional(),
     unregistered: z.literal(true).optional(),
@@ -49,6 +50,7 @@ const scopeRow = z.looseObject({
   id: z.string(),
   kind: z.string(),
   workspaceId: z.string(),
+  archiveSuggestions: z.array(z.string()).optional(),
 });
 
 export const factoryScopes = defineRpc({
@@ -451,7 +453,7 @@ export const factoryModelsList = defineRpc({
 export const factoryModelsSet = defineRpc({
   name: "factory.models.set",
   input: z.object({
-    action: z.enum(["worker-set", "worker-rm", "steer-set", "steer-rm", "advisor", "sensitive"]),
+    action: z.enum(["worker-set", "worker-rm", "advisor", "sensitive"]),
     n: z.string().min(1).optional(),
     spec: z.string().min(1).optional(),
     thinking: z.string().optional(),
@@ -548,6 +550,10 @@ export const factoryWorkerStart = defineRpc({
     cwd: z.string().min(1).optional(),
     callerId: z.string().min(1),
     task: z.string().min(1),
+    spec: z.string().min(1).optional(),
+    thinking: z.string().optional(),
+    mode: z.string().optional(),
+    projectMode: z.boolean().optional(),
     profile: z.string().min(1).optional(),
     title: z.string().min(1).optional(),
     apply: z.boolean().optional(),
@@ -588,6 +594,7 @@ const assignArgs = {
   next: z.string().optional(),
   reportTo: z.string().min(1).optional(),
   callerId: z.string().min(1).optional(),
+  to: z.string().regex(/^[A-Z]$/i).optional(),
   expectEpoch: z.number().int().optional(),
 };
 
@@ -777,6 +784,7 @@ const steerAddArgs = {
   thinking: z.string().optional(),
   accountId: z.string().trim().min(1).optional(),
   mode: z.string().optional(),
+  projectMode: z.boolean().optional(),
   profile: z.string().min(1).optional(),
 };
 

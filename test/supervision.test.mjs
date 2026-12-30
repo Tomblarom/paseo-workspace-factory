@@ -10,11 +10,11 @@ import {
   WORKERS_KEY, TASK_MAX, SUPERVISION_DEFAULTS,
   nextWorkerState, statusForEvent, turnEndEvent, eventForRestartReason,
   clipTask, createWorkerEntry, readWorkers, workersReport, openWorkers, pruneWorkers,
-  applyWorkerEvent, recordResume, queuePendingWake, collectPendingWakes, markWakeSent,
+  applyWorkerEvent, queuePendingWake, collectPendingWakes, markWakeSent,
   shouldMarkStale, isCleanupProtected, isOpenWorkerState,
   isIgnoredAgent, canWakeAgent, isImmediateWakeState, isBatchDue, isQuietPeriod,
-  planWake, resolveWakeTarget, formatWakeMessage, isStaleWake,
-  failoverChain, escalationStep, describeEscalation,
+  planWake, resolveWakeTarget, formatWakeMessage,
+  failoverChain,
   updateWorkerEntry, registerWorker, removeWorker, formatWorkersText,
 } from '../plugin/server/core/supervision.mjs';
 import { CHECKPOINT_KEY, SwitchRefused, buildHandoff, buildResumeBrief, steerStatus, switchSteer, writeCheckpoint } from '../plugin/server/core/steer.mjs';
@@ -158,9 +158,7 @@ test('applyWorkerEvent creates, updates and removes entries', () => {
   assert.deepEqual(applyWorkerEvent({ 'w-1': entry('running') }, 'w-9', 'archived'), { 'w-1': entry('running') });
 });
 
-test('recordResume counts continuations; stale resumes survive other events', () => {
-  assert.equal(recordResume({ resumes: 0 }).resumes, 1);
-  assert.equal(recordResume({}).resumes, 1);
+test('stored resume counts survive other events', () => {
   const register = applyWorkerEvent({ 'w-1': { ...entry('running'), resumes: 2 } }, 'w-1', 'turn-failed');
   assert.equal(register['w-1'].state, 'interrupted');
   assert.equal(register['w-1'].resumes, 2);
@@ -340,14 +338,6 @@ test('wake text identifies workers and separates reporting from acceptance', () 
   assert.equal(formatWakeMessage({ events: [] }), null);
 });
 
-test('stale-epoch wakes are ignored', () => {
-  assert.equal(isStaleWake(3, 4), true);
-  assert.equal(isStaleWake(4, 4), false);
-  assert.equal(isStaleWake(5, 4), false);
-  assert.equal(isStaleWake(null, 4), false);
-  assert.equal(isStaleWake(3, null), false);
-});
-
 test('pending wakes queue, collect and clear on send', () => {
   let register = { 'w-b': entry('done'), 'w-a': entry('partial') };
   register = { ...register, 'w-b': queuePendingWake(register['w-b'], { state: 'done', queuedAt: '2026-11-24T11:00:00.000Z' }) };
@@ -414,25 +404,6 @@ test('failover chain: next slots, then domain, then hub', () => {
   assert.deepEqual(failoverChain({ steers, activeSlot: 'A', interruptedIds: ['steer-c'] }).map((c) => c.slot), ['B']);
   assert.deepEqual(failoverChain({ steers: [], activeSlot: 'A' }), []);
   assert.deepEqual(failoverChain({ steers, activeSlot: 'A' }).map((c) => c.kind), ['steer', 'steer']);
-});
-
-// ------------------------------------------------------------------ escalation
-
-test('escalation counter: resumes, advisor, domain, hub, user', () => {
-  assert.equal(SUPERVISION_DEFAULTS.maxAutoResumes, 2);
-  assert.equal(escalationStep({ resumes: 0 }), 'resume');
-  assert.equal(escalationStep({ resumes: 1 }), 'resume');
-  assert.equal(escalationStep({ resumes: 2 }), 'advisor');
-  assert.equal(escalationStep({ resumes: 5 }), 'advisor');
-  assert.equal(escalationStep({ resumes: 2, advisorDone: true }), 'domain');
-  assert.equal(escalationStep({ resumes: 2, advisorDone: true, domainDone: true }), 'hub');
-  assert.equal(escalationStep({ resumes: 2, advisorDone: true, domainDone: true, hubDone: true }), 'user');
-  assert.equal(escalationStep({ resumes: 1, maxAutoResumes: 1 }), 'advisor');
-  assert.match(describeEscalation('advisor'), /advisor/);
-  assert.match(describeEscalation('domain'), /domain:/);
-  assert.match(describeEscalation('hub'), /hub:/);
-  assert.match(describeEscalation('user'), /user:/);
-  assert.match(describeEscalation('resume'), /resume brief/);
 });
 
 // ----------------------------------------------- status, resume, handoff, CLI

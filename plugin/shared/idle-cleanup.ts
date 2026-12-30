@@ -25,19 +25,19 @@ export const COMPACT_COMMAND = "/compact Keep: task, decisions, open ids, next s
 export const PREVIOUS_SESSIONS_MAX = 5;
 
 /** Header marking a resume brief in the agent timeline (R-A). */
-export const RESUME_BRIEF_HEADER = "[Factory resume]";
+const RESUME_BRIEF_HEADER = "[Factory resume]";
 /** cleanup.reason for a resume clear; the turn hook sends the brief for these. */
 export const RESUME_PENDING_REASON = "resume";
 /** cleanup.reason for an automatic C5 sweep clear (seed path, unchanged). */
 export const SWEEP_PENDING_REASON = "idle";
 /** Notice heading the brief when it arrives without a cleared context. */
-export const RESUME_NOT_CLEARED_NOTICE =
+const RESUME_NOT_CLEARED_NOTICE =
   "The context was kept because the clear command had no effect. The brief below reflects the current task.";
 
 /** Why a steer needs `/factory resume` (E4); "cold" keeps the C6 hint shape. */
 export type NeedsResumeReason = "daemon-restart" | "limit" | "auth" | "failed" | "cold";
 
-export interface NeedsResume {
+interface NeedsResume {
   reason: NeedsResumeReason;
   at: string;
 }
@@ -71,7 +71,7 @@ export function isLimitFailure(text: string | null | undefined): boolean {
 }
 
 /** Failure-text patterns that classify a failed steer turn as an authentication/API-key error. */
-export const RESUME_AUTH_PATTERNS: readonly RegExp[] = [
+const RESUME_AUTH_PATTERNS: readonly RegExp[] = [
   /\b401\b.*\bunauthorized\b/i,
   /\bunauthorized\b/i,
   /\binvalid\s*api\s*key\b/i,
@@ -127,7 +127,7 @@ export function isClaudeProvider(provider: unknown): provider is "claude" | "cla
   return provider === "claude" || provider === "claude-api";
 }
 
-export type BootResumeReason = "open-turn" | "active-recent" | "recent";
+type BootResumeReason = "open-turn" | "active-recent" | "recent";
 
 /**
  * Boot-check rule for needsResume (steers only). `closed` alone is never a
@@ -238,7 +238,7 @@ export function hasKeepContext(labels: Record<string, string> | null | undefined
   return labels[KEEP_KEY] === "true";
 }
 
-export interface CleanupInput {
+interface CleanupInput {
   agentId: string;
   labels: Record<string, string> | null;
   provider: string;
@@ -292,7 +292,7 @@ export function isSupervisionProtectedState(state: unknown): boolean {
   return state === "running" || state === "blocked" || state === "waiting-user" || state === "interrupted";
 }
 
-export interface CleanupDecision {
+interface CleanupDecision {
   /** `fresh-recommended` is a recorded hint; the sweep sends nothing for it. */
   action: "clear" | "compact-warm" | "fresh-recommended" | null;
   /** The exact text to send; null when nothing is sent. */
@@ -308,7 +308,7 @@ function stampMs(value: unknown): number | null {
 }
 
 /** The agent snapshot fields the sweep reads (daemon and client shapes). */
-export interface CleanupSnapshot {
+interface CleanupSnapshot {
   id: string;
   labels: Record<string, string> | null;
   provider: string;
@@ -555,20 +555,7 @@ export function isCold(warmth: CacheWarmth, large: boolean): boolean {
   return warmth === "cold" && large;
 }
 
-function formatIdle(idleMs: number): string {
-  const minutes = Math.floor(idleMs / 60_000);
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 48) return `${hours}h`;
-  return `${Math.floor(hours / 24)}d`;
-}
-
-/** Short pill/panel line for a fresh recommendation, e.g. "Chat refresh recommended · 120k · 55m". */
-export function freshHintText(contextTokens: number, idleMs: number): string {
-  return `Chat refresh recommended · ${Math.round(contextTokens / 1000)}k · ${formatIdle(idleMs)}`;
-}
-
-export interface CleanupEvidence {
+interface CleanupEvidence {
   turnReadable: boolean;
   compactionSeen: boolean;
   markerSeen: boolean;

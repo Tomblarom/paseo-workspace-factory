@@ -19,6 +19,7 @@ import { factoryConfigSettings, factoryDisplaySettings } from "../shared/setting
 import {
   GITHUB_OWNER_PATTERN,
   isAbsolutePath,
+  missingHostSettings,
   validateFactorySettings,
   validateProfilesAgainstCatalogLocal,
   type FactorySettingsValues,
@@ -50,7 +51,9 @@ export function FactorySettings(props: PluginSurfaceProps) {
   );
 }
 
-function FactoryConfigSections({ theme, layout }: PluginSurfaceProps) {
+export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<PluginSurfaceProps, "theme" | "layout"> & {
+  onContinueSetup?: () => void;
+}) {
   const paseo = usePaseo();
   const { state: configState, change, errors: saveErrors } = useAutosave(factoryConfigSettings);
   const [fieldErrors, setFieldErrors] = useState<Record<string, string | null>>({});
@@ -82,7 +85,7 @@ function FactoryConfigSections({ theme, layout }: PluginSurfaceProps) {
   useEffect(() => {
     // Effective lists come from the server (saved settings + live
     // catalog); refresh after every successful save.
-    if (settingsRevision === null) return;
+    if (settingsRevision === null || onContinueSetup) return;
     let cancelled = false;
     callModels({})
       .then((list) => {
@@ -95,7 +98,7 @@ function FactoryConfigSections({ theme, layout }: PluginSurfaceProps) {
     return () => {
       cancelled = true;
     };
-  }, [callModels, settingsRevision]);
+  }, [callModels, onContinueSetup, settingsRevision]);
 
   const styles = useMemo(
     () => ({
@@ -198,42 +201,51 @@ function FactoryConfigSections({ theme, layout }: PluginSurfaceProps) {
         compact={layout.compact}
       />
 
-      <SettingsSection title="Configured routes" info={EFFECTIVE_INFO}>
+      {onContinueSetup ? (
         <SettingsCard>
-          <SettingsRow label="Route availability">
-            {effective === null ? (
-              <Text style={styles.muted}>Loading…</Text>
-            ) : "error" in effective ? (
-              <Text style={styles.error}>{effective.error}</Text>
-            ) : (
-              <Text style={styles.text}>{effective.text}</Text>
-            )}
-          </SettingsRow>
+          <SettingsAction label="Workspace registration" actionLabel="Continue registration" onPress={onContinueSetup}
+            disabled={missingHostSettings(draft).length > 0 || issues(draft).length > 0} />
         </SettingsCard>
-      </SettingsSection>
+      ) : (
+        <>
+          <SettingsSection title="Configured routes" info={EFFECTIVE_INFO}>
+            <SettingsCard>
+              <SettingsRow label="Route availability">
+                {effective === null ? (
+                  <Text style={styles.muted}>Loading…</Text>
+                ) : "error" in effective ? (
+                  <Text style={styles.error}>{effective.error}</Text>
+                ) : (
+                  <Text style={styles.text}>{effective.text}</Text>
+                )}
+              </SettingsRow>
+            </SettingsCard>
+          </SettingsSection>
 
-      <SettingsSection title="Quota" info={QUOTA_INFO}>
-        <SettingsCard>
-          {([
-            { key: "warnPct", label: "Warn at (percent)", hint: "Default 75." },
-            { key: "exhaustedPct", label: "Exhausted at (percent)", hint: "Default 90." },
-          ] as const).map(({ key, label, hint }) => (
-            <AutosaveInput
-              key={key}
-              label={label}
-              hint={hint}
-              stored={String(draft.quota[key])}
-              save={change("Quota")}
-              edit={(text) => {
-                const value = percentage(text);
-                if (!Number.isFinite(value) || value > 100) return "Enter a percentage from 0 to 100.";
-                return (current) => ({ ...current, quota: { ...current.quota, [key]: value } });
-              }}
-            />
-          ))}
-          <SettingsSaveError error={saveErrors.Quota} />
-        </SettingsCard>
-      </SettingsSection>
+          <SettingsSection title="Quota" info={QUOTA_INFO}>
+            <SettingsCard>
+              {([
+                { key: "warnPct", label: "Warn at (percent)", hint: "Default 75." },
+                { key: "exhaustedPct", label: "Exhausted at (percent)", hint: "Default 90." },
+              ] as const).map(({ key, label, hint }) => (
+                <AutosaveInput
+                  key={key}
+                  label={label}
+                  hint={hint}
+                  stored={String(draft.quota[key])}
+                  save={change("Quota")}
+                  edit={(text) => {
+                    const value = percentage(text);
+                    if (!Number.isFinite(value) || value > 100) return "Enter a percentage from 0 to 100.";
+                    return (current) => ({ ...current, quota: { ...current.quota, [key]: value } });
+                  }}
+                />
+              ))}
+              <SettingsSaveError error={saveErrors.Quota} />
+            </SettingsCard>
+          </SettingsSection>
+        </>
+      )}
     </View>
   );
 }

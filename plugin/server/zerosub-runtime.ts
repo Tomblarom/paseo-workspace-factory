@@ -82,7 +82,7 @@ export function findZerosubSwitch(entries: unknown): ZerosubSwitchRow | null {
   return Z.latestSwitchRow({ entries });
 }
 
-export interface SwitchFollowup {
+interface SwitchFollowup {
   decision: "suppress" | "proceed";
   reason: "zerosub-continued" | "no-account-free" | "no-switch-signal" | "switch-no-action";
   continuedIn: string | null;

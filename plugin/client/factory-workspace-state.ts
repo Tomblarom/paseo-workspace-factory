@@ -58,7 +58,7 @@ export function handoverRouteLabel(
   catalog: readonly SteerModel[] = [],
 ) {
   const { modelName, thinkingName } = steerRouteNames(model, thinking, catalog);
-  return `${modelName}, ${thinkingName}, ${accountAlias ? `ZeroSub ${accountAlias}` : "ZeroSub account unknown"}`;
+  return [modelName, thinkingName, accountAlias ? `ZeroSub ${accountAlias}` : null].filter(Boolean).join(" · ");
 }
 
 export function steerActionEligibility(row: SteerPillRow) {
@@ -71,14 +71,14 @@ export function steerActionEligibility(row: SteerPillRow) {
 }
 
 export const REGISTER_WORKSPACE = "Register workspace";
-export const UNREGISTERED_WORKSPACE = "Factory is not set up here. Select Register workspace in Overview to get started.";
+export const UNREGISTERED_WORKSPACE = "Factory is not set up here. Select Register workspace in Factory to get started.";
 
 export function steerCreateAction(status: WorkspaceStatus | undefined, blocked: boolean) {
   if (blocked || !status) return null;
   return status.unregistered ? "register" : "create";
 }
 
-const retryRegistration = "Select Register workspace in Overview to review the current workspace.";
+const retryRegistration = "Select Register workspace in Factory to review the current workspace.";
 
 export function planConflictMessage(conflict: unknown) {
   const issue = record(conflict);
@@ -90,19 +90,24 @@ export function planConflictMessage(conflict: unknown) {
     return `Several tabs are named Steer ${slot}. Rename or archive the extra tabs in Paseo, then select Plan again.`;
   }
   if (slot && /unlabell?ed candidate/i.test(reason)) {
-    return `The tab named Steer ${slot} is not registered. Open Overview and select Register workspace to review it.`;
+    return `The tab named Steer ${slot} is not registered. Open Factory and select Register workspace to review it.`;
   }
   if (/live agents but no coordinating steer/.test(reason)) return UNREGISTERED_WORKSPACE;
-  return "Factory could not verify this plan for the workspace. Select Overview to check workspace status.";
+  return "Factory could not verify this plan for the workspace. Refresh workspace status in Factory.";
+}
+
+export function registrationNeedsSettings(error: unknown) {
+  const detail = error instanceof Error ? error.message : label(error) ?? "";
+  return /Factory settings/i.test(detail);
 }
 
 export function registrationFailure(error: unknown, stage: "preview" | "apply") {
   const detail = error instanceof Error ? error.message : label(error) ?? "";
-  if (/Factory settings|Set the .* in Factory settings/i.test(detail)) {
+  if (registrationNeedsSettings(error)) {
     return `Factory settings need attention. Open Factory Settings and review the host and steer models. ${retryRegistration}`;
   }
   if (/exhausted|out of quota/i.test(detail)) {
-    return `The selected steer model is out of quota. Select Quota in Diagnostics to check when it is available. ${retryRegistration}`;
+    return `The selected steer model is out of quota. Open Factory Settings to choose an available model. ${retryRegistration}`;
   }
   if (/public workspace|restricted to public code/i.test(detail)) {
     return `The provider requires a public workspace. Review Steer models in Factory Settings. ${retryRegistration}`;
@@ -171,74 +176,94 @@ export function workspaceSteers(rows: readonly SteerPillRow[] | null, workspaceI
 
 type SteerAttention = "permission" | "brief" | "waiting" | "recovery" | "membership";
 
-function steerAttention(row: SteerPillRow): { kind: SteerAttention; detail: string }[] {
+export function steerAttention(row: SteerPillRow): { kind: SteerAttention; detail: string }[] {
   const items: ReturnType<typeof steerAttention> = [];
   if (row.permissionNeeded) items.push({ kind: "permission", detail: "Permission requested" });
   if (row.stagedBrief) items.push({ kind: "brief", detail: "Brief staged" });
-  if (row.state === "waiting") items.push({ kind: "waiting", detail: row.detail || "Waiting to continue" });
+  if (steerIsStalled(row)) items.push({ kind: "waiting", detail: row.detail });
   if (row.state === "needs-resume") items.push({ kind: "recovery", detail: row.detail || "Recovery pending" });
   const membership = steerMembershipProblem(row);
   if (membership) items.push({ kind: "membership", detail: membership });
   return items;
 }
 
-export function pendingWorkspaceWork(status: WorkspaceStatus | undefined, steers: readonly SteerPillRow[]) {
-  const workerCounts = new Map<string, number>();
-  const count = (condition: string) => workerCounts.set(condition, (workerCounts.get(condition) ?? 0) + 1);
-  const workers = new Set<string>();
+const workerStates = {
+  running: { label: "Working", icon: "Activity", tone: "statusSuccess" },
+  blocked: { label: "Blocked", icon: "CircleAlert", tone: "statusWarning" },
+  "waiting-user": { label: "Waiting for you", icon: "MessageCircleQuestion", tone: "statusWarning" },
+  partial: { label: "Partial result", icon: "CircleDashed", tone: "statusWarning" },
+  interrupted: { label: "Interrupted", icon: "CircleAlert", tone: "statusWarning" },
+  stale: { label: "Taking longer", icon: "Clock", tone: "statusWarning" },
+  done: { label: "Done", icon: "CircleCheck", tone: "statusSuccess" },
+  idle: { label: "Idle", icon: "Circle", tone: "foregroundMuted" },
+  initializing: { label: "Starting", icon: "Clock", tone: "foregroundMuted" },
+  closed: { label: "Closed", icon: "Circle", tone: "foregroundMuted" },
+  error: { label: "Error", icon: "CircleAlert", tone: "statusDanger" },
+} as const;
+
+export function workspaceWorkers(status: WorkspaceStatus | undefined, permissions: ReadonlySet<string> = new Set()) {
+  const workers = new Map((status?.workers ?? []).map((worker) => [worker.id, worker]));
   const openWorkers = Array.isArray(status?.openWorkers) ? status.openWorkers : [];
-  for (const worker of openWorkers) {
-    const entry = record(worker);
+  const assignments = new Map<string, Record<string, unknown>>();
+  for (const raw of openWorkers) {
+    const entry = record(raw);
     const id = label(entry?.id);
-    if (!id || workers.has(id)) continue;
-    workers.add(id);
-    const state = label(entry?.state);
-    count(state ? workerConditions[state] ?? "Worker status unknown" : "Worker status unknown");
+    if (entry && id) assignments.set(id, entry);
   }
-  for (const worker of status?.workers ?? []) {
-    if (workers.has(worker.id)) continue;
-    workers.add(worker.id);
-    if (worker.status === "running") count("Workers in progress");
-  }
-  const workerRunning = workerCounts.get("Workers in progress");
-  workerCounts.delete("Workers in progress");
-  if (status?.pendingWorkerWakeCount) workerCounts.set("Worker updates queued", status.pendingWorkerWakeCount);
-  const steerItems = steers.flatMap((steer) => steerAttention(steer).map((item) => ({ ...item, steer })));
-  const observedOperations = steerItems.filter(({ kind }) => kind !== "membership").length;
-  return {
-    workerCount: status ? workers.size : null,
-    workerRunning,
-    workerItems: [...workerCounts].map(([condition, count]) => `${condition} (${count})`),
-    steerItems,
-    operationCount: status?.pendingWorkerWakeCount === undefined ? null : observedOperations + status.pendingWorkerWakeCount,
-  };
+  return [...new Set([...workers.keys(), ...assignments.keys()])].map((id) => {
+    const worker = workers.get(id);
+    const assignment = assignments.get(id);
+    const task = label(assignment?.task);
+    const title = label(worker?.title) ?? task ?? "Worker";
+    const supervised = label(assignment?.state) ?? label(worker?.supervisedState);
+    const runtime = label(worker?.status);
+    const permissionNeeded = permissions.has(id);
+    const state = permissionNeeded ? "waiting-user" : runtime === "running" && supervised !== "stale"
+      ? "running" : supervised ?? runtime;
+    return {
+      id, title, task: title === task ? undefined : task, state, permissionNeeded,
+      signal: state ? workerStates[state as keyof typeof workerStates] : undefined,
+    };
+  });
 }
 
-const workerConditions: Record<string, string> = {
-  running: "Workers in progress",
-  blocked: "Blocked workers",
-  "waiting-user": "Workers waiting for you",
-  partial: "Partial worker results",
-  interrupted: "Interrupted workers",
-  stale: "Stale workers",
-};
+// The steer feed distinguishes this blocked move from operations still in progress.
+function steerIsStalled(row: SteerPillRow) {
+  return row.state === "waiting" && /needs a session restart/i.test(row.detail);
+}
+
+export function steerPresentation(row: SteerPillRow, paused: boolean, stale = false) {
+  if (stale) return { state: "Status unavailable", icon: "CircleAlert", tone: "foregroundMuted", primary: "open" } as const;
+  if (row.liveStatus === "running" || (row.state === "running" && row.liveStatus !== "error")) {
+    return { state: "Working", icon: "Activity", tone: "statusSuccess", primary: "open" } as const;
+  }
+  if (row.limited || row.state === "limited") {
+    return { state: "Limit reached", icon: "Gauge", tone: "statusDanger", primary: "handover" } as const;
+  }
+  if (row.state === "needs-resume") {
+    return { state: "Needs resume", icon: "RotateCcw", tone: "statusWarning", primary: "resume" } as const;
+  }
+  if (steerIsStalled(row)) {
+    return { state: "Stalled", icon: "CircleAlert", tone: "statusWarning", primary: "handover" } as const;
+  }
+  if (paused) return { state: "Paused", icon: "Pause", tone: "statusWarning", primary: "open" } as const;
+  if (row.state === "waiting") return { state: "Waiting", icon: "Clock", tone: "foregroundMuted", primary: "open" } as const;
+  if (row.liveStatus === "error" || row.liveStatus === "closed") {
+    return { state: row.liveStatus === "error" ? "Error" : "Closed", icon: "CircleAlert", tone: "statusWarning", primary: "open" } as const;
+  }
+  if (row.liveStatus === "idle" || row.state !== "unknown") {
+    return { state: "Idle", icon: "Circle", tone: "foregroundMuted", primary: "open" } as const;
+  }
+  return { state: "Status unavailable", icon: "CircleAlert", tone: "foregroundMuted", primary: "open" } as const;
+}
 
 export function steerConditions(row: SteerPillRow) {
-  const running = row.state === "running" || row.liveStatus === "running";
-  const runtime = running ? "Running" : ({
-    idle: "Idle", initializing: "Starting", closed: "Closed", error: "Error",
-  } as Record<string, string>)[row.liveStatus ?? ""] ?? "Unknown";
-  const context = row.tokens === null ? "Context unknown"
-    : `${row.tokens.toLocaleString()} tokens${row.large ? " · large" : ""}`;
-  const cache = ({ warm: "Warm", cooling: "Cooling", cold: "Cold" } as Record<string, string>)[row.warmth] ?? "Cache unknown";
+  const context = row.tokens === null ? null : `${row.tokens.toLocaleString("en-US")} tokens`;
+  const cache = ({ warm: "Warm", cooling: "Cooling", cold: "Cold" } as Record<string, string>)[row.warmth] ?? null;
   const usage = row.quotaRows.flatMap(({ usedPct, stale }) => !stale && usedPct !== null ? [usedPct] : []);
-  const quota = row.limited ? "Quota limited" : row.awaitingUpdate || row.quotaRows.some((window) => window.stale)
-    ? "Awaiting quota update" : usage.length ? `${Math.round(Math.max(...usage))}% used` : "Quota unknown";
   return {
-    runtime,
     context,
-    cache: row.headerFacts.includes("Estimated") ? `${cache} (estimated)` : cache,
-    quota,
-    attention: steerAttention(row).map(({ detail }) => detail).join(" · "),
+    cache: cache && row.headerFacts.includes("Estimated") ? `${cache} (estimated)` : cache,
+    quota: usage.length ? `${Math.round(Math.max(...usage))}% used` : null,
   };
 }

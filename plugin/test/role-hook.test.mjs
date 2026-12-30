@@ -63,7 +63,10 @@ function setup(t) {
   const realLog = console.log;
   console.log = (line) => { lines.push(String(line)); };
   t.after(() => { console.log = realLog; });
-  const stop = contribute(server);
+  const page = async () => ({ entries: [], pageInfo: {} });
+  const stop = contribute({ ...server, paseo: {
+    ...paseo, agents: { list: page }, workspaces: { list: page }, projects: { list: page }, providers: { snapshot: page },
+  } }, () => null);
   t.after(() => stop());
   const open = hooks.get('agent.open.before');
   assert.ok(open, 'server entry registers agent.open.before');

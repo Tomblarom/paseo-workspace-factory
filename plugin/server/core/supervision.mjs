@@ -10,14 +10,14 @@ import { QUOTA_DEFAULTS, allAccountsExhausted, earliestFamilyReset, earliestRese
 import { withLock, workspaceLockName } from './lock.mjs';
 
 export const WORKERS_KEY = `${METADATA_KEY}.workers`;
-export const WORKER_STATES = ['running', 'done', 'partial', 'blocked', 'waiting-user', 'interrupted', 'stale'];
-export const WORKER_EVENTS = ['created', 'adopted', 'checkpoint-done', 'checkpoint-none', 'checkpoint-partial', 'checkpoint-blocked', 'checkpoint-user', 'advisor-request', 'turn-no-checkpoint', 'turn-failed', 'turn-canceled', 'restart-daemon', 'restart-planned', 'stale', 'reassigned', 'archived'];
+const WORKER_STATES = ['running', 'done', 'partial', 'blocked', 'waiting-user', 'interrupted', 'stale'];
+const WORKER_EVENTS = ['created', 'adopted', 'checkpoint-done', 'checkpoint-none', 'checkpoint-partial', 'checkpoint-blocked', 'checkpoint-user', 'advisor-request', 'turn-no-checkpoint', 'turn-failed', 'turn-canceled', 'restart-daemon', 'restart-planned', 'stale', 'reassigned', 'archived'];
 export const TASK_MAX = 300;
 export const REPORT_MAX = 2000;
-export const WORKERS_MAX = 100;
+const WORKERS_MAX = 100;
 export const SUPERVISION_DEFAULTS = { batchMinutes: 0, wakeDebounceSeconds: 20, watchdogMinutes: 15, staleMinutes: 60, answerMinutes: 10, maxAutoResumes: 2, zerosubPendingMinutes: 10 };
 
-/** State transition table from docs/design/supervision-design.md; `archived` removes the entry (null). `stale` is handled in nextWorkerState (running only). */
+/** Worker register transitions; `archived` removes the entry (null). `stale` is handled in nextWorkerState (running only). */
 const TRANSITIONS = {
   created: 'running',
   adopted: 'running',
@@ -82,9 +82,9 @@ export function clipTask(task) {
 }
 
 /** Lenient entry bounds (clip, never reject): valid state, known status, non-negative resumes. */
-export function clipWorkerEntry(entry) {
+function clipWorkerEntry(entry) {
   const clipped = { ...entry };
-  clipped.task = clipTask(clipped.task);
+  if (typeof clipped.task !== 'string') clipped.task = '';
   if (!WORKER_STATES.includes(clipped.state)) clipped.state = 'running';
   if (typeof clipped.reportExcerpt === 'string') clipped.reportExcerpt = clipped.reportExcerpt.trim().slice(0, REPORT_MAX);
   if (!['done', 'partial', 'blocked'].includes(clipped.status)) clipped.status = null;
@@ -172,7 +172,7 @@ export function applyWorkerEvent(register, workerId, event, details = {}) {
   if (current && (event === 'created' || event === 'adopted')) {
     next[workerId] = clipWorkerEntry({
       ...current,
-      task: current.task || details.task || '',
+      task: current.task || clipTask(details.task),
       startedBy: current.startedBy ?? details.startedBy ?? null,
       epoch: current.epoch ?? details.epoch ?? null,
     });
@@ -206,17 +206,13 @@ export function applyWorkerEvent(register, workerId, event, details = {}) {
     entry.followUpAt = null;
     entry.wakeNeedsAnswer = false;
     delete entry.retired;
+    delete entry.autoResume;
     if (details.task !== undefined) entry.task = clipTask(details.task);
     if (details.epoch !== undefined) entry.epoch = details.epoch;
     if (details.startedBy !== undefined) entry.startedBy = details.startedBy;
   }
   next[workerId] = clipWorkerEntry(entry);
   return pruneWorkers(next);
-}
-
-/** One automatic continuation in the current assignment (escalation counter input). */
-export function recordResume(entry) {
-  return { ...entry, resumes: (Number.isInteger(entry?.resumes) ? entry.resumes : 0) + 1 };
 }
 
 /** Keeps delivery history when the worker starts a follow-up. */
@@ -266,7 +262,7 @@ export function markWakeSent(entry, { at, clearPending = true, report = null, ta
   const latest = !entry.lastWakeAt || entry.lastWakeAt <= at;
   const next = { ...entry, lastWakeAt: latest ? at : entry.lastWakeAt, pendingWake: clearPending ? null : entry.pendingWake };
   if (latest && !takeover) {
-    next.wakeNeedsAnswer = !report?.missingCheckpoint &&
+    next.wakeNeedsAnswer = report?.state !== 'overdue' && !report?.missingCheckpoint &&
       !(report?.turnId && entry.followUpAt && entry.lastFinishedTurnId !== report.turnId);
   }
   if (report?.digest) {
@@ -436,6 +432,18 @@ export function checkpointNextStep(checkpoint) {
   return 'action';
 }
 
+/** Closed tabs with a finished task that the user can choose to archive. */
+export function archiveSuggestions(steers, workers, { activeSlot, checkpoint, epoch, register, now }) {
+  const cutoff = now - 7 * 86_400_000;
+  const oldClosed = (agent) => agent.status === 'closed' && !agent.archivedAt && !agent.activeTurn && !agent.pendingPermissions?.length &&
+    Date.parse(agent.updatedAt ?? '') <= cutoff;
+  const complete = !checkpointIsStale(checkpoint, epoch) && checkpointNextStep(checkpoint) === 'done';
+  return [
+    ...steers.filter((agent) => complete && agent.labels?.[LABEL.slot] !== activeSlot && oldClosed(agent)),
+    ...workers.filter((agent) => register[agent.id]?.state === 'done' && !register[agent.id]?.pendingWake && oldClosed(agent)),
+  ].map((agent) => agent.id).sort();
+}
+
 export const CHECKPOINT_NEXT_TEXT = {
   en: {
     user: 'User decision needed',
@@ -458,10 +466,11 @@ export function formatWakeMessage({ events, metadata = null, workerNames = {}, m
     const task = clipTask(worker?.task).slice(0, 120);
     const subject = task && task !== name ? `${name} (${task})` : name;
     const incomplete = state === 'partial' && worker?.status === null;
-    const stateText = incomplete ? 'incomplete checkpoint' : state === 'done' ? 'result reported' : state;
+    const stateText = incomplete ? 'incomplete checkpoint' :
+      state === 'done' ? 'result reported' : state === 'overdue' ? 'turn still running past the stale threshold' : state;
     let followup = '';
     if (state === 'done') followup = ' Review the result.';
-    else if (worker?.resumes >= maxAutoResumes) followup = ' Seek an independent assessment before continuing.';
+    else if (state !== 'overdue' && worker?.resumes >= maxAutoResumes) followup = ' Seek an independent assessment before continuing.';
     else if (incomplete && (missingCheckpoint || !worker?.missingCheckpointReminded)) {
       followup = ` Ask the worker (${workerId}) to record its result, tests, blockers and next step in a checkpoint.`;
     }
@@ -474,11 +483,6 @@ export function formatWakeMessage({ events, metadata = null, workerNames = {}, m
   const step = checkpointIsStale(checkpoint, metadata?.[METADATA_KEY]?.epoch) ? null : checkpointNextStep(checkpoint);
   if (step === 'missing' || step === 'user') lines.push(`${CHECKPOINT_NEXT_TEXT.en[step]}.`);
   return lines.join('\n');
-}
-
-/** A steer ignores a wake whose epoch is older than the current one. */
-export function isStaleWake(wakeEpoch, currentEpoch) {
-  return Number.isInteger(wakeEpoch) && Number.isInteger(currentEpoch) && wakeEpoch < currentEpoch;
 }
 
 /**
@@ -527,27 +531,6 @@ export function failoverChain({ steers = [], activeSlot = null, interruptedIds =
     chain.push({ kind: 'hub', steerId: h.steerId, scopeId: h.scopeId ?? null });
   }
   return chain;
-}
-
-/**
- * Escalation counter: the steer continues the worker while resumes stay below
- * maxAutoResumes, then consults an advisor, then escalates with `domain:` and
- * `hub:` blockers; the user (`user:`) is the last resort.
- */
-export function escalationStep({ resumes = 0, maxAutoResumes = SUPERVISION_DEFAULTS.maxAutoResumes, advisorDone = false, domainDone = false, hubDone = false } = {}) {
-  if (resumes < maxAutoResumes) return 'resume';
-  if (!advisorDone) return 'advisor';
-  if (!domainDone) return 'domain';
-  if (!hubDone) return 'hub';
-  return 'user';
-}
-
-export function describeEscalation(step) {
-  if (step === 'resume') return 'continue the worker with the resume brief';
-  if (step === 'advisor') return 'consult an advisor (paseo-advisor skill), then continue or reassign';
-  if (step === 'domain') return 'escalate with a domain: blocker to the domain steer';
-  if (step === 'hub') return 'escalate with a hub: blocker to the hub steer';
-  return 'ask the user with a user: blocker (last resort)';
 }
 
 /**

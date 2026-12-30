@@ -17,7 +17,6 @@ import { resolveScopeMembers } from "../server/core/discovery.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
 import { normalizeZerosubState } from "../server/core/zerosub.mjs";
 import { newSteerAction } from "../server/core/steer-action.mjs";
-import { attemptSteerAccountMove } from "../server/core/steer-account-move.mjs";
 import { WORKERS_KEY } from "../server/core/supervision.mjs";
 import { CHECKPOINT_KEY, switchSteer } from "../server/core/steer.mjs";
 
@@ -85,6 +84,10 @@ function fakeClient(world) {
         refresh: async () => {
           const agent = findAgent(id);
           return agent ? { agent: structuredClone(agent) } : null;
+        },
+        update: async ({ labels }) => {
+          world.calls.push(["agent.labels", id, structuredClone(labels)]);
+          Object.assign(findAgent(id).labels, labels);
         },
         send: async (text, options) => {
           world.sendAttempts = (world.sendAttempts ?? 0) + 1;
@@ -169,10 +172,6 @@ const noLock = async (_name, fn) => fn({ verify() {} });
 const turnDeps = (world) => ({
   lock: noLock,
   zerosub: null,
-  setContinuationLabels: async (id, labels) => {
-    world.calls.push(["agent.labels", id, structuredClone(labels)]);
-    Object.assign(world.agents.find((agent) => agent.id === id).labels, labels);
-  },
 });
 const finish = (world, agent) => handleTurnAfter(
   { agent: { id: agent.id }, turnId: "t1", outcome: { kind: "completed" } },
@@ -1477,11 +1476,6 @@ test("a same-holder replan survives restart, waits for changed eligibility and p
   assert.deepEqual(f.action().accountMove, move);
   assert.equal(f.action().accountMoveReplan.status, "ready");
   assert.equal(sendsTo(f.world, f.agent.id).length, 1);
-  let nativeCalls = 0;
-  assert.equal((await attemptSteerAccountMove({ client: f.paseo, workspaceId: f.ws.id, agentId: f.agent.id,
-    actionId: "move-delivery", accountId: "acc-b", lock: noLock, validate: async () => true,
-    move: async () => { nativeCalls++; } })).status, "reconcile");
-  assert.equal(nativeCalls, 0);
 });
 
 test("concurrent recovery instances retain one delivery receipt across a lost send reply", async () => {

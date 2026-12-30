@@ -5,7 +5,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PARENT_LABEL, describeParent, parentOf } from '../plugin/server/core/paseo.mjs';
-import { formatScopeCandidates, scopeCandidates } from '../plugin/server/core/scopes-view.mjs';
+import { scopeCandidates } from '../plugin/server/core/scopes-view.mjs';
 import { planHash } from '../plugin/server/core/planner.mjs';
 import { validateConfig } from '../plugin/server/core/config.mjs';
 
@@ -24,7 +24,7 @@ test('describeParent renders "parent <id>" and stays null without a parent', () 
 
 // --------------------------------------------------------------- #7 + #8
 
-test('candidates output shows status and the describeParent wording (no drift vs plan hints)', () => {
+test('candidate rows carry agent status and parent', () => {
   const child = {
     id: 'agent-2', workspaceId: 'wks_plain', archivedAt: null, title: 'Child',
     provider: 'codex', model: 'gpt-6.2-sol', status: 'working', labels: { [PARENT_LABEL]: 'agent-1' },
@@ -36,11 +36,10 @@ test('candidates output shows status and the describeParent wording (no drift vs
     providers: [],
   };
   const [row] = scopeCandidates(state);
-  assert.equal(row.agents[0].status, 'working');
-  assert.equal(row.agents[0].parentId, 'agent-1');
-  const text = formatScopeCandidates([row]);
-  assert.ok(text.includes('agent-2 "Child" (codex/gpt-6.2-sol, working)'), 'same agent core as plan candidate hints');
-  assert.ok(text.includes(describeParent(child)), 'parent wording pinned to describeParent()');
+  assert.deepEqual(row.agents, [{
+    id: child.id, title: child.title, provider: child.provider, model: child.model,
+    status: child.status, parentId: child.labels[PARENT_LABEL],
+  }]);
 });
 
 // ------------------------------------------------------------------ #6 (K13)

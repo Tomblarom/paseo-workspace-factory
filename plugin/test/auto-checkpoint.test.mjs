@@ -1,7 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
-  checkRace,
   cleanupCommandKind,
   decideTurnUpdate,
   dropEntries,
@@ -293,29 +292,24 @@ test("verifyCleanupEffect judges each signal", () => {
     sessionNoteSeen: false,
     turnReadable: false,
   };
-  assert.equal(verifyCleanupEffect("clear", null, null), "unverifiable");
-  assert.equal(verifyCleanupEffect("clear", null, none), "unverifiable");
-  assert.equal(verifyCleanupEffect("clear", null, { ...none, sessionChanged: true }), "verified");
-  assert.equal(verifyCleanupEffect("clear", null, { ...none, sessionNoteSeen: true }), "unverifiable");
-  assert.equal(verifyCleanupEffect("clear", null, { ...none, sessionChanged: false }), "failed");
+  assert.equal(verifyCleanupEffect("clear", null), "unverifiable");
+  assert.equal(verifyCleanupEffect("clear", none), "unverifiable");
+  assert.equal(verifyCleanupEffect("clear", { ...none, sessionChanged: true }), "verified");
+  assert.equal(verifyCleanupEffect("clear", { ...none, sessionNoteSeen: true }), "unverifiable");
+  assert.equal(verifyCleanupEffect("clear", { ...none, sessionChanged: false }), "failed");
   assert.equal(
-    verifyCleanupEffect("clear", null, { ...none, sessionChanged: null, turnReadable: true }),
+    verifyCleanupEffect("clear", { ...none, sessionChanged: null, turnReadable: true }),
     "unverifiable",
   );
-  assert.equal(verifyCleanupEffect("compact", null, none), "unverifiable");
-  assert.equal(verifyCleanupEffect("compact", null, { ...none, compactionSeen: true }), "verified");
+  assert.equal(verifyCleanupEffect("compact", none), "unverifiable");
+  assert.equal(verifyCleanupEffect("compact", { ...none, compactionSeen: true }), "verified");
   assert.equal(
-    verifyCleanupEffect("compact", null, { ...none, markerSeen: true, turnReadable: true }),
-    "unverifiable",
-  );
-  assert.equal(verifyCleanupEffect("compact", { actionVerified: true }, { ...none, turnReadable: true }), "unverifiable");
-  assert.equal(
-    verifyCleanupEffect("compact", null, { ...none, turnReadable: true }),
+    verifyCleanupEffect("compact", { ...none, markerSeen: true, turnReadable: true }),
     "unverifiable",
   );
   assert.equal(
-    verifyCleanupEffect("clear", { actionVerified: true }, { ...none, sessionChanged: false }),
-    "failed",
+    verifyCleanupEffect("compact", { ...none, turnReadable: true }),
+    "unverifiable",
   );
 });
 
@@ -352,13 +346,6 @@ test("archived agents drop their entry", () => {
   const d = decideTurnUpdate(input({ archived: true, block: BLOCK }));
   assert.equal(d.dropSelf, true);
   assert.equal(d.entryUpdate, null);
-});
-
-test("race check compares epoch and active steer", () => {
-  assert.equal(checkRace({ activeSteer: "A", epoch: 3 }, { activeSteer: "A", epoch: 3 }), null);
-  assert.match(checkRace({ activeSteer: "A", epoch: 3 }, { activeSteer: "A", epoch: 4 }), /epoch moved 3 → 4/);
-  assert.match(checkRace({ activeSteer: "A", epoch: 3 }, { activeSteer: "B", epoch: 3 }), /active steer moved/);
-  assert.match(checkRace({ activeSteer: "A", epoch: 3 }, null), /scope state is gone/);
 });
 
 test("dropEntries removes archived ids", () => {

@@ -1,21 +1,14 @@
 // The tab title "Steer X" is steer membership; this writes the factory labels
 // that readers still key on, so renaming a tab in Paseo is enough.
 import { steerTitleLabelPatches } from "./core/discovery.mjs";
-import { createPaseoCli } from "./core/paseo.mjs";
-
-export type LabelWriter = (agentId: string, labels: Record<string, string>) => void | Promise<void>;
-
-const defaultWriter: LabelWriter = (agentId, labels) => {
-  createPaseoCli()(["agent", "update", agentId, "--label",
-    Object.entries(labels).map(([key, value]) => `${key}=${value}`).join(",")]);
-};
+type LabelWriter = (agentId: string, labels: Record<string, string>) => void | Promise<void>;
 
 /**
  * Applies missing title labels (optionally for one agent only) and mirrors
  * them into `paseoState.agents`, so the caller's projection sees them at once.
  * Failures are logged per agent; the next feed tick or turn retries.
  */
-export async function applySteerTitleLabels(paseoState: any, { agentId = null, write = defaultWriter, config = null }: { agentId?: string | null; write?: LabelWriter; config?: any } = {}): Promise<number> {
+export async function applySteerTitleLabels(paseo: any, paseoState: any, { agentId = null, write = (id, labels) => paseo.agents.ref(id).update({ labels }), config = null }: { agentId?: string | null; write?: LabelWriter; config?: any } = {}): Promise<number> {
   let applied = 0;
   for (const patch of steerTitleLabelPatches(paseoState, config) as Array<{ agentId: string; labels: Record<string, string> }>) {
     if (agentId && patch.agentId !== agentId) continue;

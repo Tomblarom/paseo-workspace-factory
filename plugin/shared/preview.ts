@@ -34,7 +34,7 @@ export function fingerprintOf(value: unknown): string {
   return shortHash(stable(value));
 }
 
-export interface SwitchPreviewIdentity {
+interface SwitchPreviewIdentity {
   repo: string;
   workspaceId: string | null;
   from: string;
@@ -51,7 +51,7 @@ export function switchFingerprint(identity: SwitchPreviewIdentity): string {
   return fingerprintOf({ kind: "factory.switch", ...identity });
 }
 
-export interface CheckpointPreviewIdentity {
+interface CheckpointPreviewIdentity {
   agentId?: string | null;
   holderId?: string | null;
   repo: string;
@@ -86,7 +86,7 @@ export function freshFingerprint(identity: FreshPreviewIdentity): string {
   return fingerprintOf({ kind: "factory.fresh", ...identity });
 }
 
-export interface ResumePreviewIdentity {
+interface ResumePreviewIdentity {
   agentId: string;
   status: string | null;
   sessionId: string | null;
@@ -97,7 +97,7 @@ export function resumeFingerprint(identity: ResumePreviewIdentity): string {
   return fingerprintOf({ kind: "factory.resume.apply", ...identity });
 }
 
-export interface AssignPreviewIdentity {
+interface AssignPreviewIdentity {
   scope: string;
   epoch: number;
   steerId?: string;
@@ -111,7 +111,7 @@ export function assignFingerprint(identity: AssignPreviewIdentity): string {
   return fingerprintOf({ kind: "factory.assign", ...identity });
 }
 
-export interface SteerAddPreviewIdentity {
+interface SteerAddPreviewIdentity {
   scope: string | null;
   repo: string | null;
   workspaceId: string | null;

@@ -1,19 +1,31 @@
-Workspace Factory coordinates work across Paseo steers and workers. One steer controls each enrolled workspace. Factory records the current task, tracks worker results and carries that work forward when control changes or a session needs recovery.
+# Workspace Factory
+
+Keep a coding task moving when an agent reaches its usage limit. Factory passes the saved work and incoming worker reports to the next coordinator in your Paseo workspace.
+
+## How it works
+
+1. **An agent hits its limit.** The coordinating agent has saved the task, tests, blockers, and next step in a checkpoint.
+2. **The next one gets the checkpoint.** Factory sends the next available coordinator the checkpoint, Git state, and worker status.
+3. **Workers keep running.** Their sessions stay open, and Factory sends their reports to the active coordinator.
 
 ## In a workspace
 
-Open the **Factory** tab to see who is in control, what work is underway and what needs attention. **Steers** shows each agent's role, runtime, cache and quota state alongside its available actions. **Resources** shows measured quota windows and the worker profile Factory would select. **Activity** shows recent handovers, recovery and deliveries for which Factory has retained evidence. Workspace commands and their results are available under **Diagnostics**.
+- Choose **Factory: open panel** in the Command Center, or add **Factory** to the desktop Explorer sidebar. The panel shows the active steer, current work, worker chats, and anything that needs attention.
+- Use **Create Steer** to prepare a standby. To switch manually, select **Hand over**, review the destination and delivery, and confirm.
+- Expand **Usage**, **Activity**, or **Diagnostics** for measured quota windows and routing, recent handovers and deliveries, or workspace commands and results.
 
-A handover previews the destination and asks for confirmation. Factory checks the current controller, destination and workspace state again when you confirm. Reset and resume behavior depends on the provider and the workspace's settings. Review the preview when an operation can clear or rewind chat history.
+## What you need
 
-## Host settings
+- Paseo 0.23.0 or later with plugins enabled.
+- A Linux daemon host with Node.js 22 or later, Git, and `flock`.
+- At least one configured agent profile. Use **Settings → Plugins → Workspace Factory** to configure reusable profiles and priorities for steers, workers, and advisors. These settings apply to future routing and creation. Running agents use their native Paseo settings.
+- A signed-in GitHub CLI for GitHub discovery and enrollment. Local workspaces can be enrolled directly.
 
-Open **Settings → Plugins → Workspace Factory** to configure reusable model profiles and separate priorities for steers, advisors and workers. Profiles apply to future routing and creation. Running agents use their native Paseo settings. Factory can use ZeroSub account and quota evidence when the integration is available.
+## Limits and data access
 
-The plugin requires Paseo 0.17.1 or later and is developed on Linux with Node.js 22 or later. It uses Git and `flock` on the daemon host. GitHub discovery and enrollment also use the host's signed-in GitHub CLI. Local workspaces can be enrolled directly.
-
-## Data access
-
-Factory reads workspace and agent state, checkpoints from agent replies, Git state and available quota data. It stores plans and coordination state on the daemon host. When Factory starts a worker or sends a continuation brief, Paseo sends that prompt to the selected agent's provider. A brief can contain the task, tests, blockers, Git state and worker summaries. Worker supervision covers the daemon that runs the plugin.
+- Automatic handover depends on a detectable usage limit and an eligible replacement. Factory can use ZeroSub account and quota data when available.
+- Recovery starts from the saved checkpoint. Reset and resume behavior depends on your provider and workspace settings. Review previews for operations that can clear or rewind chat history.
+- Factory reads workspace and agent state, checkpoints, Git state, and available quota data. Plans and coordination state are stored on the daemon host, where worker supervision runs.
+- Paseo sends worker prompts and continuation briefs to the selected agent’s provider. They can include task details, tests, blockers, Git state, and worker summaries.
 
 [Getting started](https://github.com/Tomblarom/paseo-workspace-factory/blob/main/docs/getting-started.md#quickstart-in-paseo)

@@ -4,18 +4,21 @@ import { AGENTS_KEY } from "./core/agent-state.mjs";
 import { readCleanupAction, readEffectReceipt, readSteerAction } from "./core/steer-action.mjs";
 import { actionFact } from "./core/action-facts.mjs";
 import { withLock, workspaceLockName } from "./core/lock.mjs";
-import { METADATA_KEY, readPaseoState } from "./core/paseo.mjs";
+import { LABEL, METADATA_KEY, parentOf, readPaseoState } from "./core/paseo.mjs";
 import { listScopes, sameScopeId } from "./core/scope.mjs";
 import { guardScope, ScopeGuardError, scopeHolder } from "./core/scope-guard.mjs";
 import { lastAssistantText, parseCheckpointBlock, requireFreshPrivacy, SwitchRefused } from "./core/steer.mjs";
 import { WORKERS_KEY } from "./core/supervision.mjs";
 import { CLEANUP_DEFAULTS, cleanupIdentity, formatResumeMessage, type ResumeClearSettings } from "../shared/idle-cleanup.js";
-import { decideSteerDelivery, deliverSteer, finishSteerDelivery, type DeliveryResult, type SteerDeliveryDeps } from "./steer-delivery.js";
+import { decideSteerDelivery } from "./steer-routing.js";
+import { deliverSteer, finishSteerDelivery, type DeliveryResult, type SteerDeliveryDeps } from "./steer-delivery.js";
 import { resumeFingerprint } from "../shared/preview.js";
-import { readPrivacyAdmission } from "./steer-admission.js";
+import { readPrivacyAdmission, steerQuotaAdmission } from "./steer-admission.js";
 import { agentContextInputs, hasActiveAgentWork } from "./agent-context.js";
 import { projectAgentContext } from "../shared/steer-state.js";
 import { resolveZerosub } from "./zerosub-runtime.js";
+import { isDrainMarkerActive, DRAIN_METADATA_KEY, type WorkerAutoResume } from "../shared/supervise.js";
+import { isExplicitScopeWorker } from "./worker-wakes.js";
 import { openTurnOf, type CheckpointBlock } from "../shared/auto-checkpoint.js";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
@@ -23,15 +26,16 @@ const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 const asLastAnswer = lastAssistantText as unknown as (payload: unknown) => string | null;
 const asParseBlock = parseCheckpointBlock as (text: string | null) => CheckpointBlock | null;
 
-export interface ResumeApplyInput {
+interface ResumeApplyInput {
   workspaceId: string;
   agentId: string;
   fingerprint?: string;
 }
 
-export interface ResumeApplyDeps extends SteerDeliveryDeps {
+interface ResumeApplyDeps extends SteerDeliveryDeps {
   getConfig?: () => Promise<unknown>;
   note?: string;
+  autoWorkerTurn?: string;
   beforeDelivery?: () => Promise<void>;
   refreshWorker?: (workspaceId: string, agentId: string) => Promise<{
     to: string; delivered: boolean; deliveryError?: string | null; refreshMode: string;
@@ -61,9 +65,79 @@ function resumeActionBarrier(entry: unknown, agentId: string, role: "worker" | "
   return null;
 }
 
+type GuardedScope = { metadata: any };
+type ScopeCheck = (visit?: (scope: GuardedScope, held: { verify: () => void }) => Promise<void>) => Promise<GuardedScope>;
+
+async function autoResumeWorker(paseo: any, mainId: string, agentId: string, scopeId: string, deps: ResumeApplyDeps,
+  checkScope: ScopeCheck): Promise<ResumeApplyResult> {
+  const ref = paseo.agents.ref(agentId);
+  const nowMs = deps.now ? Date.parse(deps.now()) : Date.now();
+  const blocked: ResumeApplyResult = { agentId, status: "blocked", cleared: false, detail: "Worker auto-resume is no longer eligible." };
+  const eligible = (metadata: any, agent: any, attempted = false): WorkerAutoResume | null => {
+    const worker = metadata[WORKERS_KEY]?.[agentId];
+    const retry = worker?.autoResume;
+    const entry = metadata[AGENTS_KEY]?.[agentId];
+    // The failed turn belongs to the worker across a steer handover. The
+    // scope lock checks the current holder when claiming the attempt.
+    if (!retry || retry.turnId !== deps.autoWorkerTurn || Boolean(retry.attempted) !== attempted || retry.notBefore > nowMs ||
+        (!attempted && metadata[METADATA_KEY]?.workerHandover) || worker.state !== "interrupted" || worker.retired ||
+        worker.lastFinishedTurnId !== retry.turnId || entry?.lastTurnId !== retry.turnId || entry.outcome !== "failed" ||
+        !entry.interrupted || isDrainMarkerActive(metadata[DRAIN_METADATA_KEY], nowMs) ||
+        agent?.id !== agentId || !isExplicitScopeWorker(agent, scopeId) || agent.archivedAt || agent.background ||
+        (agent.lastUserMessageAt ?? null) !== retry.userMessageAt || hasActiveAgentWork(agent, entry, nowMs) ||
+        resumeActionBarrier(entry, agentId, "worker")) return null;
+    return retry;
+  };
+  if (!deps.buildBrief || await deps.isFactoryPaused?.()) return blocked;
+  const workspace = paseo.workspaces.ref(mainId);
+  const [snapshot, live] = await Promise.all([workspace.refresh(), ref.refresh()]);
+  const retry = eligible(snapshot?.metadata ?? {}, live?.agent);
+  if (!retry) return blocked;
+  const admissionDeps = { ...deps, paseo };
+  if (!(await readPrivacyAdmission(live.agent, admissionDeps, mainId)).allowed) return blocked;
+  const quota = await steerQuotaAdmission(live.agent, {
+    ...snapshot.metadata[AGENTS_KEY]?.[agentId], ...(retry.quotaLimit ? { quotaLimit: retry.quotaLimit } : {}),
+  }, admissionDeps, snapshot.metadata[AGENTS_KEY]);
+  if (!quota.allowed) return blocked;
+  let claimed = false;
+  await checkScope(async ({ metadata }, held) => {
+    if (!isDeepStrictEqual(eligible(metadata, (await ref.refresh())?.agent), retry) || await deps.isFactoryPaused?.()) return;
+    held.verify();
+    // Persist the attempt before sending so uncertain delivery never replays.
+    const register = metadata[WORKERS_KEY];
+    await workspace.setMetadata({ [WORKERS_KEY]: { ...register, [agentId]: {
+      ...register[agentId], autoResume: { ...retry, attempted: true },
+    } } });
+    claimed = true;
+  });
+  if (!claimed) return blocked;
+  const placement = async () => {
+    if (await deps.isFactoryPaused?.()) return null;
+    const [confirmed, current] = await Promise.all([workspace.refresh(), ref.refresh()]);
+    if (!eligible(confirmed?.metadata ?? {}, current?.agent, true)) return null;
+    const scope = confirmed.metadata[METADATA_KEY];
+    return [scope?.epoch, scope?.activeAgentId, scope?.activeSteer, parentOf(current.agent), current.agent.labels?.[LABEL.owner]];
+  };
+  // A handover can keep the claimed retry while changing the owner named in its brief.
+  let owner = await placement();
+  while (owner) {
+    const brief = await deps.buildBrief(paseo, mainId, agentId);
+    if (!brief) return blocked;
+    const confirmed = await placement();
+    if (!isDeepStrictEqual(owner, confirmed)) {
+      owner = confirmed;
+      continue;
+    }
+    await ref.send(formatResumeMessage(brief), { messageId: retry.messageId, activeTurnBehavior: "queue" });
+    return { agentId, status: "sent", cleared: false, detail: "Worker automatically resumed after a transient failure." };
+  }
+  return blocked;
+}
+
 async function applyWorkerResume(paseo: any, mainId: string, agentId: string, scopeId: string, deps: ResumeApplyDeps,
-  lock: NonNullable<ResumeApplyDeps["lock"]>, checkScope: () => Promise<{ metadata: any }>): Promise<ResumeApplyResult> {
+  lock: NonNullable<ResumeApplyDeps["lock"]>, checkScope: ScopeCheck): Promise<ResumeApplyResult> {
   return lock(`worker-resume-${agentId}`, async () => {
+    if (deps.autoWorkerTurn) return autoResumeWorker(paseo, mainId, agentId, scopeId, deps, checkScope);
     const ref = paseo.agents.ref(agentId);
     const [workspace, snapshot, cleanup, routes] = await Promise.all([
       paseo.workspaces.ref(mainId).refresh(), ref.refresh(), deps.getCleanupSettings?.(), resolveZerosub(deps),
@@ -170,7 +244,7 @@ async function applyWorkerResume(paseo: any, mainId: string, agentId: string, sc
   });
 }
 
-export interface ResumeApplyResult extends DeliveryResult {
+interface ResumeApplyResult extends DeliveryResult {
   agentId: string;
 }
 
@@ -306,8 +380,14 @@ export async function applyResume(
     }
   }
   const activeHolder = (scopeHolder as any)({ agents: state.agents, workspaceId: mainId, scopeId: identity.scopeId, slot: wsf.activeSteer, state: wsf });
-  const checkScope = () => lock(workspaceLockName(mainId), (held: { verify: () => void }) =>
-    (guardScope as any)({ client: paseo, held, workspaceId: mainId, scopeId: identity.scopeId, epoch: wsf.epoch, agentId: activeHolder.id, config }));
+  const checkScope: ScopeCheck = (visit) => lock(workspaceLockName(mainId), async (held) => {
+    const checked = await (guardScope as any)({ client: paseo, held, workspaceId: mainId, scopeId: identity.scopeId, epoch: wsf.epoch, agentId: activeHolder.id, config });
+    await visit?.(checked, held);
+    return checked;
+  });
+  if (deps.autoWorkerTurn && identity.role !== "worker") {
+    return { agentId, status: "blocked", cleared: false, detail: "Automatic resume only applies to workers." };
+  }
   const { metadata: guardedMeta } = await checkScope();
   if (identity.role === "worker") return applyWorkerResume(paseo, mainId, agentId, identity.scopeId, deps, lock, checkScope);
   const entry = asRecord(guardedMeta[AGENTS_KEY]?.[agentId]);

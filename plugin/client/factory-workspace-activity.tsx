@@ -48,7 +48,7 @@ const icons: Record<ActivityEvent["kind"], string> = {
 };
 
 const descriptions: Record<ActivityEvent["reason"], string> = {
-  "slot-changed": "Control moved to another slot.",
+  "slot-changed": "Control passed to another steer.",
   "automatic-failover": "Control moved automatically to a local Steer.",
   "holder-replaced": "A replacement agent took control.",
   "steer-created": "Steer agent created.",
@@ -199,7 +199,8 @@ function EventTime({ timestamp, rowDay, styles }: {
   styles: FactoryResultStyles;
 }) {
   const eventDay = dayOf(timestamp);
-  const time = timestamp ? observedTime.format(new Date(timestamp)) : "Time unknown";
+  if (!timestamp) return null;
+  const time = observedTime.format(new Date(timestamp));
   const showDate = eventDay !== null && eventDay !== rowDay;
   return (
     <Text style={[styles.label, timeline.time]}>{showDate ? `${eventDay}\n${time}` : time}</Text>
@@ -288,7 +289,7 @@ export function FactoryWorkspaceActivity({ workspaceId, layout, host, offline, n
             const iconStyle = attention ? styles.conflict : confirmed ? styles.ok : styles.label;
             return (
               <View key={index}>
-                {startsDay ? <Text accessibilityRole="header" style={[styles.label, timeline.day]}>{day ?? "Date unknown"}</Text> : null}
+                {startsDay && day ? <Text accessibilityRole="header" style={[styles.label, timeline.day]}>{day}</Text> : null}
                 <View style={timeline.row}>
                   <View style={timeline.rail} importantForAccessibility="no-hide-descendants">
                     <View style={[timeline.marker, { backgroundColor: styles.card.backgroundColor }]}>

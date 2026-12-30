@@ -13,25 +13,26 @@ import type { FactoryResultStyles } from "./factory-panel.js";
 import {
   handoverRouteLabel,
   label,
-  pendingWorkspaceWork,
+  steerAttention,
   record,
   REGISTER_WORKSPACE,
   steerActionEligibility,
   steerConditions,
+  steerPresentation,
   steerCreateAction,
   steerModelName,
   steerName,
   workspaceSteers,
+  workspaceWorkers,
   type FactorySteerFeed,
   type WorkspaceStatus,
 } from "./factory-workspace-state.js";
-import { copyCurrentBrief, describeSteerMenu, handoffTargets, isExpiredPreviewError, normalizeAfterReset, quotaConfirmationText, resetQuotaConfirmationText, resetSteer, STEER_MENU_LABELS, steerQuotaConfirmation, type HandoffTarget } from "./steer-menu.js";
+import { copyCurrentBrief, describeSteerMenu, handoffTargets, isExpiredPreviewError, normalizeAfterReset, quotaConfirmationText, resetQuotaConfirmationText, resetSteer, steerQuotaConfirmation, type HandoffTarget } from "./steer-menu.js";
 import { FactorySteerOperation } from "./factory-steer-operation.js";
 import type { SteerPillRow } from "./steer-pill.js";
 
 type Theme = PluginWorkspacePanelProps["theme"];
 type Tone = "foreground" | "statusSuccess" | "statusWarning" | "statusDanger" | "foregroundMuted";
-type Surface = "Steers" | "Resources" | "Activity";
 type Operation =
   | { kind: "create" }
   | { kind: "reset" | "resume" | "staged"; steer: SteerPillRow }
@@ -39,7 +40,6 @@ type Operation =
   | { kind: "handover"; steer: SteerPillRow; target?: HandoffTarget };
 
 interface Props extends Pick<PluginWorkspacePanelProps, "workspaceId" | "layout" | "host" | "navigation" | "theme"> {
-  view: "Overview" | "Steers";
   feed: FactorySteerFeed;
   composers: PluginClientContext["composers"];
   styles: FactoryResultStyles;
@@ -50,8 +50,13 @@ interface Props extends Pick<PluginWorkspacePanelProps, "workspaceId" | "layout"
   refresh: () => void;
   setup: () => void;
   setupBusy: boolean;
-  openView: (view: Surface, steerAgentId?: string) => void;
-  focusedSteerId: string | null;
+  setupError: string | null;
+  paused: boolean;
+  resumeFactory: () => void;
+  resumeFactoryDisabled: boolean;
+  confirmation?: string;
+  reviewConfirmation: () => void;
+  workerPermissions: ReadonlySet<string>;
   focusContent: (element: View) => void;
 }
 
@@ -74,8 +79,8 @@ function Action({ theme, icon, title, name, hint, disabled, emphasized, onPress 
     <Pressable accessibilityRole="button" accessibilityLabel={name ?? title} accessibilityHint={hint}
       accessibilityState={{ disabled }} disabled={disabled} onPress={onPress}
       style={({ pressed }) => ({
-        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 5, minHeight: 38,
-        paddingHorizontal: 9, borderRadius: 7, opacity: disabled ? 0.7 : 1,
+        flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, minHeight: 44,
+        paddingHorizontal: 10, borderRadius: 8, opacity: disabled ? 0.7 : 1,
         backgroundColor: emphasized && !disabled ? theme.colors.accent : pressed || emphasized ? theme.colors.surface2 : "transparent",
       })}>
       <Icon name={icon} size={15} color={color} />
@@ -99,7 +104,7 @@ function Signal({ theme, icon, children, tone = "foregroundMuted" }: {
   );
 }
 
-function CardHeading({ theme, icon, children }: { theme: Theme; icon: string; children: ReactNode }) {
+function SectionHeading({ theme, icon, children }: { theme: Theme; icon: string; children: ReactNode }) {
   return (
     <View style={inline}>
       <Icon name={icon} color={theme.colors.foregroundMuted} size={16} />
@@ -112,11 +117,12 @@ function AttentionLink({ theme, detail, icon, onPress }: {
   theme: Theme;
   detail: string;
   icon: string;
-  onPress: () => void;
+  onPress?: () => void;
 }) {
+  if (!onPress) return <Signal theme={theme} icon={icon} tone="statusWarning">{detail}</Signal>;
   return (
     <Pressable accessibilityRole="button" onPress={onPress}
-      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 36,
+      style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44,
         paddingHorizontal: 6, borderRadius: 6, backgroundColor: pressed ? theme.colors.surface2 : "transparent" })}>
       <Icon name={icon} size={15} color={theme.colors.statusWarning} />
       <Text style={{ flex: 1, color: theme.colors.foreground, fontSize: 13 }}>{detail}</Text>
@@ -265,14 +271,15 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
 }
 
 export function FactoryWorkspaceStatus({
-  view, workspaceId, layout, host, navigation, theme, feed, composers, styles, status,
-  statusError, statusFetching, offline, refresh, setup, setupBusy, openView, focusedSteerId, focusContent,
+  workspaceId, layout, host, navigation, theme, feed, composers, styles, status,
+  statusError, statusFetching, offline, refresh, setup, setupBusy, setupError,
+  paused, resumeFactory, resumeFactoryDisabled, confirmation, reviewConfirmation, workerPermissions, focusContent,
 }: Props) {
   const observation = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
   const [expired, setExpired] = useState<typeof observation | null>(null);
   const [operation, setOperation] = useState<Operation | null>(null);
+  const [focusedSteerId, setFocusedSteerId] = useState<string | null>(null);
   const focusedRow = useRef<View>(null);
-  const checkpointDetails = useRef<View>(null);
   const paseo = usePaseo();
   const toast = useToast();
   const callResume = useRpc(factoryResume);
@@ -285,7 +292,7 @@ export function FactoryWorkspaceStatus({
   const catalog = useQuery({
     queryKey: ["workspace-factory", "provider-labels", host.id],
     queryFn: () => paseo.providers.snapshot(),
-    enabled: !offline,
+    enabled: !offline && Boolean(status && !status.unregistered),
     staleTime: 5 * 60_000,
     retry: false,
   });
@@ -299,280 +306,253 @@ export function FactoryWorkspaceStatus({
   useEffect(() => {
     if (stale) setOperation((current) => !offline && current?.kind === "create" ? current : null);
   }, [offline, stale]);
-  const unregistered = status?.unregistered === true;
-  const createAction = steerCreateAction(status, offline || statusFetching || setupBusy || !!statusError);
+
   const state = record(status?.state);
   const checkpoint = record(status?.checkpoint);
   const task = label(checkpoint?.task);
   const next = label(checkpoint?.next);
-  const tests = (Array.isArray(checkpoint?.tests) ? checkpoint.tests : []).map(label).filter(Boolean);
-  const blockers = (Array.isArray(checkpoint?.blockers) ? checkpoint.blockers : []).map(label).filter(Boolean);
-  const checkpointConfidence = checkpoint?.interrupted ? "Interrupted checkpoint"
-    : typeof checkpoint?.epoch !== "number" || typeof state?.epoch !== "number" ? "Checkpoint freshness unknown"
-      : checkpoint.epoch === state.epoch ? "Current checkpoint" : "Checkpoint from an earlier controller";
-
+  const tests = (Array.isArray(checkpoint?.tests) ? checkpoint.tests : []).map(label).filter((value) => value !== undefined);
+  const blockers = (Array.isArray(checkpoint?.blockers) ? checkpoint.blockers : []).map(label).filter((value) => value !== undefined);
+  const savedBySteer = label(checkpoint?.agentId);
+  const olderCheckpoint = typeof checkpoint?.epoch === "number" && typeof state?.epoch === "number" && checkpoint.epoch !== state.epoch;
   const assignedSlot = label(state?.activeSteer);
   const { steers, controller, ambiguous, advisorAssigned } = workspaceSteers(observation.rows, workspaceId, assignedSlot);
-  const pending = pendingWorkspaceWork(status, steers);
-  const controllerText = ambiguous ? "More than one tab may hold control. Open Steers to review them."
-    : advisorAssigned ? "An advisor holds the active slot. Open Steers to activate a coordinator."
-      : stale || !observation.rows || !status ? "The controller could not be verified. Select Refresh to check again."
-        : assignedSlot ? `Steer ${assignedSlot} is unavailable. Open Steers to review the available tabs.`
-          : steers.length ? "No active steer. Open Steers to activate one." : "No steers assigned. Open Steers and select Create Steer.";
-  const hasFocusedRow = view === "Steers" && steers.some(({ agentId }) => agentId === focusedSteerId);
+  const otherSteers = steers.filter((steer) => steer !== controller)
+    .sort((a, b) => (a.slot ?? "").localeCompare(b.slot ?? ""));
+  const workers = workspaceWorkers(status, workerPermissions);
+  const attention = steers.flatMap((steer) => steerAttention(steer).map((item) => ({ ...item, steer })));
+  const waitingWorkers = workers.filter(({ state }) => state === "waiting-user");
+  const needsAttention = blockers.length > 0 || attention.length > 0 || waitingWorkers.length > 0 || !!confirmation;
+  const controllerText = ambiguous ? "More than one chat may hold control. Review Other steers below."
+    : advisorAssigned ? "An advisor is assigned to coordinate. Activate a steer below to restore control."
+      : !observation.rows && !stale ? "Checking who’s in control…"
+        : stale ? "The controlling steer could not be verified."
+          : assignedSlot ? `Steer ${assignedSlot} is unavailable. Review Other steers below.`
+            : steers.length ? "No steer is in control. Activate one below." : "Create a steer to coordinate this workspace.";
+
   useEffect(() => {
-    if (hasFocusedRow && focusedRow.current) focusContent(focusedRow.current);
-  }, [focusedSteerId, hasFocusedRow, focusContent]);
+    if (focusedSteerId && focusedRow.current) focusContent(focusedRow.current);
+  }, [focusedSteerId, focusContent]);
 
   const steerLabels = ({ provider, model }: Pick<SteerPillRow, "provider" | "model">) => {
     const entry = catalog.data?.entries.find((candidate) => candidate.provider === provider);
-    return { modelName: steerModelName(model, entry?.models), providerName: entry?.label || provider || "Provider unknown" };
+    return [model ? steerModelName(model, entry?.models) : null, entry?.label || provider].filter(Boolean).join(" · ");
   };
-  const sectionHeading = { ...styles.body, fontSize: layout.compact ? 20 : 23, fontWeight: "600" as const };
-  const card = { ...styles.card, gap: 8, padding: layout.compact ? 10 : 12 };
-  const divider = { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 5 };
-  const openAgent = navigation && ((steer: SteerPillRow) => navigation.openAgent({ agentId: steer.agentId, serverId: host.id }));
-  const assignedCount = unregistered ? 0 : observation.rows ? steers.length : null;
+  const createAction = steerCreateAction(status, offline || setupBusy || !!statusError);
+  const card = { ...styles.card, borderRadius: 12, padding: layout.compact ? 14 : 18, gap: 8 };
+  const section = { gap: 6 };
+  const divider = { borderTopWidth: 1, borderTopColor: theme.colors.border, paddingTop: 6 };
+  const grow = { flex: 1, minWidth: 125, gap: 3 } as const;
+  const openAgent = navigation && ((agentId: string) => navigation.openAgent({ agentId, serverId: host.id }));
   const targets = controller ? handoffTargets(steers, controller.agentId)
-    .filter((target) => target.agentId !== controller.agentId) : [];
+    .filter(({ agentId }) => agentId !== controller.agentId) : [];
   const hasHandoverTarget = targets.some(({ eligible }) => eligible);
   const currentOperation = operation && (!stale || (!offline && operation.kind === "create")) ? operation : null;
   const closeOperation = () => setOperation(null);
+  const focusSteer = (agentId: string) => {
+    if (agentId === focusedSteerId && focusedRow.current) focusContent(focusedRow.current);
+    else setFocusedSteerId(agentId);
+  };
 
-  function steerRow(steer: SteerPillRow, overview = false) {
+  function steerRow(steer: SteerPillRow, controlling = false) {
     const name = steerName(steer);
-    const { modelName, providerName } = steerLabels(steer);
-    const controls = describeSteerMenu(steer, steers);
-    const activation = controls.find((item) => item.kind === "activate");
-    const epoch = activation?.activationEpoch;
-    const controlsHere = steer === controller;
-    const focused = !overview && steer.agentId === focusedSteerId;
-    const role = steer.advisor ? "Advisor"
-      : controlsHere ? stale ? "Last known controller" : overview ? "Controlling steer" : "Controlling"
-        : steer.detail === "Membership ambiguous" || steer.active ? "Role unresolved" : "Standby";
-    const { runtime, context, cache, quota, attention } = steerConditions(steer);
+    const route = steerLabels(steer);
+    const focused = steer.agentId === focusedSteerId;
+    const { state: stateLabel, tone, icon, primary } = steerPresentation(steer, controlling && paused, stale);
+    const { context, cache, quota } = steerConditions(steer);
     const eligibility = steerActionEligibility(steer);
-    const runtimeSignal = (
-      <Signal theme={theme} icon={runtime === "Running" ? "Activity" : "Circle"}
-        tone={runtime === "Error" ? "statusDanger" : runtime === "Running" ? "foreground" : "foregroundMuted"}>
-        {runtime === "Unknown" ? "Runtime unknown" : runtime}
-      </Signal>
-    );
-    const contextSignals = [
-      { label: "Context", icon: "Layers", value: context, tone: steer.large ? "statusWarning" : "foregroundMuted" },
-      { label: "Cache", icon: steer.warmth === "warm" ? "Flame" : steer.warmth === "cold" ? "Snowflake" : "Thermometer",
-        value: cache, tone: steer.warmth === "warm" ? "statusSuccess" : steer.warmth === "cooling" ? "statusWarning" : "foregroundMuted" },
-      { label: "Quota", icon: "Gauge", value: quota, tone: steer.limited ? "statusDanger" : steer.awaitingUpdate ? "statusWarning" : "foregroundMuted" },
-    ] as const;
+    const activation = controlling ? undefined : describeSteerMenu(steer, steers).find((item) => item.kind === "activate");
+    const activationEpoch = activation?.activationEpoch;
+    const indicator = !controlling && (steer.detail === "Membership ambiguous" || steer.active)
+      ? { label: "Role needs checking", icon: "CircleAlert", tone: "statusWarning" as const }
+      : !controlling && stateLabel === "Idle"
+        ? { label: steer.advisor ? "Advisor" : "Standby", icon: steer.advisor ? "MessagesSquare" : "Circle", tone }
+        : { label: stateLabel, icon, tone };
+    const actions = [
+      { id: "open", icon: "ArrowUpRight", title: "Open chat", name: `Open ${name} chat`,
+        show: Boolean(openAgent), onPress: () => openAgent?.(steer.agentId) },
+      { id: "handover", icon: "ArrowRightLeft", title: "Hand over", name: `Hand over from ${name}`,
+        show: controlling, disabled: stale,
+        onPress: () => setOperation({ kind: "handover", steer }) },
+      { id: "resume", icon: "RotateCcw", title: "Resume work", name: `Resume pending work in ${name}`,
+        show: steer.state === "needs-resume", disabled: stale || !!eligibility.resume, hint: eligibility.resume ?? undefined,
+        onPress: () => setOperation({ kind: "resume", steer }) },
+      { id: "reset", icon: "ListRestart", title: "Reset", name: `Reset ${name}`,
+        show: true, disabled: stale || !!eligibility.reset, hint: eligibility.reset ?? undefined,
+        onPress: () => setOperation({ kind: "reset", steer }) },
+      { id: "copy", icon: "Copy", title: "Copy brief", name: `Copy current brief for ${name}`,
+        show: true, disabled: stale || copyBrief.isPending, onPress: () => copyBrief.mutate(steer) },
+      { id: "brief", icon: "Send", title: "Review brief", name: `Review staged brief for ${name}`,
+        show: steer.stagedBrief, disabled: stale, onPress: () => setOperation({ kind: "staged", steer }) },
+    ];
+    const primaryAction = controlling ? actions.find((action) => action.id === primary) : undefined;
+
     return (
       <View key={steer.agentId}
-        style={[card, controlsHere && { borderLeftWidth: 3, borderLeftColor: stale ? theme.colors.border : theme.colors.accent },
-          focused && { borderColor: theme.colors.accent, backgroundColor: theme.colors.surface2 }]}>
+        style={[card, controlling && { borderLeftWidth: 3, borderLeftColor: stale ? theme.colors.border : theme.colors.accent },
+          focused && { borderColor: theme.colors.accent }, !controlling && { paddingVertical: 8 }]}>
         <View style={[between, { alignItems: "flex-start" }]}>
           <View ref={focused ? focusedRow : undefined} collapsable={!focused}
             accessible={focused && layout.platform !== "web" ? true : undefined}
-            accessibilityLabel={focused ? `${name}, ${modelName}, ${role}` : undefined}
-            {...(focused && layout.platform === "web" ? { tabIndex: -1 as const } : {})}
-            style={{ flex: 1, minWidth: 155, flexDirection: "row", alignItems: "center", gap: 9 }}>
-            <View style={{ minWidth: overview ? 44 : 34, minHeight: overview ? 44 : 34, paddingHorizontal: 5,
-              borderRadius: 8, alignItems: "center", justifyContent: "center",
-              backgroundColor: controlsHere && !stale ? theme.colors.accent : theme.colors.surface2 }}>
-              <Text style={{ color: controlsHere && !stale ? theme.colors.accentForeground : theme.colors.foreground,
-                fontSize: overview ? 18 : 15, fontWeight: "700" }}>{steer.slot ?? "?"}</Text>
-            </View>
-            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text accessibilityRole="header" accessibilityLabel={steer.model ? `${modelName}, model ID ${steer.model}` : undefined}
-                style={[styles.body, { fontSize: overview ? 18 : 15, fontWeight: "600" }]}>{modelName}</Text>
-              <Text style={styles.label}>{providerName}</Text>
-            </View>
+            accessibilityLabel={focused ? name : undefined}
+            {...(focused && layout.platform === "web" ? { tabIndex: -1 as const } : {})} style={grow}>
+            <Text accessibilityRole="header" style={[styles.body, { fontSize: controlling ? 28 : 15, fontWeight: "700" }]}>{name}</Text>
+            {controlling ? <Text style={styles.body}>
+              {stale ? "Last seen coordinating this workspace." : "Coordinates this workspace."}
+            </Text> : null}
+            {route ? <Text style={styles.label}>{route}</Text> : null}
           </View>
-          <View style={{ gap: 4 }}>
-            <Signal theme={theme} icon={controlsHere ? "CircleDot" : steer.advisor ? "MessagesSquare" : "Circle"}
-              tone={controlsHere && !stale ? "foreground" : "foregroundMuted"}>{role}</Signal>
-            {overview ? runtimeSignal : null}
+          <View style={{ backgroundColor: theme.colors.surface2, borderRadius: 6, paddingVertical: 5, paddingHorizontal: 8 }}>
+            <Signal theme={theme} icon={indicator.icon} tone={indicator.tone}>{indicator.label}</Signal>
           </View>
         </View>
-        <View style={overview ? { ...divider, flexDirection: "row", gap: 8 } : [inline, { columnGap: 16, rowGap: 5 }]}>
-          {overview ? null : runtimeSignal}
-          {contextSignals.map(({ label: name, icon, value, tone }) => {
-            const signal = <Signal key={name} theme={theme} icon={icon} tone={tone}>
-              {overview && value === `${name} unknown` ? "Unknown" : value}
-            </Signal>;
-            return overview ? (
-              <View key={name} style={{ flex: 1, minWidth: 0, gap: 3 }}>
-                <Text style={styles.label}>{name}</Text>
-                {signal}
-              </View>
-            ) : signal;
-          })}
-        </View>
-        {attention && !overview ? <Signal theme={theme} icon="CircleAlert" tone="statusWarning">{attention}</Signal> : null}
-        <View style={[inline, divider, { gap: 2 }]}>
-          {openAgent ? <Action theme={theme} icon="ArrowUpRight" title="Open" name={`Open ${name}`} emphasized={overview}
-            onPress={() => openAgent(steer)} /> : null}
-          <Action theme={theme} icon="Copy" title={STEER_MENU_LABELS.copyBrief} name={`Copy current brief for ${name}`}
-            disabled={stale || copyBrief.isPending} onPress={() => copyBrief.mutate(steer)} />
-          <Action theme={theme} icon="ListRestart" title="Reset Steer" name={`Reset ${name}`} disabled={stale || !!eligibility.reset}
-              hint={eligibility.reset ?? undefined} onPress={() => setOperation({ kind: "reset", steer })} />
-          {steer.state === "needs-resume" ? (
-            <Action theme={theme} icon="RotateCcw" title="Resume work" name={`Resume pending work in ${name}`}
-              disabled={stale || !!eligibility.resume} hint={eligibility.resume ?? undefined} onPress={() => setOperation({ kind: "resume", steer })} />
-          ) : null}
-          {steer.stagedBrief && !overview ? (
-            <Action theme={theme} icon="Send" title="Review brief" name={`Review staged brief for ${name}`}
-              disabled={stale} onPress={() => setOperation({ kind: "staged", steer })} />
-          ) : null}
-          {controlsHere ? (
-            <Action theme={theme} icon="ArrowRightLeft" title="Handover" name={`Hand over from ${name}`}
-              disabled={stale || !hasHandoverTarget} hint={hasHandoverTarget ? undefined : "No eligible standby"}
-              onPress={() => setOperation({ kind: "handover", steer })} />
-          ) : epoch !== undefined && !steer.active ? (
+        {context || cache || quota ? (
+          <View style={[inline, { columnGap: 16, rowGap: 4 }]}>
+            {context ? <Signal theme={theme} icon="Layers" tone={steer.large ? "statusWarning" : undefined}>Context · {context}</Signal> : null}
+            {cache ? <Signal theme={theme} icon="Flame">Cache · {cache}</Signal> : null}
+            {quota ? <Signal theme={theme} icon="Gauge">Quota · {quota}</Signal> : null}
+          </View>
+        ) : null}
+        <View style={[inline, controlling && divider, { columnGap: 3, rowGap: 2 }]}>
+          {primaryAction ? <Action theme={theme} {...primaryAction} emphasized disabled={!primaryAction.show || primaryAction.disabled} /> : null}
+          {actions.filter((action) => action.show && action !== primaryAction).map((action) => (
+            <Action key={action.id} theme={theme} {...action} />
+          ))}
+          {activation && activationEpoch !== undefined && !steer.active ? (
             <Action theme={theme} icon="Play" title="Activate" name={`Activate ${name}`}
-              disabled={stale || activation?.disabled}
-              hint={activation?.disabled ? activation.title : undefined}
-              onPress={() => setOperation({ kind: "activate", steer, epoch,
-                alternatives: activation?.activationAlternatives })} />
+              disabled={stale || activation.disabled} hint={activation.disabled ? activation.title : undefined}
+              onPress={() => setOperation({ kind: "activate", steer, epoch: activationEpoch,
+                alternatives: activation.activationAlternatives })} />
           ) : null}
+          {controlling && paused ? <Action theme={theme} icon="Play" title="Resume Factory"
+            disabled={resumeFactoryDisabled} onPress={resumeFactory} /> : null}
         </View>
       </View>
     );
   }
 
-  const hasAttention = blockers.length > 0 || pending.steerItems.length > 0 || pending.workerItems.length > 0;
-  const metrics = [
-    { label: "Steers", value: assignedCount, icon: "Compass", view: "Steers" },
-    { label: "Workers", value: pending.workerCount, icon: "Users", view: "Activity" },
-    { label: "Pending operations", value: observation.rows ? pending.operationCount : null, icon: "ListTodo", view: "Activity" },
-  ] as const;
+  if (status?.unregistered) return (
+    <View style={[card, { alignItems: "flex-start", gap: 12 }]}>
+      <Text accessibilityRole="header" style={[styles.body, { fontSize: 24, fontWeight: "700" }]}>Set up Workspace Factory</Text>
+      <Text style={[styles.body, { lineHeight: 21, maxWidth: 560 }]}>
+        A steer coordinates this workspace and delegates tasks to other agents called workers.
+        Factory saves progress in a checkpoint so another steer can pick up where the first left off.
+      </Text>
+      {offline || statusError || setupError ? <Text accessibilityRole="alert" style={styles.conflict}>
+        {offline ? "Reconnect to register this workspace." : setupError ?? "Workspace status could not be refreshed."}
+      </Text> : null}
+      {statusError && !offline ? (
+        <Action theme={theme} icon="RefreshCw" title="Refresh workspace status"
+          emphasized disabled={statusFetching} onPress={refresh} />
+      ) : (
+        <Action theme={theme} icon="Plus" title={setupBusy ? "Preparing setup…" : REGISTER_WORKSPACE}
+          name={REGISTER_WORKSPACE} emphasized disabled={createAction !== "register"} onPress={setup} />
+      )}
+    </View>
+  );
+
+  if (!status) return (
+    <View style={[card, { alignItems: "flex-start" }]}>
+      <Text accessibilityRole={offline || statusError ? "alert" : undefined} style={styles.label}>
+        {offline ? "Host disconnected." : statusError ? "Workspace status could not be loaded." : "Checking workspace setup…"}
+      </Text>
+      {statusError ? <Action theme={theme} icon="RefreshCw" title="Refresh" disabled={offline || statusFetching} onPress={refresh} /> : null}
+    </View>
+  );
 
   return (
     <>
-      {view === "Overview" ? (
-        <>
-          <View style={between}>
-            <Text accessibilityRole="header" style={sectionHeading}>Workspace overview</Text>
-            <Action theme={theme} icon="RefreshCw" title={statusFetching ? "Checking…" : "Refresh"} name="Refresh workspace status"
-              disabled={offline || statusFetching} onPress={refresh} />
-          </View>
-          {unregistered ? (
-            <View style={card}>
-              <CardHeading theme={theme} icon="Factory">Set up this workspace</CardHeading>
-              <Text style={styles.label}>Connect this workspace to Factory to coordinate its steers and workers.</Text>
-              {offline || statusError ? <Text accessibilityRole="alert" style={styles.conflict}>
-                {offline ? "Host disconnected. Reconnect to register this workspace." : "Workspace status could not be refreshed. Select Refresh to check again."}
-              </Text> : null}
-              <Action theme={theme} icon="Plus" title={REGISTER_WORKSPACE} emphasized
-                disabled={createAction !== "register"} onPress={setup} />
-            </View>
-          ) : (
-            <>
-              {offline || statusError || stale ? (
-                <Text accessibilityRole="alert" style={styles.conflict}>
-                  {offline ? "Host disconnected. Showing the last available state."
-                    : statusError ? status ? "Workspace status could not be refreshed. Showing the last snapshot." : "Workspace status could not be loaded."
-                      : "Live steer updates unavailable. Showing the last observation."}
-                </Text>
-              ) : null}
-              {controller ? steerRow(controller, true) : (
-                <View style={[card, between]}>
-                  <Signal theme={theme} icon="CircleHelp">{controllerText}</Signal>
-                  <Action theme={theme} icon="ArrowRight" title="View steers" onPress={() => openView("Steers")} />
-                </View>
-              )}
-              <View style={{ flexDirection: "row", gap: 6 }}>
-                {metrics.map((metric) => (
-                  <Pressable key={metric.label} accessibilityRole="button"
-                    accessibilityLabel={`${metric.label}, ${metric.value ?? "unknown"}`}
-                    accessibilityHint={`Opens ${metric.view}`} onPress={() => openView(metric.view)}
-                    style={({ pressed }) => [card, { flex: 1, minWidth: 0, gap: 2, paddingVertical: 7, paddingHorizontal: 8,
-                      backgroundColor: pressed ? theme.colors.surface2 : card.backgroundColor }]}>
-                    <View style={[inline, { gap: 5 }]}>
-                      <Icon name={metric.icon} size={14} color={theme.colors.foregroundMuted} />
-                      <Text style={[metric.value === null ? styles.label : styles.body, { fontSize: 16, fontWeight: "600" }]}>
-                        {metric.value ?? "Unknown"}
-                      </Text>
-                    </View>
-                    <Text style={styles.label}>{metric.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-              <View style={card}>
-                <CardHeading theme={theme} icon="ListTodo">Current work</CardHeading>
-                <Text style={[styles.body, { fontSize: layout.compact ? 15 : 17, lineHeight: 23 }]}>
-                  {task ?? (status ? "No checkpoint recorded." : statusFetching ? "Loading workspace status…" : "Current work unavailable.")}
-                </Text>
-                {next ? <Text style={styles.label}>Next · {next}</Text> : null}
-                {pending.workerRunning ? (
-                  <Signal theme={theme} icon="Activity" tone="foreground">Workers in progress ({pending.workerRunning})</Signal>
-                ) : null}
-                {checkpoint ? (
-                  <View ref={checkpointDetails} collapsable={false} accessible={layout.platform !== "web"}
-                    {...(layout.platform === "web" ? { tabIndex: -1 as const } : {})} style={[divider, { gap: 5 }]}>
-                    <Text style={styles.label}>{checkpointConfidence}</Text>
-                    {tests.map((test, index) => <Signal key={index} theme={theme} icon="ListChecks">{test}</Signal>)}
-                    {blockers.map((blocker, index) => (
-                      <Signal key={index} theme={theme} icon="CircleAlert" tone="statusWarning">{blocker}</Signal>
-                    ))}
-                  </View>
-                ) : null}
-              </View>
-              <View style={[card, { gap: 3 }]}>
-                <CardHeading theme={theme} icon="Bell">Attention</CardHeading>
-                {blockers.length ? (
-                  <AttentionLink theme={theme} icon="ClipboardList" detail={`Checkpoint blockers (${blockers.length})`}
-                    onPress={() => {
-                      if (checkpointDetails.current) focusContent(checkpointDetails.current);
-                    }} />
-                ) : null}
-                {pending.steerItems.map(({ kind, detail, steer }) => (
-                  <AttentionLink key={`${steer.agentId}-${kind}`} theme={theme}
-                    icon={kind === "permission" ? "ShieldAlert" : kind === "brief" ? "Send" : kind === "recovery" ? "RotateCcw" : "CircleAlert"}
-                    detail={`${steerName(steer)} · ${detail}`}
-                    onPress={() => {
-                      if (kind === "permission" && openAgent && !offline) openAgent(steer);
-                      else openView("Steers", steer.agentId);
-                    }} />
-                ))}
-                {pending.workerItems.map((item) => (
-                  <AttentionLink key={item} theme={theme} icon="Activity" detail={item} onPress={() => openView("Activity")} />
-                ))}
-                {!hasAttention ? (
-                  <Text style={styles.label}>{status && !stale && !statusError && observation.rows ? "Nothing awaiting attention" : "Attention status unavailable"}</Text>
-                ) : null}
-              </View>
-            </>
-          )}
-        </>
-      ) : (
-        <>
-          <View style={between}>
-            <View style={inline}>
-              <Text accessibilityRole="header" style={sectionHeading}>Steers</Text>
-              {assignedCount !== null ? <Text style={styles.label}>{assignedCount} assigned</Text> : null}
-            </View>
-            <Action theme={theme} icon="Plus" title="Create Steer" emphasized
-              disabled={!createAction}
-              hint={unregistered ? "Review workspace setup" : undefined}
-              onPress={() => { if (createAction === "register") setup(); else if (createAction === "create") setOperation({ kind: "create" }); }} />
-          </View>
-          {stale ? <Text accessibilityRole="alert" style={styles.conflict}>
-            {offline ? steers.length ? "Host disconnected. Showing the last steer snapshot." : "Host disconnected. Steers unavailable."
-              : steers.length ? "Live steer updates unavailable. Showing the last observation." : "Live steer status unavailable."}
-          </Text> : null}
-          {!observation.rows && !stale ? <Text style={styles.label}>Waiting for live steer status…</Text> : null}
-          {observation.rows && !steers.length && !stale ? (
-            <Text style={styles.label}>{unregistered ? "Select Create Steer to review workspace setup." : "No live steers in this workspace."}</Text>
-          ) : null}
-          {focusedSteerId && observation.rows && !hasFocusedRow ? (
-            <Text accessibilityRole="alert" style={styles.conflict}>This steer is no longer in the workspace.</Text>
-          ) : null}
-          <View style={{ gap: 7 }}>
-            {[...steers].sort((first, second) =>
-              Number(second === controller) - Number(first === controller) ||
-              (first.slot ?? "").localeCompare(second.slot ?? "")).map((steer) => steerRow(steer))}
-          </View>
-        </>
+      {offline || statusError || stale ? (
+        <Text accessibilityRole="alert" style={styles.conflict}>
+          {offline ? "Host disconnected. Showing the last available state."
+            : statusError ? "Workspace status could not be refreshed. Showing the last snapshot."
+              : "Live steer updates unavailable. Showing the last observation."}
+        </Text>
+      ) : null}
+      {controller ? steerRow(controller, true) : (
+        <View style={section}>
+          <SectionHeading theme={theme} icon="Compass">Workspace control</SectionHeading>
+          <View style={card}><Text style={styles.body}>{controllerText}</Text></View>
+        </View>
       )}
+
+      <View style={section}>
+        <SectionHeading theme={theme} icon="ListTodo">Current work</SectionHeading>
+        <View style={card}>
+          {task ? <Text style={[styles.body, { fontSize: layout.compact ? 20 : 23, lineHeight: layout.compact ? 26 : 29,
+            fontWeight: "600" }]}>{task}</Text> : <Text style={styles.label}>No task has been saved yet.</Text>}
+          {next ? <Text style={styles.body}><Text style={heading}>Next  </Text>{next}</Text> : null}
+          {tests.length ? <View style={{ gap: 3 }}>
+            {tests.map((test, index) => <Signal key={index} theme={theme} icon="ListChecks">Tests · {test}</Signal>)}
+          </View> : null}
+          {checkpoint && (task || next || tests.length || blockers.length) ? (
+            <Text style={styles.label}>
+              {checkpoint.interrupted ? "Checkpoint saved when work was interrupted."
+                : olderCheckpoint ? "Checkpoint from an earlier steer."
+                  : savedBySteer ? "Saved by the steer as its checkpoint." : "Saved as a checkpoint so work can continue."}
+            </Text>
+          ) : null}
+        </View>
+      </View>
+
+      <View style={needsAttention ? section : inline}>
+        <SectionHeading theme={theme} icon="Bell">Needs you</SectionHeading>
+        {needsAttention ? (
+          <View style={card}>
+            {blockers.map((blocker, index) => <AttentionLink key={index} theme={theme} icon="CircleAlert" detail={blocker} />)}
+            {attention.map(({ kind, detail, steer }) => (
+              <AttentionLink key={`${steer.agentId}-${kind}`} theme={theme}
+                icon={kind === "permission" ? "ShieldAlert" : kind === "brief" ? "Send" : kind === "recovery" ? "RotateCcw" : "CircleAlert"}
+                detail={`${steerName(steer)} · ${detail}`}
+                onPress={offline ? undefined : () => {
+                  if (kind === "permission" && openAgent) openAgent(steer.agentId);
+                  else if (kind === "brief" && !stale) setOperation({ kind: "staged", steer });
+                  else focusSteer(steer.agentId);
+                }} />
+            ))}
+            {waitingWorkers.map(({ id, title, permissionNeeded }) => (
+              <AttentionLink key={id} theme={theme} icon={permissionNeeded ? "ShieldAlert" : "MessageCircleQuestion"}
+                detail={`${title} · ${permissionNeeded ? "Permission requested" : "Waiting for you"}`}
+                onPress={openAgent && !offline ? () => openAgent(id) : undefined} />
+            ))}
+            {confirmation ? <AttentionLink theme={theme} icon="ClipboardCheck" detail={`Confirm changes · ${confirmation}`}
+              onPress={reviewConfirmation} /> : null}
+          </View>
+        ) : (
+          <Text style={styles.label}>{stale || statusError ? "Requests could not be verified."
+            : !observation.rows ? "Checking for requests…" : "Nothing needs your attention."}</Text>
+        )}
+      </View>
+
+      <View style={section}>
+        <SectionHeading theme={theme} icon="Users">Workers</SectionHeading>
+        <Text style={styles.label}>Agents the steer delegates tasks to.</Text>
+        {workers.length ? (
+          <View style={[card, { paddingVertical: 3, gap: 0 }]}>
+            {workers.map(({ id, title, task, signal }, index) => (
+              <View key={id} style={[between, { paddingVertical: 4 }, index > 0 && divider]}>
+                <View style={grow}>
+                  <Text style={[styles.body, heading]}>{title}</Text>
+                  {task ? <Text style={styles.label}>{task}</Text> : null}
+                </View>
+                {signal ? <Signal theme={theme} icon={signal.icon} tone={signal.tone}>{signal.label}</Signal> : null}
+                {openAgent ? <Action theme={theme} icon="ArrowUpRight" title="Open" name={`Open worker ${title}`}
+                  disabled={offline} onPress={() => openAgent(id)} /> : null}
+              </View>
+            ))}
+          </View>
+        ) : <Text style={styles.label}>No workers yet.</Text>}
+      </View>
+
+      <View style={section}>
+        <View style={between}>
+          <SectionHeading theme={theme} icon="Compass">Other steers</SectionHeading>
+          <Action theme={theme} icon="Plus" title="Create Steer" disabled={createAction !== "create"}
+            onPress={() => setOperation({ kind: "create" })} />
+        </View>
+        <Text style={styles.label}>{otherSteers.length ? "Standby steers can take over the work." : "No standby steers yet."}</Text>
+        {otherSteers.map((steer) => steerRow(steer))}
+      </View>
       {currentOperation ? (
         <Modal open title={currentOperation.kind === "create" ? "Create Steer" : currentOperation.kind === "handover" ? "Hand over control"
           : `${{ activate: "Activate", reset: "Reset", resume: "Resume work in", staged: "Review brief for" }[currentOperation.kind]} ${steerName(currentOperation.steer)}`}
@@ -587,18 +567,21 @@ export function FactoryWorkspaceStatus({
                 liveSteer={steers.find(({ agentId }) => agentId === currentOperation.steer.agentId)}
                 workspaceId={workspaceId} host={host} theme={theme} styles={styles} reviewStaged={(agentId) => {
                   closeOperation();
-                  openView("Steers", agentId);
+                  focusSteer(agentId);
                 }} />
             ) : currentOperation.kind === "handover" && !currentOperation.target ? (
               <View style={{ gap: 8, padding: 8 }}>
-                <Text style={styles.label}>Choose the steer that will take over the current work.</Text>
+                <Text style={styles.label}>{hasHandoverTarget ? "Choose the steer that will take over the current work."
+                  : "No standby steer is ready to take over."}</Text>
+                {!hasHandoverTarget ? <Action theme={theme} icon="Plus" title="Create Steer" disabled={createAction !== "create"}
+                  onPress={() => setOperation({ kind: "create" })} /> : null}
                 {targets.map((target) => {
                   const steer = steers.find(({ agentId }) => agentId === target.agentId);
                   const models = catalog.data?.entries.find(({ provider }) => provider === target.provider)?.models;
                   const route = handoverRouteLabel(steer ?? { model: target.model, thinking: null }, models);
                   return (
                     <Action key={target.agentId} theme={theme} icon={target.context.icon}
-                      title={`Steer ${target.slot} · ${target.context.state} · ${route}`}
+                      title={[`Steer ${target.slot}`, target.context.state, route].filter(Boolean).join(" · ")}
                       hint={target.reason ?? (target.needsRecovery ? "Recovery needed" : undefined)}
                       disabled={controller?.agentId !== currentOperation.steer.agentId || !target.eligible}
                       onPress={() => setOperation({ ...currentOperation, target })} />

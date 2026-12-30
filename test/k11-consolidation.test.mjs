@@ -5,8 +5,6 @@
 // continuations and same-slot ambiguity.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createRunner } from '../plugin/server/core/factory.mjs';
 import { liveSlotHolders, resolveSteerHolders } from '../plugin/server/core/discovery.mjs';
@@ -14,6 +12,7 @@ import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
 import { scopeHolder } from '../plugin/server/core/scope-guard.mjs';
 import { resolveWakeTarget } from '../plugin/server/core/supervision.mjs';
 import { CONTINUED_FROM_LABEL } from '../plugin/server/core/zerosub.mjs';
+import { tempDir } from './temp-dir.mjs';
 
 // ---------------------------------------------------------------- fixtures
 
@@ -22,7 +21,7 @@ const MAIN = 'wks_main';
 const CONFIG = {
   version: 1,
   github: { owner: 'example-owner', cloneProtocol: 'https', upstreamRemote: 'upstream' },
-  checkoutRoot: mkdtempSync(join(tmpdir(), 'k11-')),
+  checkoutRoot: tempDir('k11-'),
   workspaceTitle: 'Main',
   profiles: {
     standard: { provider: 'codex', model: 'gpt-6.2-sol', thinking: 'high', mode: 'full-access' },

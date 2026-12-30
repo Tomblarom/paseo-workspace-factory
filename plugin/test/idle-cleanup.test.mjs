@@ -15,7 +15,6 @@ const {
   cleanupIdentity,
   cleanupInputOf,
   decideCleanupAction,
-  freshHintText,
   hasKeepContext,
   isCold,
   isSupervisionProtectedState,
@@ -667,7 +666,7 @@ test("agents without a valid package state cool untouched", () => {
   );
 });
 
-test("currentFreshHint keeps only current hints, freshHintText labels the pill", () => {
+test("currentFreshHint keeps only current hints", () => {
   assert.equal(currentFreshHint(null), null);
   assert.equal(currentFreshHint(undefined), null);
   assert.equal(currentFreshHint({}), null);
@@ -694,8 +693,6 @@ test("currentFreshHint keeps only current hints, freshHintText labels the pill",
     "boundary",
     "unknown last turn keeps the hint, mirroring the resume brief",
   );
-  assert.equal(freshHintText(120_000, 55 * MIN), "Chat refresh recommended · 120k · 55m");
-  assert.equal(freshHintText(61_200, 2 * HOUR), "Chat refresh recommended · 61k · 2h");
 });
 
 test("shouldRewindFresh gates the rewind execution by setting and group", () => {

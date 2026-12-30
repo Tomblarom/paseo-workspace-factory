@@ -137,7 +137,7 @@ async function verifyStoredSettings(t, definition, from, to, values, expected) {
   const migrated = await read();
   assert.equal(migrated.status, "ready", migrated.error);
   assert.deepEqual(migrated.values, expected);
-  assert.deepEqual(await readJson(file), { version: to, values: expected });
+  assert.deepEqual(await readJson(file), { version: to, values: from === to ? values : expected });
   assert.deepEqual(await read(), migrated, "opening a fresh store keeps the saved values and revision");
 }
 
@@ -233,12 +233,18 @@ for (const [definition, values] of [
   [factorySupervisionSettings, {
     enabled: false, paused: true, batchMinutes: 2, wakeDebounceSeconds: 42, watchdogMinutes: 19,
     staleMinutes: 81, answerMinutes: 14, maxAutoResumes: 1,
-    quota: { exhaustedPct: 98, warnPct: 78 }, quotaSampleMinutes: 20,
+    quotaSampleMinutes: 20,
   }],
 ]) {
   test(`${definition.id} v1 retains user values when reopened after an update`, (t) =>
     verifyStoredSettings(t, definition, 1, 1, values, values));
 }
+
+test("factory-supervision v1 reads earlier exports and leaves the stored document available to roll back", (t) => {
+  const expected = { ...factorySupervisionSettings.schema.parse({}), paused: true, quotaSampleMinutes: 20 };
+  return verifyStoredSettings(t, factorySupervisionSettings, 1, 1,
+    { ...expected, quota: { exhaustedPct: 98, warnPct: 78 } }, expected);
+});
 
 test("bundled plugin TypeScript sources avoid static @getpaseo/client imports", async () => {
   const roots = [

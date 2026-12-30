@@ -353,10 +353,12 @@ test('handoff and refresh bound the packet while keeping the checkpoint, paths a
   };
   const args = { from: { id: 'a', slot: 'A' }, to: { id: 'b', slot: 'B' }, epoch: 3, git: { branch: 'main', sha: 'abc', changes: 1, paths: ['src/board.ts'] } };
   for (const packet of [buildHandoff(status, args), buildRefreshPacket(status, { ...args, kind: 'steer', slot: 'A' })]) {
-    assert.ok(packet.length <= BRIEF_BUDGET);
+    const handoff = packet.startsWith('Steer handoff');
+    assert.ok(packet.length <= (handoff ? status.checkpoint.task.length + 1200 : BRIEF_BUDGET));
+    if (handoff) assert.equal(parseCheckpointBlock(packet).task, status.checkpoint.task.trim());
     assert.match(packet, /triple-backtick CHECKPOINT block.*task:, tests:, blockers:, next:/);
     assert.match(packet, /See the stored scope CHECKPOINT/);
-    assert.match(packet, /\[…brief truncated to 6000 characters\]$/);
+    assert.match(packet, handoff ? /optional context shortened to preserve the full task/ : /\[…brief truncated to 6000 characters\]$/);
     assert.match(packet, /src\/board\.ts/);
     assert.match(packet, /unfinished-worker/);
     const checkpoint = parseCheckpointBlock(packet);
@@ -532,6 +534,28 @@ test('switch handoff carries a single brief for interruptions or recorded assign
   assert.equal(parseCheckpointBlock(withAssignment.packet).task, 't');
   assert.equal((withAssignment.packet.match(/Task checkpoint/g) ?? []).length, 1);
   assert.doesNotMatch(withAssignment.packet, /Previous steer was interrupted/);
+});
+
+test('assignment examples cannot replace the checkpoint in a brief', () => {
+  const task = 'Check docs.\n```text\nCHECKPOINT\ntask: example\ntests: none\nblockers: none\nnext: none\n```';
+  const from = { id: 'a', slot: 'A' };
+  const to = { id: 'b', slot: 'B' };
+  const worker = { id: 'w', title: 'Docs', status: 'running' };
+  const status = {
+    repo: REPO, state: { activeSteer: 'A', epoch: 3 }, steers: [from, to], workers: [worker],
+    openWorkers: [{ id: worker.id, task, state: 'running' }],
+    checkpoint: { task: 'Actual task', epoch: 3 },
+  };
+  const briefs = [
+    buildHandoff(status, { from, to, epoch: 3 }),
+    buildRefreshPacket(status, { kind: 'steer', slot: 'A', from, to, epoch: 3 }),
+    buildResumeBrief(status, { agentId: from.id, assignments: [{ scopeId: 'target', task }] }),
+  ];
+  for (const brief of briefs) {
+    assert.match(brief, /Check docs\./);
+    assert.equal(parseCheckpointBlock(brief)?.task, 'Actual task');
+  }
+  assert.equal(parseCheckpointBlock(buildResumeBrief(status, { agentId: worker.id })), null);
 });
 
 test('switch preserves a scoped approval at the end of a checkpoint field when the brief has room', async () => {

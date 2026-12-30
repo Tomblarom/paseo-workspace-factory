@@ -24,7 +24,7 @@ import { resolveScope, scopeToEntry, sameScopeId, domainOfScope } from './scope.
 import { STEER_TITLE, activeMarker, activeScopeHolder, discoveredRepoPublic, duplicateSlotWarning, liveSlotHolders, markSteerTitle, resolveScopeHolders, scopeHolderWarnings, stripActiveMarker } from './discovery.mjs';
 import { hasSteerBrief, AGENTS_KEY, currentFreshHint, updateAgentEntry } from './agent-state.mjs';
 import { formatCheckpointBlock, parseCheckpointBlock } from '../../shared/checkpoint-block.mjs';
-import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, checkpointIsStale, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
+import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, archiveSuggestions, checkpointIsStale, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
 import { readRewindPoint, rewindAndBrief } from './rewind.mjs';
 import { factoryCliCommand, STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
@@ -109,7 +109,7 @@ export function resolveTargetEntry(address, paseoState) {
   return { entry: scopeToEntry(scope), scope, deprecatedAlias: scope.deprecatedAlias === true };
 }
 
-export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = null, lastTurnCheckpoints = null, config = null } = {}) {
+export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = null, lastTurnCheckpoints = null, config = null, now = Date.now } = {}) {
   const main = discovery.mainWorkspace;
   const rawState = main?.metadata?.[METADATA_KEY];
   const membership = discovery.steers.holders ?? resolveScopeHolders({
@@ -117,14 +117,22 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
     workspaceId: main?.id, scopeId: rawState?.scope?.id ?? discovery.forkName,
     aliases: discoveryScopeAliases(discovery),
   });
-  const liveIds = new Set([...membership.steers, ...discovery.workers].filter((agent) => !agent.archivedAt).map((agent) => agent.id));
+  const live = [...membership.steers, ...discovery.workers].filter((agent) => !agent.archivedAt);
+  const liveIds = new Set(live.map((agent) => agent.id));
+  const runningIds = new Set(live.filter((agent) => BUSY.has(agent.status) || agent.activeTurn).map((agent) => agent.id));
   const state = rawState ? {
     main: rawState.main, activeSteer: rawState.activeSteer,
     ...(liveIds.has(rawState.activeAgentId) ? { activeAgentId: rawState.activeAgentId } : {}),
     epoch: rawState.epoch, scope: rawState.scope, switchedAt: rawState.switchedAt,
     ...(typeof rawState.knowledgeFile === 'string' && rawState.knowledgeFile.trim() ? { knowledgeFile: rawState.knowledgeFile.trim() } : {}),
     ...(rawState.activeBindingEpoch === rawState.epoch && Number.isInteger(rawState.epoch) ? { activeBindingEpoch: rawState.epoch } : {}),
-    ...(rawState.queuedSwitch ? { queuedSwitch: { to: rawState.queuedSwitch.toSlot, checkpointReady: Boolean(rawState.queuedSwitch.checkpointAt) } } : {}),
+    ...(rawState.queuedSwitch ? { queuedSwitch: {
+      to: rawState.queuedSwitch.toSlot, toId: rawState.queuedSwitch.toId, fromId: rawState.queuedSwitch.fromId,
+      turnId: rawState.queuedSwitch.turnId, checkpointReady: Boolean(rawState.queuedSwitch.checkpointAt),
+      waitingFor: !rawState.queuedSwitch.checkpointAt ? 'the final CHECKPOINT' :
+        runningIds.has(rawState.queuedSwitch.fromId) ? `Steer ${rawState.activeSteer} to become idle` :
+          runningIds.has(rawState.queuedSwitch.toId) ? `Steer ${rawState.queuedSwitch.toSlot} to become idle` : 'Factory to complete the handoff',
+    } } : {}),
     ...(/^[A-Z]$/.test(rawState.previousSteer ?? '') ? { previousSteer: rawState.previousSteer } : {}),
   } : null;
   const rawCheckpoint = main?.metadata?.[CHECKPOINT_KEY];
@@ -132,9 +140,9 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
   const checkpoint = rawCheckpoint ? {
     ...rawCheckpoint,
     ...(rawCheckpoint.agentId && !liveIds.has(rawCheckpoint.agentId) ? { agentId: null } : {}),
-    ...(rawCheckpoint.interrupted?.agentId && !liveIds.has(rawCheckpoint.interrupted.agentId) ? { interrupted: null } : {}),
+    ...(rawCheckpoint.interrupted?.agentId && (!liveIds.has(rawCheckpoint.interrupted.agentId) || runningIds.has(rawCheckpoint.interrupted.agentId)) ? { interrupted: null } : {}),
   } : null;
-  const marked = restartInterruptions({ checkpoint, agentState }).filter(({ agentId }) => liveIds.has(agentId));
+  const marked = restartInterruptions({ checkpoint, agentState }).filter(({ agentId }) => liveIds.has(agentId) && !runningIds.has(agentId));
   const markedIds = new Set(marked.map((m) => m.agentId));
   const checkpointAt = checkpoint?.capturedAt ?? checkpoint?.updatedAt ?? null;
   const heuristicIds = new Set();
@@ -150,6 +158,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
   const heuristic = [...heuristicIds].sort().map((agentId) => ({ agentId, reason: 'daemon-restart', at: null, heuristic: true }));
   const restartInterrupted = [...marked, ...heuristic].sort((a, b) => a.agentId.localeCompare(b.agentId));
   const withInterruption = (id) => {
+    if (runningIds.has(id)) return {};
     const record = agentState?.[id]?.interrupted ?? null;
     if (record && typeof record === 'object') return { interrupted: record, reason: record.reason ?? null };
     if (heuristicIds.has(id)) return { interrupted: { reason: 'daemon-restart', heuristic: true, at: null }, reason: 'daemon-restart' };
@@ -203,6 +212,9 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
   const warnings = scopeHolderWarnings(membership, rawState);
   const active = activeScopeHolder(liveSlotHolders(steers, state?.activeSteer), state);
   if (active?.advisor) warnings.push(`Active Steer ${active.slot} is an advisor; advisors never coordinate`);
+  const archive = archiveSuggestions(membership.steers, discovery.workers, {
+    activeSlot: state?.activeSteer, epoch: state?.epoch, checkpoint, register: workerRegister, now: now(),
+  });
   return {
     repo: discovery.forkName,
     domain,
@@ -218,6 +230,7 @@ export function steerStatus(discovery, { warnContextTokens, daemonStartedAt = nu
     workers,
     openWorkers: openRegisterWorkers(workerRegister),
     pendingWorkerWakeCount: collectPendingWakes(workerRegister).length,
+    ...(archive.length ? { archiveSuggestions: archive } : {}),
     candidates,
     usageWarnings,
     ...(config ? { warnings } : {}),
@@ -374,7 +387,8 @@ export function composeBrief(status, {
   header, body = [], checkpoint = status.checkpoint, epoch = status.state?.epoch,
   workspace = status.workspace, cwd, agentCwd, scope = status.repo, promptOptions,
   budget = BRIEF_BUDGET, text = TEXT.en, worker = false, interruption, lastUserMessage,
-  checkpointHeading, requireCurrent = false, deriveNext = true, hasAssignments = false, hint = null,
+  checkpointHeading, requireCurrent = false, deriveNext = true, hasAssignments = false, hint = null, fullTask = false,
+  workerAssignment = null,
 }) {
   let truncated = [...header, ...body].some((line) => /\[…\]/.test(line));
   const bounded = (value, limit) => {
@@ -401,10 +415,14 @@ export function composeBrief(status, {
   if ((!checkpoint?.task || stale) && lastUserMessage && lastUserMessage !== interruption?.turnUserText) {
     lines.push('Last user message for the scope (verify current intent):', quoteBrief(bounded(lastUserMessage, 800)));
   }
+  const task = fullTask ? checkpoint?.task?.replace(/\s*\n\s*/g, ' ').trim() : null;
+  // A large handoff task can exceed the normal brief budget on its own.
+  // Reserve room for the checkpoint fields and essential handoff details.
+  const limit = task ? Math.max(budget, task.length + Math.min(budget, 1200)) : budget;
   const render = (cp, scale) => {
     const field = (value, max) => bounded(value, Math.floor(max * scale));
     return formatCheckpointBlock({
-      task: field(cp.task, 1000), goal: field(cp.goal, 400),
+      task: task ?? field(cp.task, 1000), goal: field(cp.goal, 400),
       tests: [field(cp.tests?.join('; '), 350)], blockers: [field(cp.blockers?.join('; '), 400)],
       next: field(cp.next, 1250),
       status: cp.status,
@@ -418,9 +436,9 @@ export function composeBrief(status, {
   if (checkpoint?.source === 'failover' && checkpoint.failover) {
     lines.push(bounded(`- Failover: takeover from ${checkpoint.failover.previousSteer ?? '?'} (${checkpoint.failover.reason ?? 'no reason recorded'})`, 240));
   }
-  const available = budget - lines.join('\n').length - 220;
+  const available = limit - lines.join('\n').length - 220 - (task?.length ?? 0);
   const fullBlock = checkpoint?.task ? render(checkpoint, 1) : null;
-  const checkpointBlock = fullBlock && (fullBlock.length <= available ? fullBlock :
+  const checkpointBlock = fullBlock && (fullBlock.length - (task?.length ?? 0) <= available ? fullBlock :
     render(checkpoint, Math.max(0, (available - 95) / 3400)));
   lines.push(checkpointBlock && !stale ? checkpointBlock : formatCheckpointBlock({}));
   if (stale) {
@@ -431,14 +449,33 @@ export function composeBrief(status, {
     lines.push(quoteBrief(checkpointBlock.split('\n').slice(2, -1).join('\n')));
   }
   const target = /^[\w./:@-]+$/.test(scope ?? '') ? scope : "'" + String(scope ?? '').replaceAll("'", "'\\''") + "'";
-  const marker = `\nSee the ${worker ? 'worker register and last saved CHECKPOINT' : 'stored scope CHECKPOINT and worker register'}. Inspect with \`${factoryCliCommand(promptOptions)} status ${target} --json\`.\n[…brief truncated to ${budget} characters]`;
-  if (hint?.value) body.push(hint.label, quoteBrief(bounded(hint.value, hint.limit)));
-  const full = [...lines, ...body].join('\n');
+  const truncation = limit > budget ? '[…optional context shortened to preserve the full task]' : `[…brief truncated to ${budget} characters]`;
+  const marker = `\nSee the ${worker ? 'worker register and last saved CHECKPOINT' : 'stored scope CHECKPOINT and worker register'}. Inspect with \`${factoryCliCommand(promptOptions)} status ${target} --json\`.\n${truncation}`;
+  if (workerAssignment) {
+    const room = budget - lines.join('\n').length - marker.length - 1;
+    const quoted = workerAssignment.slice(0, Math.max(0, room)).replace(/\r?\n/g, '\n> ');
+    const prefix = 'Task: ';
+    const excerpt = 'Task (excerpt): ';
+    if (workerAssignment.length <= room && quoted.length + prefix.length <= room) {
+      lines.splice(header.length, 0, prefix + quoted);
+    } else {
+      truncated = true;
+      if (room >= excerpt.length + '[…]'.length) {
+        lines.splice(header.length, 0, excerpt + clip(quoted, room - excerpt.length));
+      }
+    }
+  }
+  const quotedHint = hint?.value ? quoteBrief(bounded(hint.value, hint.limit)) : null;
+  const full = [...lines, ...body, ...(quotedHint ? [hint.label, quotedHint] : [])].join('\n');
   if (!truncated && full.length <= budget) return full;
   let result = lines.join('\n');
   for (const line of body) {
-    if (result.length + line.length + marker.length + 1 > budget) break;
+    if (result.length + line.length + marker.length + 1 > limit) break;
     result += `\n${line}`;
+  }
+  if (quotedHint) {
+    const room = budget - result.length - marker.length - hint.label.length - 4;
+    if (room >= 12) result += `\n${hint.label}\n${quoteBrief(clip(hint.value.replace(/\s+/g, ' '), Math.min(hint.limit, room)))}`;
   }
   return result + marker;
 }
@@ -454,10 +491,12 @@ function workerCheckpoint(status, id, { note, lastMessage, interrupted } = {}) {
   };
 }
 
-function appendWorkerContext(lines, worker, t) {
-  if (worker.task && worker.task !== worker.block?.task) lines.push(`Task: ${clip(worker.task, 600)}`);
-  else if (!worker.task && !worker.hasAssignment) lines.push(t.noAssignment);
+function appendWorkerContext(lines, worker, t, fullTask = false) {
+  const assignment = worker.task === worker.block?.task ? null : worker.task;
+  if (assignment && !fullTask) lines.push(`Task: ${clipTask(assignment)}`);
+  if (!worker.task && !worker.hasAssignment) lines.push(t.noAssignment);
   if (worker.interrupted) lines.push(`! Worker interrupted${worker.interrupted.at ? ` at ${worker.interrupted.at}` : ''}.`);
+  return fullTask ? assignment : null;
 }
 
 function workerTaskNote(worker, entry, agents) {
@@ -504,7 +543,7 @@ export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLas
     for (const w of sorted) {
       const entry = supervised.get(w.id);
       const note = workerTaskNote(w, entry, agentState);
-      lines.push(`- ${w.id} „${clip(w.title, 100)}“ ${w.provider}/${w.model} · ${w.status}${w.parentSlot ? ` · ${t.parent} ${w.parentSlot}` : ''}${!w.parentSlot && w.parentCandidate ? ` · ${t.parent} candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ''}${w.owner && !w.parentSlot ? ` · owner ${w.owner}` : ''}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${entry ? ` · supervised ${entry.state}` : ''}${note ? `: ${clip(note, 120)}` : ''}`);
+      lines.push(`- ${w.id} „${clip(w.title, 100)}“ ${w.provider}/${w.model} · ${w.status}${w.parentSlot ? ` · ${t.parent} ${w.parentSlot}` : ''}${!w.parentSlot && w.parentCandidate ? ` · ${t.parent} candidate "${w.parentCandidate.title}" ${w.parentCandidate.id}` : ''}${w.owner && !w.parentSlot ? ` · owner ${w.owner}` : ''}${w.workspaceId && status.workspace && w.workspaceId !== status.workspace.id ? ` · workspace ${w.workspaceId}` : ''}${entry ? ` · supervised ${entry.state}` : ''}${note ? `: ${clip(clipTask(note), 120)}` : ''}`);
     }
   } else if (!briefed) {
     lines.push(t.noWorkers);
@@ -517,11 +556,11 @@ export function buildHandoff(status, { from, to, epoch, git, lastMessage, maxLas
   const interruption = interruptionForBrief(status, agentState, context?.agentId ?? from.id);
   if (interruption) lines.push(interruptionNotice(interruption));
   return composeBrief(status, { header, body: lines, epoch: status.state?.epoch ?? epoch, budget, text: t,
-    promptOptions, interruption, lastUserMessage: context?.userMessage, requireCurrent: true, cwd, agentCwd: to.cwd,
+    promptOptions, interruption, lastUserMessage: context?.userMessage, requireCurrent: true, fullTask: true, cwd, agentCwd: to.cwd,
     hint: briefed ? null : { label: t.hint(context?.slot ?? from.slot), value: context?.answer ?? lastMessage, limit: maxLastChars } });
 }
 
-export function previousSteerNotice(to, epoch, language = 'en') {
+function previousSteerNotice(to, epoch, language = 'en') {
   return (TEXT[language] ?? TEXT.en).notice(to, epoch);
 }
 
@@ -559,7 +598,7 @@ export function buildRefreshPacket(status, { kind, slot = null, owner = null, ti
   appendPacketPaths(lines, git);
   if (!worker && status.openWorkers?.length) {
     lines.push(t.workers);
-    for (const entry of status.openWorkers) lines.push(`- ${entry.id} · supervised ${entry.state}: ${clip(entry.task ?? '', 120)}`);
+    for (const entry of status.openWorkers) lines.push(`- ${entry.id} · supervised ${entry.state}: ${clip(clipTask(entry.task), 120)}`);
   }
   if (workerModel && !worker) lines.push(workerModel);
   const findings = findingsPassage(promptOptions);
@@ -757,11 +796,11 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
   if (callerWorker) {
     header.push(WORKER_EFFICIENCY_LINE);
     const worker = workerCheckpoint(status, agentId, { ...agentState?.[agentId], lastMessage: workerLastAnswer });
-    appendWorkerContext(header, worker, TEXT.en);
+    const workerAssignment = appendWorkerContext(header, worker, TEXT.en, true);
     appendPacketPaths(lines, git);
     const findings = findingsPassage(promptOptions);
     if (findings) lines.push(findings);
-    return composeBrief(status, { header, body: lines, worker: true, budget, scope: id, checkpoint: worker.block,
+    return composeBrief(status, { header, body: lines, worker: true, workerAssignment, budget, scope: id, checkpoint: worker.block,
       promptOptions, interruption: worker.interrupted, cwd, agentCwd: callerWorker.cwd });
   }
   if (!briefed) {
@@ -800,7 +839,7 @@ export function buildResumeBrief(status, { agentId = null, agentState = null, wo
       for (const assignment of pendingAssignments.slice(0, 5)) {
         const state = assignment.reportedAt ? 'report delivered; processing unverified' :
           assignment.actionId ? 'report pending' : 'assignment in progress';
-        lines.push(`- ${clip(assignment.scopeId, 120)} (${clip(assignment.workspaceId, 80)}): ${state}${assignment.reportStatus ? ` (${clip(assignment.reportStatus, 40)})` : ''}; task: ${clip(assignment.task ?? 'see source', 160)}`);
+        lines.push(`- ${clip(assignment.scopeId, 120)} (${clip(assignment.workspaceId, 80)}): ${state}${assignment.reportStatus ? ` (${clip(assignment.reportStatus, 40)})` : ''}; task: ${clip(clipTask(assignment.task ?? 'see source'), 160)}`);
         if (assignment.reportedAt && assignment.reportText) lines.push(`  Report hint (do not blindly replay): ${clip(assignment.reportText.replace(/\s+/g, ' '), 350)}`);
       }
       if (pendingAssignments.length > 5) lines.push(`- … +${pendingAssignments.length - 5} more; inspect source assignments.`);
@@ -1100,7 +1139,8 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
   const workspace = client.workspaces.ref(status.workspace.id);
   let switchAction = null;
   let parentHeld = null;
-  const writeSwitch = async () => lock(workspaceLockName(status.workspace.id), async (held) => {
+  // Turn hooks of a just-started worker hold this lock briefly; the body runs only once it is acquired.
+  const writeSwitch = async () => retryOnLockBusy(() => lock(workspaceLockName(status.workspace.id), async (held) => {
     const { metadata, state: fresh, holder, agents } = await guardSteerScope({
       client, held, workspaceId: status.workspace.id, scopeId: expected.scope?.id ?? status.repo,
       epoch: expected.epoch, slot: expected.activeSteer, agentId: from?.id ?? null, expectVacant: !from && !repairFromIds, repairFromIds,
@@ -1249,7 +1289,7 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
         result.workerHandoverPending = true;
       }
     }
-  });
+  }));
   if (parentAuthority) {
     await lock(workspaceLockName(parentAuthority.workspaceId), async (held) => {
       let parentState;
@@ -2229,7 +2269,7 @@ async function freshWorkerAgent({ client, discovery, status, expected, workerId,
   });
 }
 
-export async function hintOf(client, agentId) {
+async function hintOf(client, agentId) {
   try {
     return lastAssistantText(await client.agents.ref(agentId).timeline.refetch({ direction: 'tail', limit: 20 }));
   } catch {

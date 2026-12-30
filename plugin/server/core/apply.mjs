@@ -21,8 +21,8 @@ import { ACCOUNT_METADATA_KEY, resolveFactoryLabels } from './zerosub.mjs';
 import { isAdvisorSlot, isAdvisorSteer, providerIsSensitive } from './config.mjs';
 
 export class ApplyRefused extends Error {}
-export class NotAuthorized extends Error {}
-export class RecoveryRefused extends Error {}
+class NotAuthorized extends Error {}
+class RecoveryRefused extends Error {}
 
 // K13: only agent creates are reconciled (enrollment creates steers in an
 // existing workspace). Workspace provisioning kinds are retired below.
@@ -30,7 +30,7 @@ const CREATE_KINDS = { 'paseo.agent.create': 'agent' };
 
 // Operation kinds retired by K13 (bulk provisioning). Old stored plans
 // containing them are refused with a clear message instead of crashing.
-export const RETIRED_KINDS = new Set([
+const RETIRED_KINDS = new Set([
   'github.fork', 'paseo.clone', 'git.remote.add', 'paseo.project.add',
   'paseo.workspace.create', 'paseo.workspace.retitle', 'paseo.project.rename',
 ]);
@@ -61,7 +61,7 @@ function completedId(op, receipt) {
  * - outcomeUnknown, failed, ambiguous or contradicting receipt: stop, nothing re-sent.
  * @returns { result } to record, or { retry: true } to allow one normal execution
  */
-export async function reconcileAttempt({ op, pending, observed = {}, authorization, lookupReceipt, execute, config }) {
+async function reconcileAttempt({ op, pending, observed = {}, authorization, lookupReceipt, execute, config }) {
   const receipt = await readReceipt(op, lookupReceipt);
   const seen = observed.steers?.[op.params.labels?.[LABEL.slot]];
   if (!receipt) {
@@ -143,7 +143,7 @@ export function fileProgress(path) {
 }
 
 /** One factory apply at a time on this host (global flock, see lock.mjs). */
-export const APPLY_LOCK = 'factory-apply';
+const APPLY_LOCK = 'factory-apply';
 export function withApplyLock(fn, options) {
   return withLock(APPLY_LOCK, fn, options);
 }
@@ -169,7 +169,7 @@ function authorizedOps(plan) {
 }
 
 /** Resolves symbolic references only from verified results of this plan's own operations. */
-export function resolveAuthorized(op, results) {
+function resolveAuthorized(op, results) {
   const params = structuredClone(op.params);
   const initial = op.kind === 'paseo.workspace.metadata' ? params.metadata?.[METADATA_KEY] : null;
   const resolveHolder = (value) => {
@@ -191,7 +191,7 @@ export function resolveAuthorized(op, results) {
 }
 
 /** Effect-relevant comparison; the idempotency key is derived and stays the authorized one. */
-export function authorizationMismatch(observed, authorized) {
+function authorizationMismatch(observed, authorized) {
   if (observed.kind !== authorized.kind) return [`kind ${observed.kind} instead of ${authorized.kind}`];
   const strip = ({ idempotencyKey, ...rest }) => {
     if (observed.kind !== 'paseo.agent.create' || !rest.metadata) return rest;
