@@ -18,13 +18,14 @@ Values save through Paseo's settings store.
 
 ## Agent profiles
 
-Create and edit profiles in **Paseo Settings → Agent profiles**. Add and order
-them under **Steer priority**, **Worker priority** or **Advisor priority** in
-Factory. A profile can serve both steers and workers. A profile used for an
-advisor is reserved for that role. Use the row's **Actions** menu to reorder,
-remove or mark a profile **Sensitive**. Muse profiles are sensitive by default.
-Provider-level safety checks also apply when another profile of that provider
-is sensitive.
+Choose **Open settings** in the Factory panel to reach the priority lists.
+Create and edit profiles in **Paseo Settings → Agent profiles**. Add them
+under the appropriate role and use the arrows to change their order. The
+row menu lets you mark profiles **Sensitive** or remove them from a list.
+Choose **Replace profile** on an unavailable row to keep its priority position.
+A profile can serve both steers and workers. Advisor profiles are reserved for
+that role. Muse profiles are sensitive by default. Provider-level safety checks
+also apply when another profile of that provider is sensitive.
 
 Factory reads Paseo on each routing operation and saves references by ID. A
 rename takes effect automatically. A deleted or incomplete profile stays in its

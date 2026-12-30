@@ -57,6 +57,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   steerFeed: FactorySteerFeed;
   results: FactoryResultStore;
   composers: PluginClientContext["composers"];
+  openSettings: () => void;
 }) {
   const { theme, layout, workspaceId, host, steerFeed, results } = props;
   const { state: supervision, change: changeSupervision, errors: supervisionErrors } = useAutosave(factorySupervisionSettings);
@@ -162,8 +163,8 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
         alignSelf: "center" as const,
         width: "100%" as const,
         maxWidth: 820,
-        padding: layout.compact ? 12 : 24,
-        gap: layout.compact ? 10 : 14,
+        padding: layout.compact ? 10 : 18,
+        gap: layout.compact ? 8 : 12,
       },
       label: { color: theme.colors.foregroundMuted, fontSize: 13 },
       body: { color: theme.colors.foreground, fontSize: 14 },
@@ -623,14 +624,14 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
         />
         {supervisionErrors.pause ? <Text accessibilityRole="alert" style={styles.error}>{supervisionErrors.pause}</Text> : null}
         {registered ? (
-          <View style={[styles.card, { padding: 0, gap: 0, borderRadius: 12 }]}>
-            <Disclosure {...sectionProps} title="Usage" icon="Gauge" open={usageOpen} toggle={() => setUsageOpen(!usageOpen)}>
+          <View>
+            <PanelRow {...sectionProps} title="Usage" icon="Gauge" open={usageOpen} onPress={() => setUsageOpen(!usageOpen)}>
               <FactoryWorkspaceResources {...resourcesProps} view="usage" />
-            </Disclosure>
-            <Disclosure {...sectionProps} title="Activity" icon="Activity" open={activityOpen} toggle={() => setActivityOpen(!activityOpen)}>
+            </PanelRow>
+            <PanelRow {...sectionProps} title="Activity" icon="Activity" open={activityOpen} onPress={() => setActivityOpen(!activityOpen)}>
               <FactoryWorkspaceActivity {...resourcesProps} navigation={props.navigation} />
-            </Disclosure>
-            <Disclosure {...sectionProps} title="Diagnostics" icon="Terminal" open={diagnosticsOpen} toggle={() => setDiagnosticsOpen(!diagnosticsOpen)} last>
+            </PanelRow>
+            <PanelRow {...sectionProps} title="Diagnostics" icon="Terminal" open={diagnosticsOpen} onPress={() => setDiagnosticsOpen(!diagnosticsOpen)}>
               <View ref={diagnosticsContent} collapsable={false} {...(layout.platform === "web" ? { tabIndex: -1 as const } : {})}
                 style={{ gap: 10 }}>
                 {busy ? <Text style={styles.label}>Working…</Text> : null}
@@ -648,9 +649,10 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
                 <FactoryWorkspaceResources {...resourcesProps} view="diagnostics" />
                 {commands}
               </View>
-            </Disclosure>
+            </PanelRow>
           </View>
         ) : null}
+        <PanelRow {...sectionProps} title="Open settings" icon="Settings" onPress={props.openSettings} last />
         {commandModal && !registered && result ? (
           <Modal open title="Diagnostics" onOpenChange={setCommandModal}>
             <Modal.Content>
@@ -662,7 +664,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
           <Modal open title="Configure Workspace Factory" onOpenChange={setSetupSettingsOpen}>
             <Modal.Content>
               <Text style={styles.body}>Set up this host and choose a model for your steer. Your settings save as you go.</Text>
-              <FactoryConfigSections theme={theme} layout={layout} onContinueSetup={() => {
+              <FactoryConfigSections theme={theme} layout={layout} host={host} onContinueSetup={() => {
                 setSetupSettingsOpen(false);
                 registration.mutate();
               }} />
@@ -692,19 +694,19 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   );
 }
 
-function Disclosure({ theme, styles, title, icon, open, toggle, last, children }: {
+function PanelRow({ theme, styles, title, icon, open, onPress, last, children }: {
   theme: PluginWorkspacePanelProps["theme"];
   styles: FactoryResultStyles;
   title: string;
   icon: string;
-  open: boolean;
-  toggle: () => void;
+  open?: boolean;
+  onPress: () => void;
   last?: boolean;
-  children: ReactNode;
+  children?: ReactNode;
 }) {
   return (
     <View style={!last && { borderBottomWidth: 1, borderBottomColor: theme.colors.border }}>
-      <Pressable accessibilityRole="button" accessibilityState={{ expanded: open }} aria-expanded={open} onPress={toggle}
+      <Pressable accessibilityRole="button" accessibilityState={open === undefined ? undefined : { expanded: open }} aria-expanded={open} onPress={onPress}
         style={({ pressed }) => ({
           minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 14, borderRadius: 10,
           backgroundColor: pressed ? theme.colors.surface2 : "transparent",

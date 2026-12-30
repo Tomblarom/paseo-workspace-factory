@@ -234,7 +234,7 @@ test('Factory shows checkpoint work and requests before the worker and standby l
   assert.match(status, />Current work<[\s\S]*?tests\.map[\s\S]*?>Needs you<[\s\S]*?blockers\.map[\s\S]*?>Workers<[\s\S]*?>Other steers</);
   const panel = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(panel, /tablist/);
-  assert.match(panel, /<FactoryWorkspaceStatus[\s\S]*?<Disclosure[^>]*title="Usage"[\s\S]*?<Disclosure[^>]*title="Activity"[\s\S]*?<Disclosure[^>]*title="Diagnostics"/);
+  assert.match(panel, /<FactoryWorkspaceStatus[\s\S]*?<PanelRow[^>]*title="Usage"[\s\S]*?<PanelRow[^>]*title="Activity"[\s\S]*?<PanelRow[^>]*title="Diagnostics"[\s\S]*?<PanelRow[^>]*title="Open settings"/);
 });
 
 test('the command card presents formatted output, structured details and errors', () => {

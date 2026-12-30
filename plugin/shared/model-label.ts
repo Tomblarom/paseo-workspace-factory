@@ -1,4 +1,5 @@
 import type { ProviderSnapshotEntry } from "@getpaseo/protocol/agent-types";
+import { modelMatches } from "./quota-engine.mjs";
 
 /**
  * Display name for a model. A catalog label that differs from the ID is used as
@@ -64,4 +65,25 @@ export function profileCatalogLabels(profile: {
     model?.thinkingOptions?.find(({ id }) => id === profile.thinkingOptionId)?.label?.trim() || profile.thinkingOptionId,
     provider?.modes?.find(({ id }) => id === profile.modeId)?.label?.trim() || profile.modeId,
   ];
+}
+
+/** Explain why a configured native route cannot launch from the current catalog. */
+export function profileCatalogProblem(profile: {
+  provider: string;
+  model?: string;
+  modeId?: string;
+  thinkingOptionId?: string;
+}, catalog: readonly ProviderSnapshotEntry[]): string | null {
+  const provider = catalog.find((entry) => entry.provider === profile.provider);
+  if (!provider) return "Provider is missing from Paseo.";
+  if (!provider.enabled) return "Provider is disabled.";
+  if (provider.status !== "ready") return "Provider is unavailable.";
+  const model = provider.models?.find(({ id }) => modelMatches(id, profile.model));
+  if (!model) return "Model no longer offered.";
+  if (model.isSelectable === false) return "Model unavailable for new agents.";
+  if (profile.modeId && !provider.modes?.some(({ id }) => id === profile.modeId)) return "Mode is unavailable.";
+  if (profile.thinkingOptionId && !model.thinkingOptions?.some(({ id }) => id === profile.thinkingOptionId)) {
+    return "Thinking option is unavailable.";
+  }
+  return null;
 }
