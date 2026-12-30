@@ -9,10 +9,9 @@ test("steer add parses slot and spec positionals", () => {
   assert.deepEqual(parseFactoryArgs("steer add c"), { command: "steerAdd", slot: "C", dryRun: false });
   assert.deepEqual(parseFactoryArgs("steer add my-profile"), { command: "steerAdd", spec: "my-profile", dryRun: false });
   assert.deepEqual(parseFactoryArgs("steer add codex/gpt-6.2-sol"), { command: "steerAdd", spec: "codex/gpt-6.2-sol", dryRun: false });
-  assert.deepEqual(parseFactoryArgs("steer add C codex/gpt-6.2-sol --thinking high --mode auto --profile p --dry-run"), {
+  assert.deepEqual(parseFactoryArgs("steer add C --thinking high --mode auto --profile p --dry-run"), {
     command: "steerAdd",
     slot: "C",
-    spec: "codex/gpt-6.2-sol",
     thinking: "high",
     mode: "auto",
     profile: "p",
@@ -23,8 +22,8 @@ test("steer add parses slot and spec positionals", () => {
 test("steer add rejects bad input with usage", () => {
   assert.throws(() => parseFactoryArgs("steer add C D E"), /at most a slot and a profile/);
   assert.throws(() => parseFactoryArgs("steer add CC my-profile"), /slot letter A-Z first/);
-  assert.throws(() => parseFactoryArgs("steer add my-profile --thinking high"), /only go with provider\/model/);
-  assert.throws(() => parseFactoryArgs("steer add --thinking high"), /need a provider\/model/);
+  assert.throws(() => parseFactoryArgs("steer add my-profile --thinking high"), /Use --profile/);
+  assert.throws(() => parseFactoryArgs("steer add --thinking high"), /Select a provider\/model or profile/);
   assert.throws(() => parseFactoryArgs("steer add C --to B"), /Unknown flag/);
   assert.throws(() => parseFactoryArgs("worker add"), /workers have no add/);
 });

@@ -5,7 +5,7 @@ import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
 const { factoryConfigSettings, migrateFactoryConfig } = await import("../shared/settings.ts");
-const { configFromSettings, settingsFromConfig, validateFactorySettings } = await import("../shared/settings-validate.ts");
+const { configFromSettings, validateFactorySettings } = await import("../shared/settings-validate.ts");
 const { isAdvisorSlot, isAdvisorSteer, isSensitiveProfile, validateConfig } = await import("../server/core/config.mjs");
 const { LABEL } = await import("../server/core/paseo.mjs");
 const { buildSteerCreate } = await import("../server/core/steer-create.mjs");
@@ -40,8 +40,8 @@ test("v2 migration preserves the original and derives ordered role-specific effe
   assert.deepEqual(migrated.advisorPriority, ["advisor"]);
   assert.deepEqual(migrated.profiles, source.profiles);
   assert.deepEqual(migrated.slots, source.slots);
-  assert.deepEqual(migrated.prepare, source.prepare);
-  assert.equal(migrated.initialActive, source.initialActive);
+  assert.equal("prepare" in migrated, false);
+  assert.equal("initialActive" in migrated, false);
   assert.deepEqual(migrated.workerPriority, source.workerPriority);
   assert.equal(migrated.routingStrategy, "efficiency");
   assert.equal(migrated.noSuitableSteer, "wait");
@@ -77,8 +77,6 @@ test("migration preserves legacy slot classification and creation request identi
   const before = configFromSettings(source);
   const after = configFromSettings(factoryConfigSettings.schema.parse(migrateFactoryConfig(source, 2)));
   assert.deepEqual(after.steers.slots, before.steers.slots);
-  assert.deepEqual(after.steers.prepare, before.steers.prepare);
-  assert.equal(after.steers.initialActive, before.steers.initialActive);
   assert.deepEqual(after.workers, before.workers);
   for (const [slot, name] of Object.entries(before.steers.slots)) {
     assert.equal(isAdvisorSlot(after, slot), isAdvisorSlot(before, slot));
@@ -120,8 +118,8 @@ test("explicit lists and strategy survive migration; current and future versions
   assert.deepEqual(fromV3.legacySnapshot, migrated.legacySnapshot);
   const explicitV3 = migrateFactoryConfig({ ...migrated, noSuitableSteer: "offer" }, 3);
   assert.equal(explicitV3.noSuitableSteer, "offer");
-  assert.strictEqual(migrateFactoryConfig(migrated, 4), migrated);
   assert.strictEqual(migrateFactoryConfig(migrated, 5), migrated);
+  assert.strictEqual(migrateFactoryConfig(migrated, 6), migrated);
   assert.equal(migrateFactoryConfig(null, 1), null);
 });
 
@@ -145,8 +143,8 @@ test("deduplication compares the effective v2 profile defaults and every route d
 
 test("defaults and legacy inputs derive missing lists without replacing explicit empty lists", () => {
   const defaults = factoryConfigSettings.schema.parse({});
-  assert.equal(factoryConfigSettings.version, 4);
-  assert.deepEqual(defaults.steerPriority, ["factory-default"]);
+  assert.equal(factoryConfigSettings.version, 5);
+  assert.deepEqual(defaults.steerPriority, []);
   assert.deepEqual(defaults.advisorPriority, []);
   assert.equal(defaults.routingStrategy, "efficiency");
   assert.equal(defaults.noSuitableSteer, "create");
@@ -159,39 +157,6 @@ test("defaults and legacy inputs derive missing lists without replacing explicit
   assert.deepEqual(config.steers.priority, []);
   assert.deepEqual(config.advisors.priority, []);
   assert.deepEqual(configFromSettings(input).steers.priority, parsed.steerPriority);
-});
-
-test("settings layering retains all profiles, priorities, routing and immutable rollback snapshot", () => {
-  const current = factoryConfigSettings.schema.parse(migrateFactoryConfig(legacy(), 2));
-  const snapshot = structuredClone(current.legacySnapshot);
-  const config = configFromSettings(current);
-  assert.equal(config.routing.strategy, "efficiency");
-  assert.equal(config.routing.noSuitableSteer, "wait");
-  config.routing.strategy = "balanced";
-  config.routing.noSuitableSteer = "offer";
-  config.steers.priority = ["different", "same"];
-  config.advisors.priority = ["advisor"];
-  delete config.profiles.unused;
-  const next = settingsFromConfig(config, current);
-  assert.deepEqual(next.steerPriority, ["different", "same"]);
-  assert.deepEqual(next.advisorPriority, ["advisor"]);
-  assert.equal(next.routingStrategy, "balanced");
-  assert.equal(next.noSuitableSteer, "offer");
-  assert.deepEqual(next.profiles.unused, current.profiles.unused);
-  assert.deepEqual(next.legacySnapshot, snapshot);
-  next.legacySnapshot.values.profiles.original.model = "modified";
-  assert.deepEqual(current.legacySnapshot, snapshot);
-  const second = settingsFromConfig(configFromSettings(current), current);
-  assert.deepEqual(second.legacySnapshot, snapshot);
-  assert.deepEqual(factoryConfigSettings.schema.parse(second), second);
-  const legacyConfig = configFromSettings(current);
-  delete legacyConfig.profiles.advisor.advisor;
-  delete legacyConfig.profiles.private.sensitive;
-  const inherited = settingsFromConfig(legacyConfig, current);
-  assert.equal(inherited.profiles.advisor.advisor, true);
-  assert.equal(inherited.profiles.private.sensitive, true);
-  legacyConfig.profiles.private.sensitive = "false";
-  assert.throws(() => settingsFromConfig(legacyConfig, current), /sensitive must be a boolean/);
 });
 
 test("malformed classification is rejected rather than promoted into an eligible route", () => {
@@ -240,12 +205,10 @@ test("role-priority configs do not require legacy slots, prepare or initialActiv
   const config = configFromSettings(modern);
   assert.deepEqual(validateConfig(config), []);
 
-  // Legacy configs without steerPriority still require slots, prepare and initialActive.
+  // Legacy settings without a role priority still need slot presets to derive it.
   const missingLegacy = { ...modern, steerPriority: undefined };
   const legacyErrors = validateFactorySettings(missingLegacy).join("\n");
   assert.match(legacyErrors, /slots must define at least one slot/);
-  assert.match(legacyErrors, /prepare must list at least one slot/);
-  assert.match(legacyErrors, /initialActive must be one of prepare/);
 
   const legacyConfig = configFromSettings(modern);
   delete legacyConfig.steers.priority;

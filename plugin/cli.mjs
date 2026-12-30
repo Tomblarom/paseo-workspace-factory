@@ -20,10 +20,10 @@ const USAGE = `Usage: paseo-factory <command> [options]
   assign <scope> --task <text> [--to <active slot>] [--test <text>]... [--blocker <text>]... [--next <text>] [--report-to <agent-id>] [--expect-epoch <n>] [--apply] [--no-send] [--json]   (report-to defaults to the calling agent)
   assign --confirm <hash> [--json]   apply the saved assignment
   workers [scope] [--prune] [--apply] [--json]   print the worker register (task, state, resumes); --prune removes entries whose agent is gone
-  worker pick [scope] [--failed <profile> --reason <text>] [--json]   chosen worker profile plus paseo run flags
-  worker start [scope] --task <text> [--profile <name>|--model <provider/model>] [--thinking <level>] [--mode <id>] [--title <title>] [--apply] [--json]   start a worker from the active steer
+  worker pick [scope] [--profile <name|id>] [--failed <profile> --reason <text>] [--json]   chosen worker profile plus paseo run flags
+  worker start [scope] --task <text> [--profile <name|id>|--model <provider/model>] [--thinking <level>] [--mode <id>] [--title <title>] [--apply] [--json]   start a worker from the active steer
   worker list [scope] [--json]         worker priority with availability; → marks what worker pick returns
-  steer add [scope] --slot <slot> [--model <provider/model>|--profile <name>] [--thinking <level>] [--mode <id>] [--apply] [--json]
+  steer add [scope] --slot <slot> [--model <provider/model>|--profile <name|id>] [--thinking <level>] [--mode <id>] [--apply] [--json]
   help
 
 Requires the running workspace-factory Paseo plugin. Setup and management commands not listed here live in /factory in the Paseo composer.`;
@@ -168,7 +168,9 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       const preview = await client.call('factory.steer.add.preview', input);
       if (!values.apply) return out(values.json ? JSON.stringify(omit(preview, ['text', 'values']), null, 2) : need(preview, 'factory.steer.add.preview'));
       if (!preview.fingerprint) throw new Error('Steer creation preview cannot be applied; review its warnings');
-      const result = await client.call('factory.steer.add', { ...input, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId });
+      const selected = preview.profileId && (values.profile || (spec && !spec.includes('/')))
+        ? { ...input, spec: undefined, profile: preview.profileId } : input;
+      const result = await client.call('factory.steer.add', { ...selected, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId });
       return out(values.json ? JSON.stringify(omit(result, ['text']), null, 2) : need(result, 'factory.steer.add'));
     } finally {
       await client.close();
@@ -182,7 +184,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
     }
     if (rest.length > 1) throw new Error(`worker ${sub} takes at most one scope`);
     if (sub !== 'pick' && values.failed !== undefined) throw new Error('--failed is only accepted with worker pick');
-    if (sub !== 'start' && values.profile !== undefined) throw new Error('--profile is only accepted with worker start');
+    if (sub === 'list' && values.profile !== undefined) throw new Error('--profile is accepted with worker pick and worker start');
     if (values.failed !== undefined && !values.reason) throw new Error('worker pick --failed needs --reason <text>');
     if (values.reason !== undefined && values.failed === undefined) throw new Error('worker pick --reason needs --failed <profile>');
     if (sub === 'start') {
@@ -198,7 +200,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
         ...(cwd ? { cwd } : {}),
       };
       const res = sub === 'pick'
-        ? await client.call('factory.worker.pick', { ...base, ...(values.failed !== undefined ? { failed: values.failed, reason: values.reason } : {}) })
+        ? await client.call('factory.worker.pick', { ...base, ...(values.profile ? { profile: values.profile } : {}), ...(values.failed !== undefined ? { failed: values.failed, reason: values.reason } : {}) })
         : sub === 'list'
           ? await client.call('factory.worker.list', base)
           : await client.call('factory.worker.start', {

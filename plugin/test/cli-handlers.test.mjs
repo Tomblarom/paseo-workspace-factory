@@ -1303,6 +1303,54 @@ test("pickWorker, listWorkersModels and startWorkerRpc agree and record --failed
   assert.match(started.text, /^Started worker w-created-4 \(claude\/claude-sonnet\) in app$/);
 });
 
+test("native profile carries mode, thinking, system prompt and options through worker and steer creation", async () => {
+  const world = makeWorld();
+  world.agents[1].status = "idle";
+  world.providers[0].models[0].thinkingOptions = [{ id: "high" }];
+  const profile = {
+    id: "native-id", name: "Build and test", provider: "codex", model: "gpt-6.2-sol", modeId: "full-access",
+    thinkingOptionId: "high", systemPrompt: "Validate the sample build.", featureValues: { fast: false }, options: { fast: true },
+  };
+  const hostSettings = { read: async () => ({ status: "ready", revision: "r1", values: {
+    githubOwner: "example", checkoutRoot: ROOT, steerPriority: [], workerPriority: [], advisorPriority: [],
+    agentProfilePriority: { workerPriority: [{ id: profile.id }], steerPriority: [{ id: profile.id }] },
+  } }) };
+  const paseo = { ...fakePaseo(world), config: { get: async () => ({ config: { agentProfiles: [profile] } }) } };
+  const nativeLoader = createConfigLoader(hostSettings, loader.loadPromptOptions, paseo);
+  const requests = [];
+  world.createAgent = async (workspaceId, req) => {
+    requests.push(req);
+    return { refresh: async () => ({ agent: { id: "created-worker", workspaceId, labels: {
+      ...req.labels, ...(req.parent ? { [PARENT_LABEL]: req.parent } : {}),
+    }, metadata: req.metadata } }) };
+  };
+  const opts = { getZerosub: async () => null, lookupReceipt: async () => null };
+  const pick = await handlers.pickWorker({ repo: SCOPE, profile: profile.name }, { paseo }, nativeLoader, opts);
+  assert.equal(pick.profileId, profile.id);
+  assert.match(pick.flags, /--thinking high --mode full-access/);
+  const started = await handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a", task: "Build", profile: profile.id, apply: true }, { paseo }, nativeLoader, opts);
+  assert.equal(started.profileId, profile.id);
+  const expected = {
+    provider: "codex/gpt-6.2-sol", modeId: "full-access", thinkingOptionId: "high", systemPrompt: profile.systemPrompt, options: { fast: true },
+  };
+  assert.deepEqual(requests[0].config, expected);
+  assert.match(requests[0].prompt, /CHECKPOINT/);
+  const { planSteerAdd } = await import("../server/core/steer-add.mjs");
+  const config = await nativeLoader.loadEffectiveConfig();
+  const steer = planSteerAdd(config, world.providers, world.agents, { slot: "C", profile: profile.name, workspaceId: MAIN, scopeId: SCOPE });
+  assert.deepEqual(steer.op.params.config, expected);
+  assert.equal(steer.profileName, profile.name);
+  profile.name = "Renamed build";
+  const renamed = planSteerAdd(await nativeLoader.loadEffectiveConfig(), world.providers, world.agents, {
+    slot: "C", profile: profile.id, workspaceId: MAIN, scopeId: SCOPE,
+  });
+  assert.deepEqual(renamed.fingerprintInput, steer.fingerprintInput);
+  assert.deepEqual(renamed.op.params, steer.op.params);
+  profile.name = "Build and test";
+  const handover = await handlers.previewSwitch({ repo: SCOPE, to: "B" }, { paseo }, nativeLoader, opts);
+  assert.match(handover.packet, /mode full-access, thinking high\) \(Build and test\)/);
+});
+
 test("worker start creates the requested model using the active project's mode", async () => {
   const world = makeWorld();
   world.agents[0].currentModeId = "workspace-write";

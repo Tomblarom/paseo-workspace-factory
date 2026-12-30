@@ -3,7 +3,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { configWarnings, isSensitiveProfile, validateConfig } from '../plugin/server/core/config.mjs';
-import { planAdvisorTag, planSensitiveTag } from '../plugin/server/core/models.mjs';
 import {
   buildResumeBrief, freshSteer, steerStatus, switchSteer, SwitchRefused,
 } from '../plugin/server/core/steer.mjs';
@@ -77,32 +76,6 @@ test('sensitive flag: explicit wins, otherwise muse migrates to true', () => {
   const on = structuredClone(CONFIG);
   on.profiles.agy.sensitive = true;
   assert.equal(isSensitiveProfile(on, 'agy'), true);
-});
-
-test('planAdvisorTag and planSensitiveTag flip flags by profile or provider/model', () => {
-  const tagged = planAdvisorTag(CONFIG, PROVIDERS, { spec: 'muse', on: true });
-  assert.equal(tagged.config.profiles.muse.advisor, true);
-  assert.match(tagged.summary, /profile "muse" advisor: off → on/);
-  const untagged = planAdvisorTag(tagged.config, PROVIDERS, { spec: 'muse/muse-spark-1.3-contributor', on: false });
-  assert.equal(untagged.config.profiles.muse.advisor, false);
-  const sens = planSensitiveTag(CONFIG, PROVIDERS, { spec: 'agy', on: true });
-  assert.equal(sens.config.profiles.agy.sensitive, true);
-  assert.match(sens.summary, /profile "agy" sensitive: off → on/);
-  const created = planSensitiveTag(CONFIG, PROVIDERS, { spec: '  opencode/Codestral-2  ', on: true });
-  assert.equal(created.created, true, 'unknown provider/model creates a minimal profile');
-  assert.equal(created.profileName, 'opencode-Codestral-2');
-  assert.equal(created.config.profiles['opencode-Codestral-2'].sensitive, true);
-  assert.match(created.warnings.join('\n'), /not startable/);
-});
-
-test('profile tags reject ambiguity and protect the last coordinator', () => {
-  const config = structuredClone(CONFIG);
-  config.profiles.sol2 = { ...config.profiles.sol };
-  assert.throws(() => planAdvisorTag(config, PROVIDERS, { spec: 'codex/gpt-6.2-sol', on: true }), /matches several profiles/);
-  assert.throws(() => planSensitiveTag(CONFIG, PROVIDERS, { spec: 'missing', on: true }), /Unknown profile/);
-  const solo = structuredClone(CONFIG);
-  solo.steers = { slots: { A: 'sol' }, prepare: ['A'], initialActive: 'A' };
-  assert.throws(() => planAdvisorTag(solo, PROVIDERS, { spec: 'sol', on: true }), /at least one non-advisor slot/);
 });
 
 function steerDiscovery(config, { activeSteer = 'A' } = {}) {

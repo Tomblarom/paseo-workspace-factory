@@ -1,19 +1,18 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsCard,
   SettingsRow,
   SettingsSection,
+  SettingsSelect,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useMemo, useState } from "react";
-import { Text, View } from "react-native";
+import { useEffect, useState } from "react";
+import { View } from "react-native";
 import { CleanupSettingsSection } from "./settings-cleanup.js";
 import { ResumeSettingsSection } from "./settings-resume.js";
 import { SteerMenuSettingsSection } from "./settings-steer-menu.js";
-import { factoryModelsList } from "../shared/factory.js";
-import { formatModelList } from "../shared/models-format.js";
 import { factoryPromptSettings } from "../shared/prompt-settings.js";
 import { factoryConfigSettings, factoryDisplaySettings } from "../shared/settings.js";
 import {
@@ -21,14 +20,12 @@ import {
   isAbsolutePath,
   missingHostSettings,
   validateFactorySettings,
-  validateProfilesAgainstCatalogLocal,
   type FactorySettingsValues,
 } from "../shared/settings-validate.js";
 import { setCheckpointInChat } from "./checkpoint-display.js";
 import { AutosaveInput, SettingsSaveError, useAutosave } from "./settings-autosave.js";
 import { percentage, type SettingsEdit } from "./settings-edit.js";
-import { ModelSettingsSections, type CatalogState } from "./settings-profiles.js";
-import { usedProfileNames } from "./settings-routing.js";
+import { ProfileSettingsSections } from "./settings-profiles.js";
 
 export function FactorySettings(props: PluginSurfaceProps) {
   return (
@@ -42,64 +39,11 @@ export function FactorySettings(props: PluginSurfaceProps) {
   );
 }
 
-export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<PluginSurfaceProps, "theme" | "layout"> & {
+export function FactoryConfigSections({ layout, onContinueSetup }: Pick<PluginSurfaceProps, "theme" | "layout"> & {
   onContinueSetup?: () => void;
 }) {
-  const paseo = usePaseo();
   const { state: configState, change, errors: saveErrors } = useAutosave(factoryConfigSettings);
-  const [fieldErrors, setFieldErrors] = useState<Record<string, string | null>>({});
-  const [catalog, setCatalog] = useState<CatalogState>({ state: "loading" });
-  const callModels = useRpc(factoryModelsList);
-  const [effective, setEffective] = useState<{ text: string } | { error: string } | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    paseo.providers
-      .snapshot()
-      .then(({ entries }) => {
-        if (!cancelled) setCatalog({ state: "ready", entries });
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) {
-          setCatalog({
-            state: "error",
-            message: error instanceof Error ? error.message : String(error),
-          });
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [paseo]);
-
-  const settingsRevision = configState.status === "ready" ? configState.revision : null;
-  useEffect(() => {
-    // Effective lists come from the server (saved settings + live
-    // catalog); refresh after every successful save.
-    if (settingsRevision === null || onContinueSetup) return;
-    let cancelled = false;
-    callModels({})
-      .then((list) => {
-        if (cancelled) return;
-        setEffective({ text: `${formatModelList("steer", list)}\n\n${formatModelList("worker", list)}` });
-      })
-      .catch((error: unknown) => {
-        if (!cancelled) setEffective({ error: error instanceof Error ? error.message : String(error) });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [callModels, onContinueSetup, settingsRevision]);
-
-  const styles = useMemo(
-    () => ({
-      screen: { gap: layout.compact ? 12 : 16 },
-      text: { color: theme.colors.foreground, fontSize: 14 },
-      muted: { color: theme.colors.foregroundMuted, fontSize: 13 },
-      error: { color: theme.colors.statusDanger, fontSize: 14 },
-    }),
-    [theme, layout.compact],
-  );
+  const [profileError, setProfileError] = useState<{ section: string; error: string } | null>(null);
 
   if (configState.status !== "ready") {
     return (
@@ -117,40 +61,19 @@ export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<P
 
   const draft = configState.values;
 
-  function catalogIssues(values: FactorySettingsValues) {
-    return catalog.state === "ready"
-      ? validateProfilesAgainstCatalogLocal(values.profiles, catalog.entries, usedProfileNames(values))
-      : {};
-  }
-
-  function issues(values: FactorySettingsValues) {
-    const catalogErrors = Object.entries(catalogIssues(values)).flatMap(([name, problems]) =>
-      problems.map((problem) => `Profile ${name}: ${problem}`),
-    );
-    return [...validateFactorySettings(values), ...catalogErrors];
-  }
-
-  function validated(edit: SettingsEdit<FactorySettingsValues>): SettingsEdit<FactorySettingsValues> {
-    return (current) => {
+  function saveProfile(section: string, edit: SettingsEdit<FactorySettingsValues>) {
+    setProfileError(null);
+    void change(section)((current) => {
       const next = edit(current);
       if (typeof next === "string") return next;
-      const existing = new Set(issues(current));
-      return issues(next).find((problem) => !existing.has(problem)) ?? next;
-    };
-  }
-
-  function update(section: string, field: string, edit: SettingsEdit<FactorySettingsValues>) {
-    setFieldErrors((current) => ({ ...current, [field]: null }));
-    return change(section)(validated(edit)).then((result) => {
-      if (result.status === "invalid") {
-        setFieldErrors((current) => ({ ...current, [field]: result.error }));
-      }
-      return result.status === "saved";
+      return validateFactorySettings(next)[0] ?? next;
+    }).then((result) => {
+      if (result.status === "invalid") setProfileError({ section, error: result.error });
     });
   }
 
   return (
-    <View style={styles.screen}>
+    <View style={{ gap: layout.compact ? 12 : 16 }}>
       <SettingsSection title="Host">
         <SettingsCard>
           <AutosaveInput
@@ -181,43 +104,41 @@ export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<P
         </SettingsCard>
       </SettingsSection>
 
-      <ModelSettingsSections
-        draft={draft}
-        catalog={catalog}
-        catalogProblems={catalogIssues(draft)}
-        fieldErrors={fieldErrors}
-        saveErrors={saveErrors}
-        update={update}
-        theme={theme}
-        compact={layout.compact}
-      />
+      <ProfileSettingsSections values={draft} save={saveProfile}
+        errors={{ ...saveErrors, ...(profileError ? { [profileError.section]: profileError.error } : {}) }} />
+
+      <SettingsSection title="Routing">
+        <SettingsCard>
+          <SettingsSelect label="Routing strategy" value={draft.routingStrategy}
+            options={[
+              { label: "Efficiency", value: "efficiency" },
+              { label: "Balanced", value: "balanced" },
+              { label: "Preference", value: "preference" },
+            ]}
+            onValueChange={(routingStrategy) => void change("Routing")((current) => ({ ...current, routingStrategy }))} />
+          <SettingsSelect label="No suitable steer" value={draft.noSuitableSteer}
+            hint="What Factory should do for due work when no existing steer is eligible."
+            options={[
+              { label: "Create", value: "create" },
+              { label: "Offer creation", value: "offer" },
+              { label: "Wait", value: "wait" },
+            ]}
+            onValueChange={(noSuitableSteer) => void change("Routing")((current) => ({ ...current, noSuitableSteer }))} />
+          <SettingsSaveError error={saveErrors.Routing} />
+        </SettingsCard>
+      </SettingsSection>
 
       {onContinueSetup ? (
         <SettingsCard>
           <SettingsAction label="Workspace registration" actionLabel="Continue registration" onPress={onContinueSetup}
-            disabled={missingHostSettings(draft).length > 0 || issues(draft).length > 0} />
+            disabled={missingHostSettings(draft).length > 0 || validateFactorySettings(draft).length > 0} />
         </SettingsCard>
       ) : (
-        <>
-          <SettingsSection title="Configured routes">
-            <SettingsCard>
-              <SettingsRow label="Route availability">
-                {effective === null ? (
-                  <Text style={styles.muted}>Loading…</Text>
-                ) : "error" in effective ? (
-                  <Text style={styles.error}>{effective.error}</Text>
-                ) : (
-                  <Text style={styles.text}>{effective.text}</Text>
-                )}
-              </SettingsRow>
-            </SettingsCard>
-          </SettingsSection>
-
           <SettingsSection title="Quota">
             <SettingsCard>
               {([
-                { key: "warnPct", label: "Warn at (percent)", hint: "Default 75." },
-                { key: "exhaustedPct", label: "Exhausted at (percent)", hint: "Default 90." },
+                { key: "warnPct", label: "Warn at (percent)", hint: "Default 93." },
+                { key: "exhaustedPct", label: "Exhausted at (percent)", hint: "Default 95." },
               ] as const).map(({ key, label, hint }) => (
                 <AutosaveInput
                   key={key}
@@ -235,7 +156,6 @@ export function FactoryConfigSections({ theme, layout, onContinueSetup }: Pick<P
               <SettingsSaveError error={saveErrors.Quota} />
             </SettingsCard>
           </SettingsSection>
-        </>
       )}
     </View>
   );

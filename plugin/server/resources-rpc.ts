@@ -1,3 +1,4 @@
+import { profileLabel } from "./core/profile-reference.mjs";
 import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { factoryWorkspaceResources, resourceSteerRouting, resourceWorkerExclusion } from "../shared/factory.js";
@@ -211,7 +212,8 @@ export function shapeWorkspaceResources({
     }
   }
 
-  const candidates = workerPriority(config).map((profile: string) => {
+  const priority = workerPriority(config);
+  const candidates = priority.map((profile: string) => {
     const configured = config.profiles?.[profile];
     const provider = profileFamily(configured);
     const model = configured?.model ?? null;
@@ -219,7 +221,7 @@ export function shapeWorkspaceResources({
     const poolAlias = provider ? addPool(provider, profilePool(configured)) : null;
     for (const account of familyAccounts(zerosub, provider)) addAccount(account, model);
     return {
-      profile, provider: provider || null, providerLabel: provider ? providerLabel(provider) : null,
+      profile: profileLabel(config, profile), provider: provider || null, providerLabel: provider ? providerLabel(provider) : null,
       model, modelLabel, poolAlias,
     };
   });
@@ -278,7 +280,7 @@ export function shapeWorkspaceResources({
   const pickedQuota = accounts.find(({ alias }) => alias === accountAlias);
   const peakState = pickedQuota?.windows.find(({ usedPct }) => usedPct !== null && usedPct === peakUsedPct)?.state ??
     (pickedQuota?.windows.some(({ state }) => state === "stale") ? "stale" : peakUsedPct !== null ? "available" : "unavailable");
-  const selectedProfile = selectedIndex === null ? null : config.profiles?.[candidates[selectedIndex]?.profile];
+  const selectedProfile = selectedIndex === null ? null : config.profiles?.[priority[selectedIndex]];
   const selectedPool = selectedProfile && !selectedAccount ? quotaEntry(snapshot, profilePool(selectedProfile)) : null;
   const selectedPoolSampledAt = quotaSampleAt(selectedPool, quotaSampledAt);
   const poolWindowsForPick = poolWindows(selectedPool)

@@ -211,42 +211,6 @@ test("parse errors name the next step for the command", () => {
   }
 });
 
-test("worker and steer lists parse list, set and rm", () => {
-  assert.deepEqual(parseFactoryArgs("worker list"), { command: "worker", action: "list" });
-  assert.deepEqual(parseFactoryArgs("steer list"), { command: "steer", action: "list" });
-  assert.deepEqual(parseFactoryArgs("worker set 2 claude/claude-sonnet-5-5 --thinking high --mode auto --profile cs --dry-run"), {
-    command: "worker",
-    action: "set",
-    n: "2",
-    spec: "claude/claude-sonnet-5-5",
-    thinking: "high",
-    mode: "auto",
-    profile: "cs",
-    dryRun: true,
-  });
-  assert.deepEqual(parseFactoryArgs("worker set 1 my-profile"), {
-    command: "worker",
-    action: "set",
-    n: "1",
-    spec: "my-profile",
-    dryRun: false,
-  });
-  assert.deepEqual(parseFactoryArgs("worker rm 3"), { command: "worker", action: "rm", n: "3", dryRun: false });
-});
-
-test("worker and steer reject bad input with usage", () => {
-  assert.throws(() => parseFactoryArgs("worker"), /list, pick, set or rm/);
-  assert.throws(() => parseFactoryArgs("steer"), /list or add/);
-  assert.throws(() => parseFactoryArgs("worker set 1"), /needs a position and a profile/);
-  assert.throws(() => parseFactoryArgs("worker set B x/y"), /expects a position/);
-  assert.throws(() => parseFactoryArgs("worker set 0 x/y"), /expects a position/);
-  assert.throws(() => parseFactoryArgs("worker set 1 profile --thinking high"), /only go with provider\/model/);
-  assert.throws(() => parseFactoryArgs("worker list --dry-run"), /takes no flags/);
-  assert.throws(() => parseFactoryArgs("worker rm"), /exactly one position/);
-  assert.throws(() => parseFactoryArgs("worker set 1 a/b --to A"), /Unknown flag/);
-  assert.throws(() => parseFactoryArgs("status --dry-run"), /takes no flags/);
-});
-
 test("steer only accepts list and add", () => {
   assert.throws(() => parseFactoryArgs("steer set A sol"), /steer needs list or add/);
   assert.throws(() => parseFactoryArgs("steer rm 2 --dry-run"), /steer needs list or add/);
@@ -306,7 +270,7 @@ test("worker pick takes an optional scope", () => {
   assert.deepEqual(parseFactoryArgs("worker pick"), { command: "worker", action: "pick" });
   assert.deepEqual(parseFactoryArgs("worker pick a/b"), { command: "worker", action: "pick", repo: "a/b" });
   assert.throws(() => parseFactoryArgs("worker pick a b"), /at most one scope address/);
-  assert.throws(() => parseFactoryArgs("worker pick --dry-run"), /takes no flags/);
+  assert.throws(() => parseFactoryArgs("worker pick --dry-run"), /Unknown flag/);
   assert.throws(() => parseFactoryArgs("steer pick"), /no pick/);
 });
 
@@ -314,28 +278,6 @@ test("removed slot and worker-default aliases fail as unknown subcommands", () =
   assert.throws(() => parseFactoryArgs("slot set B codex/gpt-6.2-sol"), /Unknown subcommand/);
   assert.throws(() => parseFactoryArgs("slot rm B"), /Unknown subcommand/);
   assert.throws(() => parseFactoryArgs("worker-default codex/gpt-6.2-sol"), /Unknown subcommand/);
-});
-
-test("model advisor and sensitive take a profile and on|off", () => {
-  assert.deepEqual(parseFactoryArgs("model advisor claude-opus on"), {
-    command: "model",
-    flag: "advisor",
-    spec: "claude-opus",
-    on: true,
-    dryRun: false,
-  });
-  assert.deepEqual(parseFactoryArgs("model sensitive muse-contributor off --dry-run"), {
-    command: "model",
-    flag: "sensitive",
-    spec: "muse-contributor",
-    on: false,
-    dryRun: true,
-  });
-  assert.throws(() => parseFactoryArgs("model advisor x maybe"), /on or off/);
-  assert.throws(() => parseFactoryArgs("model advisor x"), /needs a profile/);
-  assert.throws(() => parseFactoryArgs("model colour x on"), /advisor or sensitive/);
-  assert.match(factoryHelp("worker"), /\/factory worker/);
-  assert.match(factoryHelp("model"), /\/factory model advisor\|sensitive/);
 });
 
 test("labels is no longer a subcommand", () => {
@@ -511,4 +453,16 @@ test("plan and steer add accept an explicit ZeroSub account, and add accepts --s
   assert.deepEqual(parseFactoryArgs("plan app --account work"), { command: "plan", repos: ["app"], accountId: "work" });
   assert.deepEqual(parseFactoryArgs("steer add --slot e --account work"), { command: "steerAdd", slot: "E", accountId: "work", dryRun: false });
   assert.throws(() => parseFactoryArgs("steer add --slot EE"), /slot letter A-Z/);
+});
+
+
+test("profile inspection and steer selectors accept native profile names", () => {
+  assert.deepEqual(parseFactoryArgs("worker list"), { command: "worker", action: "list" });
+  assert.deepEqual(parseFactoryArgs("steer list"), { command: "steer", action: "list" });
+  assert.deepEqual(parseFactoryArgs('worker pick --profile "Team Helper"'), { command: "worker", action: "pick", profile: "Team Helper" });
+  assert.deepEqual(parseFactoryArgs('steer add B --profile "Team Lead"'), { command: "steerAdd", slot: "B", profile: "Team Lead", dryRun: false });
+  assert.throws(() => parseFactoryArgs("worker set 1 helper"), /Edit profile priority in Factory settings/);
+  assert.throws(() => parseFactoryArgs("worker rm 1"), /Edit profile priority in Factory settings/);
+  assert.throws(() => parseFactoryArgs("model advisor helper on"), /Unknown subcommand/);
+  assert.throws(() => parseFactoryArgs("worker list --dry-run"), /takes no flags/);
 });

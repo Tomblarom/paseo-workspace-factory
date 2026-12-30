@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { steerFallbackList, resolveSteerAdd, planAdvisorTag } from '../plugin/server/core/models.mjs';
+import { steerFallbackList, resolveSteerAdd } from '../plugin/server/core/models.mjs';
 import { planSteerAdd } from '../plugin/server/core/steer-add.mjs';
 
 function fixture() {
@@ -41,17 +41,6 @@ test('an empty explicit role priority never falls back to unrelated named preset
   assert.equal(resolveSteerAdd(config, catalog).profile, null);
   config.advisors.priority = [];
   assert.equal(resolveSteerAdd(config, catalog, { advisorSlot: true }).profile, null);
-});
-
-test('intentional preset retag moves its existing priority entry and preserves unrelated role orders', () => {
-  const { config, catalog } = fixture();
-  const plan = planAdvisorTag(config, catalog, { spec: 'preferred', on: true });
-  assert.deepEqual(plan.config.steers.priority, ['fast']);
-  assert.deepEqual(plan.config.advisors.priority, ['expert', 'preferred']);
-  assert.deepEqual(config.steers.priority, ['preferred', 'fast']);
-  const reverse = planAdvisorTag(plan.config, catalog, { spec: 'preferred', on: false });
-  assert.deepEqual(reverse.config.steers.priority, ['fast', 'preferred']);
-  assert.deepEqual(reverse.config.advisors.priority, ['expert']);
 });
 
 test('legacy settings retain their fallback until migration, without requiring new lists', () => {

@@ -8,7 +8,7 @@ import { prioritiesFromSlots } from "./settings-validate.js";
  * Existing installations keep new automatic effects inactive during migration.
  */
 export function migrateFactoryConfig(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 4 || !values || typeof values !== "object" || Array.isArray(values)) return values;
+  if (fromVersion >= 5 || !values || typeof values !== "object" || Array.isArray(values)) return values;
   const old = values as Record<string, any>;
   let next: Record<string, any> = { ...old };
   if (fromVersion < 3) {
@@ -50,7 +50,12 @@ export function migrateFactoryConfig(values: unknown, fromVersion: number): unkn
       next.legacySnapshot = { version: fromVersion, values: JSON.parse(JSON.stringify(values)) };
     }
   }
-  if (next.noSuitableSteer === undefined) next.noSuitableSteer = "wait";
+  if (fromVersion < 4 && next.noSuitableSteer === undefined) next.noSuitableSteer = "wait";
+  next.profiles ??= { "factory-default": defaultProfile };
+  next.slots ??= { A: "factory-default" };
+  delete next.prepare;
+  delete next.initialActive;
+  next.workerPriority ??= ["factory-default"];
   return next;
 }
 
@@ -102,18 +107,24 @@ const legacySnapshotSchema = z.object({
   }).passthrough(),
 });
 
-// Slots and their activation fields remain authoritative until runtime callers migrate.
+const profileRef = z.union([z.object({ id: z.string().min(1) }), z.object({ legacy: z.string().min(1) })]);
+
+// Legacy presets and priorities remain read-only during the transition.
 export const factoryConfigSettings = defineSettings({
   id: "factory-config",
   scope: "host",
-  version: 4,
+  version: 5,
   migrate: (values, fromVersion) => migrateFactoryConfig(values, fromVersion),
   schema: z.object({
-    profiles: z.record(z.string(), profileSchema).default({ "factory-default": defaultProfile }),
-    slots: z.record(z.string(), z.string()).default({ A: "factory-default" }),
-    prepare: z.array(z.string()).default(["A"]),
-    initialActive: z.string().default("A"),
-    workerPriority: z.array(z.string()).min(1).default(["factory-default"]),
+    agentProfilePriority: z.object({
+      steerPriority: z.array(profileRef).optional(),
+      workerPriority: z.array(profileRef).optional(),
+      advisorPriority: z.array(profileRef).optional(),
+    }).optional(),
+    sensitiveProfileIds: z.array(z.string().min(1)).optional(),
+    profiles: z.record(z.string(), profileSchema).default({}),
+    slots: z.record(z.string(), z.string()).default({}),
+    workerPriority: z.array(z.string()).default([]),
     steerPriority: z.array(z.string().min(1)).optional(),
     advisorPriority: z.array(z.string().min(1)).optional(),
     routingStrategy: z.enum(["efficiency", "balanced", "preference"]).default("efficiency"),

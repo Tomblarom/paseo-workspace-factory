@@ -1,8 +1,9 @@
+import { profileLabel } from "./profile-reference.mjs";
 // Model catalog listing, worker priorities, and profile edits.
 // Validation reuses validateProfilesAgainstCatalog() from config.mjs, the same
 // check the planner runs (live catalog shape plus known limits). Plans return
 // a new config object; the caller persists it in the plugin settings.
-import { isAdvisorProfile, isAdvisorSlot, isSensitiveProfile, providerIsSensitive, slotOrder, validateConfig, validateProfilesAgainstCatalog, workerPriority } from './config.mjs';
+import { isAdvisorProfile, isAdvisorSlot, isSensitiveProfile, providerIsSensitive, slotOrder, validateProfilesAgainstCatalog, workerPriority } from './config.mjs';
 import { QUOTA_DEFAULTS, profileIsUnhealthy, quotaExhausted, profilePool, profileFamily, familyAccounts, bestFamilyAccount, earliestFamilyReset, readProfileHealth } from './quota.mjs';
 import { accountCatalogAllows, modelMatches, routeTuple } from '../../shared/quota-engine.mjs';
 import { discoveredRepoPublic } from './discovery.mjs';
@@ -114,7 +115,7 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
       skipped.push({ name, reason });
     };
     if (typeof name !== 'string' || !config?.profiles?.[name]) {
-      skip('unknown-profile', `unknown profile ${JSON.stringify(name)}`);
+      skip('unknown-profile', config?.nativeProfileProblems?.[name] ?? `unknown profile ${JSON.stringify(name)}`);
       continue;
     }
     const advisor = isAdvisorProfile(config, name);
@@ -155,9 +156,9 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
       continue;
     }
     if ((role === 'worker' || role === 'steer') && repoPublic !== true &&
-        (isSensitiveProfile(config, name) || ((role === 'worker' || liveProviderPrivacy) && providerIsSensitive(config, candidate.provider)))) {
+        (isSensitiveProfile(config, name) || ((role === 'worker' || liveProviderPrivacy || candidate.nativeId) && providerIsSensitive(config, candidate.provider)))) {
       const reason = role === 'worker' ? 'private repo' : (repoPublic === false ? 'scope is private; public scope required' : 'scope publicity is unknown; public scope required');
-      skip('scope-requires-public', `sensitive profile "${name}": ${reason}`);
+      skip('scope-requires-public', `sensitive profile "${profileLabel(config, name)}": ${reason}`);
       continue;
     }
     if (role === 'steer') {
@@ -207,16 +208,15 @@ export function workerListRows(config, providerEntries, selection, options = nul
   const priority = workerPriority(config);
   const skipByName = new Map((selection?.skipped ?? []).map((s) => [s?.name, s?.reason]));
   const chosen = selection?.profile?.name ?? null;
-  const known = priority.filter((name) => typeof name === 'string' && config?.profiles?.[name]);
-  const problems = validateProfilesAgainstCatalog(config, providerEntries, known);
+  const problems = validateProfilesAgainstCatalog(config, providerEntries, priority);
   return priority.map((name, index) => {
     const entry = config?.profiles?.[name];
     const fallback = options && chosen !== name && !skipByName.has(name)
       ? resolveProfile(config, providerEntries, [name], options).skipped[0]?.reason : null;
     const skipReason = skipByName.get(name) ?? fallback ?? null;
-    const catalogIssues = entry ? (problems[name] ?? []) : [];
+    const catalogIssues = problems[name] ?? [];
     return {
-      position: index + 1, profile: name,
+      position: index + 1, profile: profileLabel(config, name),
       provider: entry?.provider ?? '?', model: entry?.model ?? '?',
       advisor: isAdvisorProfile(config, name), sensitive: providerIsSensitive(config, entry?.provider),
       startable: !skipReason && catalogIssues.length === 0,
@@ -237,7 +237,7 @@ export function resolveSteerAdd(config, providerEntries, {
   if (profile !== null) {
     const name = String(profile).trim();
     if (!name) throw new Error('steer add needs a non-empty profile name');
-    if (!config?.profiles?.[name]) throw new Error(`Unknown profile "${name}"`);
+    if (!config?.profiles?.[name] && !config?.nativeProfileProblems?.[name]) throw new Error(`Unknown profile "${name}"`);
     names = [name];
     advisor = isAdvisorProfile(config, name);
   } else {
@@ -270,7 +270,7 @@ export function resolveSteerAdd(config, providerEntries, {
 
 /** `paseo run` flags for a resolved profile. */
 export function paseoRunFlags(profile, { scope = null, slot = null } = {}) {
-  const quote = (v) => (/[\s"']/.test(v) ? JSON.stringify(v) : v);
+  const quote = (v) => /^[\w./:@+-]+$/.test(v) ? v : "'" + v.replaceAll("'", "'\\''") + "'";
   const flags = ['--provider', quote(profile.provider), '--model', quote(profile.model)];
   if (profile.thinking) flags.push('--thinking', quote(profile.thinking));
   if (profile.mode) flags.push('--mode', quote(profile.mode));
@@ -289,7 +289,10 @@ export function paseoRunFlags(profile, { scope = null, slot = null } = {}) {
  * sensitive. Pass the string into brief/handoff builders (they stay pure).
  */
 export function formatWorkerModel(config, profile, { factoryCmd = 'paseo-factory' } = {}) {
-  let line = `Worker model: ${profile.provider}/${profile.model} (mode ${profile.mode ?? 'default'}) - start workers with \`${factoryCmd} worker pick\``;
+  const thinking = profile.thinking ? `, thinking ${profile.thinking}` : "";
+  const name = profile.nativeId ? ` (${profileLabel(config, profile.name)})` : "";
+  const command = profile.nativeId ? "worker start --apply" : "worker pick";
+  let line = `Worker model: ${profile.provider}/${profile.model} (mode ${profile.mode ?? 'default'}${thinking})${name} - start workers with \`${factoryCmd} ${command}\``;
   if (providerIsSensitive(config, profile.provider)) line += ' [sensitive: give only sanitized technical tasks]';
   return line;
 }
@@ -305,19 +308,10 @@ export function workerModelLine(config, discovery, options = {}) {
   const profileHealth = readProfileHealth(discovery?.mainWorkspace?.metadata);
   const { profile, skipped } = resolveWorkerPick(config, discovery?.providers ?? [], { repoPublic, profileHealth, ...options });
   if (!profile) {
-    const tried = skipped.length ? skipped.map((s) => `"${s.name}" (${s.reason})`).join('; ') : 'no worker profiles configured';
+    const tried = skipped.length ? skipped.map((s) => `"${profileLabel(config, s.name)}" (${s.reason})`).join('; ') : 'no worker profiles configured';
     return `Worker model: none startable (${tried})`;
   }
   return formatWorkerModel(config, profile);
-}
-
-function resolveProfileName(provider, model, profileOption) {
-  if (profileOption !== undefined && profileOption !== null) {
-    const name = String(profileOption).trim();
-    if (!name) throw new Error('--profile must be a non-empty name');
-    return name;
-  }
-  return `${provider}-${model}`;
 }
 
 /**
@@ -353,204 +347,4 @@ export function buildCandidate(existing, provider, model, thinking, mode, { prov
   if (existing && existing.advisor !== undefined) candidate.advisor = existing.advisor;
   if (existing && existing.sensitive !== undefined) candidate.sensitive = existing.sensitive;
   return candidate;
-}
-
-function checkedConfig(next) {
-  const errors = validateConfig(next);
-  if (errors.length) throw new Error(`Invalid config after change:\n- ${errors.join('\n- ')}`);
-  return next;
-}
-
-/** Catalog problems for one profile as warnings (stored anyway, fallback skips it). */
-function startableWarnings(config, providerEntries, profileName) {
-  const problems = validateProfilesAgainstCatalog(config, providerEntries, [profileName]);
-  return (problems[profileName] ?? []).map((reason) => `Profile "${profileName}" is not startable now (${reason}); stored anyway, fallback will skip it`);
-}
-
-/** Identity of a model for dedup: provider/model/thinking/mode, tag-aware when merging profiles. */
-function modelKey(profile, { withTags = false } = {}) {
-  const base = [profile?.provider ?? '', profile?.model ?? '', profile?.thinking ?? null, profile?.mode ?? null];
-  if (withTags) base.push(profile?.advisor === true, isSensitiveExplicit(profile));
-  return JSON.stringify(base);
-}
-
-function isSensitiveExplicit(profile) {
-  return profile?.sensitive === true;
-}
-
-function findProfileByKey(profiles, key, { exclude = null, withTags = false } = {}) {
-  for (const [name, profile] of Object.entries(profiles ?? {})) {
-    if (name === exclude) continue;
-    if (modelKey(profile, { withTags }) === key) return name;
-  }
-  return null;
-}
-
-/** Notes other profiles with the same provider/model but different thinking/mode. */
-function samePairNotes(config, provider, model, profileName) {
-  const others = Object.entries(config.profiles ?? {})
-    .filter(([name, p]) => name !== profileName && p?.provider === provider && modelMatches(p?.model, model))
-    .map(([name]) => name);
-  return others.length ? [`Other profiles use the same provider/model with different thinking/mode: ${others.join(', ')}`] : [];
-}
-
-/** Warns when an edited profile is shared beyond the edited entry. */
-function sharedProfileWarnings(config, profileName) {
-  const slots = Object.entries(config.steers?.slots ?? {}).filter(([, name]) => name === profileName).map(([slot]) => slot);
-  return slots.length
-    ? [`Profile "${profileName}" is also referenced by legacy steer slot${slots.length > 1 ? 's' : ''} ${slots.join(', ')}`]
-    : [];
-}
-
-function checkPosition(n, what) {
-  const position = typeof n === 'string' && /^\d+$/.test(n.trim()) ? Number(n.trim()) : n;
-  if (!Number.isInteger(position) || position < 1) throw new Error(`${what} needs a position ≥ 1, got ${JSON.stringify(n)}`);
-  return position;
-}
-
-/**
- * Plan `worker set <n> <profile|provider/model>`: insert the model at position
- * n, entries from n onwards move down by one; an existing copy of the same
- * model is removed first (inserting it again moves it), so every model appears
- * once. n past the end appends. The profile form takes no
- * --thinking/--mode/--profile. Advisor profiles are rejected for workers.
- * Unavailable models are stored with a warning (fallback skips them).
- */
-export function planWorkerSet(config, providerEntries, { n, spec, thinking, mode, profile }) {
-  const position = checkPosition(n, 'worker set');
-  if (typeof spec !== 'string' || !spec.trim()) throw new Error('worker set needs <profile|provider/model>');
-  const trimmed = spec.trim();
-  const notes = [];
-  let profileName;
-  let candidate = null;
-  if (trimmed.includes('/')) {
-    const { provider, model } = parseProviderModel(trimmed);
-    profileName = resolveProfileName(provider, model, profile);
-    const existing = config.profiles?.[profileName] ?? null;
-    candidate = buildCandidate(existing, provider, model, thinking, mode, { providerEntries, notes, profileName });
-    if (candidate.advisor === true) throw new Error(`Profile "${profileName}" is tagged as advisor and cannot be used for workers`);
-    const key = modelKey(candidate, { withTags: true });
-    if (!existing) {
-      const merged = findProfileByKey(config.profiles, key, { withTags: true });
-      if (merged) {
-        notes.push(`Reusing existing profile "${merged}" (identical model, no new profile created)`);
-        profileName = merged;
-        candidate = null;
-      }
-    } else if (modelKey(existing, { withTags: true }) !== key) {
-      const other = findProfileByKey(config.profiles, key, { exclude: profileName, withTags: true });
-      if (other) throw new Error(`Profile "${profileName}" would duplicate "${other}" (${provider}/${model}); use "${other}" instead`);
-    } else {
-      candidate = null;
-    }
-  } else {
-    profileName = trimmed;
-    if (thinking !== undefined || mode !== undefined || (profile !== undefined && profile !== null)) {
-      throw new Error('worker set <n> <profile> takes no --thinking/--mode/--profile; use worker set <n> <provider/model> to change a profile');
-    }
-    if (!config.profiles?.[profileName]) throw new Error(`Unknown profile "${profileName}"`);
-    if (isAdvisorProfile(config, profileName)) throw new Error(`Profile "${profileName}" is tagged as advisor and cannot be used for workers`);
-  }
-  const next = structuredClone(config);
-  if (candidate) {
-    next.profiles[profileName] = candidate;
-    if (config.profiles?.[profileName]) notes.push(`Profile "${profileName}" updated in place`);
-    else if (trimmed.includes('/')) notes.push(...samePairNotes(config, next.profiles[profileName].provider, next.profiles[profileName].model, profileName));
-  }
-  const target = modelKey(next.profiles[profileName]);
-  const before = workerPriority(config);
-  const rest = workerPriority(next).filter((entry) => !next.profiles[entry] || modelKey(next.profiles[entry]) !== target);
-  const moved = before.length !== rest.length;
-  const at = Math.min(position, rest.length + 1);
-  if (position > rest.length + 1) notes.push(`Position ${position} is past the end; appended at ${at}`);
-  rest.splice(at - 1, 0, profileName);
-  if (moved) notes.push(`Moved "${profileName}" to position ${at} (removed duplicate entries)`);
-  next.workers = next.workers ?? {};
-  next.workers.priority = rest;
-  next.workers.defaultProfile = rest[0];
-  checkedConfig(next);
-  const warnings = startableWarnings(next, providerEntries, profileName);
-  if (candidate && config.profiles?.[profileName]) warnings.push(...sharedProfileWarnings(next, profileName));
-  return {
-    config: next, profileName, position: at, before, after: [...rest],
-    summary: `workers.priority: [${before.join(', ')}] → [${rest.join(', ')}]`,
-    notes, warnings,
-  };
-}
-
-/** Plan `worker rm <n>`: remove the entry, the rest closes the gap. */
-export function planWorkerRemove(config, n) {
-  const before = workerPriority(config);
-  const position = checkPosition(n, 'worker rm');
-  if (position > before.length) throw new Error(`worker rm needs a position 1..${before.length}, got ${JSON.stringify(n)}`);
-  if (before.length === 1) throw new Error('Cannot remove the last worker profile: at least one entry must remain');
-  const next = structuredClone(config);
-  const after = before.filter((_, index) => index !== position - 1);
-  next.workers = next.workers ?? {};
-  next.workers.priority = after;
-  next.workers.defaultProfile = after[0];
-  checkedConfig(next);
-  const removed = before[position - 1];
-  return {
-    config: next, removed, position, before, after,
-    summary: `workers.priority: [${before.join(', ')}] → [${after.join(', ')}]`,
-  };
-}
-
-/**
- * Plan `model advisor|sensitive <profile|provider/model> on|off`: flip the
- * tag. A provider/model matching exactly one profile tags it; matching none
- * creates a minimal profile (thinking null) with the tag; matching several is
- * ambiguous and rejected.
- */
-function planProfileTag(config, providerEntries, { flag, spec, on }) {
-  if (flag !== 'advisor' && flag !== 'sensitive') throw new Error(`Unknown profile flag ${JSON.stringify(flag)} (expected advisor or sensitive)`);
-  if (typeof spec !== 'string' || !spec.trim()) throw new Error(`model ${flag} needs <profile|provider/model>`);
-  const trimmed = spec.trim();
-  const next = structuredClone(config);
-  let profileName;
-  let created = false;
-  if (trimmed.includes('/')) {
-    const { provider, model } = parseProviderModel(trimmed);
-    const matches = Object.entries(next.profiles ?? {}).filter(([, p]) => p?.provider === provider && modelMatches(p?.model, model)).map(([name]) => name);
-    if (matches.length > 1) throw new Error(`"${trimmed}" matches several profiles (${matches.join(', ')}); name the profile explicitly`);
-    if (matches.length === 1) {
-      profileName = matches[0];
-    } else {
-      profileName = `${provider}-${model}`;
-      if (next.profiles[profileName]) throw new Error(`Profile "${profileName}" exists with a different model; name the profile explicitly`);
-      next.profiles[profileName] = { provider, model, thinking: null };
-      created = true;
-    }
-  } else {
-    profileName = trimmed;
-    if (!next.profiles?.[profileName]) throw new Error(`Unknown profile "${profileName}"`);
-  }
-  const beforeTag = next.profiles[profileName][flag] === true;
-  next.profiles[profileName][flag] = on === true;
-  if (flag === 'advisor' && beforeTag !== (on === true)) {
-    const source = on === true ? next.steers : next.advisors;
-    if (Array.isArray(source?.priority) && source.priority.includes(profileName)) {
-      const target = on === true ? (next.advisors ??= {}) : (next.steers ??= {});
-      source.priority = source.priority.filter((name) => name !== profileName);
-      target.priority = [...(target.priority ?? []).filter((name) => name !== profileName), profileName];
-    }
-  }
-  checkedConfig(next);
-  const warnings = created ? startableWarnings(next, providerEntries, profileName) : [];
-  return {
-    config: next, profileName, flag, before: beforeTag, after: on === true, created,
-    summary: `profile "${profileName}" ${flag}: ${beforeTag ? 'on' : 'off'} → ${on === true ? 'on' : 'off'}${created ? ' (profile created)' : ''}`,
-    warnings,
-  };
-}
-
-/** Plan `model advisor <profile|provider/model> on|off`. */
-export function planAdvisorTag(config, providerEntries, { spec, on }) {
-  return planProfileTag(config, providerEntries, { flag: 'advisor', spec, on });
-}
-
-/** Plan `model sensitive <profile|provider/model> on|off`. */
-export function planSensitiveTag(config, providerEntries, { spec, on }) {
-  return planProfileTag(config, providerEntries, { flag: 'sensitive', spec, on });
 }

@@ -1,3 +1,4 @@
+import { profileLabel } from "./profile-reference.mjs";
 // Pure planner: discovery + config -> ordered operations, conflicts and notes.
 // Operations carry stable keys; apply only executes keys confirmed in a dry-run.
 // K13: single-workspace enrollment + repair only. No fork/clone/project or
@@ -290,7 +291,7 @@ export function enrollmentRole(config, agent) {
   const evidence = [agent.labels?.[LABEL.steerRole], agent.metadata?.[LABEL.steerRole]].filter((value) => value !== undefined);
   if (evidence.length) return evidence.every((role) => role === 'coordinator') ? 'coordinator' : 'advisor';
   if (agent.labels?.[LABEL.role] === 'steer' && config.legacyAdvisorSlots?.includes(agent.labels[LABEL.slot])) return 'advisor';
-  return Object.values(config.profiles ?? {}).some((p) => p.advisor === true && p.provider === agent.provider && p.model === agent.model)
+  return Object.values(config.profiles ?? {}).some((p) => !p.nativeId && p.advisor === true && p.provider === agent.provider && p.model === agent.model)
     ? 'advisor' : 'coordinator';
 }
 
@@ -497,14 +498,14 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
         'All steer letters are in use. Rename or archive a steer tab in Paseo, then select Register workspace again.');
     } else if (!profile) {
       const quota = exclusions.some((code) => code === 'accounts-exhausted' || code === 'pool-exhausted');
-      conflict(`steer.${freeSlot}`, `No coordinator profile is startable (tried ${skipped.map(({ name, reason }) => `"${name}" (${reason})`).join('; ') || 'no profiles configured'})`, quota
+      conflict(`steer.${freeSlot}`, `No coordinator profile is startable (tried ${skipped.map(({ name, reason }) => `"${profileLabel(config, name)}" (${reason})`).join('; ') || 'no profiles configured'})`, quota
         ? 'No configured steer model can start right now and some accounts are out of quota. Select Quota in Diagnostics or change Steer models in Factory Settings, then try again.'
         : 'No configured steer model can start in this workspace. Review Steer models in Factory Settings, then select Register workspace again.');
     } else {
       activeSlot = freeSlot;
       activeAgentId = { ref: planCreate(activeSlot, profile, registration ? { scopeId, aliases, repoPublic, tabs: enrollmentTabSnapshot(tabs, config) } : undefined) };
       holderScopeId = effScopeId;
-      for (const { name, reason } of skipped) notes.push(`Skipped coordinator profile "${name}": ${reason}`);
+      for (const { name, reason } of skipped) notes.push(`Skipped coordinator profile "${profileLabel(config, name)}": ${reason}`);
     }
   }
 

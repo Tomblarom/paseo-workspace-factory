@@ -1,7 +1,4 @@
 // Validation and config layering for the factory settings documents.
-// Pure module: its only import is the shared defaults, so both the plugin
-// bundles and plain node:test use it.
-import { KNOWN_UNSUPPORTED as CORE_KNOWN_UNSUPPORTED, QUOTA_DEFAULTS } from "./defaults.mjs";
 
 export interface FactoryProfileValue {
   provider: string;
@@ -37,11 +34,19 @@ interface LegacyFactoryConfig {
   };
 }
 
+export type ProfilePriority = "steerPriority" | "workerPriority" | "advisorPriority";
+export type ProfileRef = { id: string } | { legacy: string };
+
+export function profilePriority(values: FactorySettingsValues, key: ProfilePriority): ProfileRef[] {
+  const legacy = values[key];
+  return values.agentProfilePriority?.[key] ?? (Array.isArray(legacy) ? legacy.map((name) => ({ legacy: name })) : []);
+}
+
 export interface FactorySettingsValues {
+  agentProfilePriority?: Partial<Record<ProfilePriority, ProfileRef[]>>;
+  sensitiveProfileIds?: string[];
   profiles: Record<string, FactoryProfileValue>;
   slots: Record<string, string>;
-  prepare: string[];
-  initialActive: string;
   workerPriority: string[];
   steerPriority: string[];
   advisorPriority: string[];
@@ -78,101 +83,6 @@ export function prioritiesFromSlots(
   }
   return result;
 }
-
-/**
- * Settings document that equals `config` for everything the plugin owns.
- * Profiles keep the stored ones and add every profile `config` references or
- * changed, so planner-added profiles are copied only when they become used.
- * The host setup (githubOwner, checkoutRoot) is preserved from `current` and
- * never copied from the planned config, so a models edit cannot pin derived
- * values into the settings and change later resolution.
- */
-export function settingsFromConfig(config: any, current: FactorySettingsValues): FactorySettingsValues {
-  const slots: Record<string, string> = { ...(config.steers?.slots ?? {}) };
-  const priority: string[] = Array.isArray(config.workers?.priority)
-    ? [...config.workers.priority]
-    : config.workers?.defaultProfile
-      ? [config.workers.defaultProfile]
-      : [];
-  const derived = prioritiesFromSlots(current.slots, current.profiles);
-  const steerPriority = config.steers?.priority !== undefined
-    ? config.steers.priority : current.steerPriority === undefined ? derived.steerPriority : current.steerPriority;
-  const advisorPriority = config.advisors?.priority !== undefined
-    ? config.advisors.priority : current.advisorPriority === undefined ? derived.advisorPriority : current.advisorPriority;
-  const profiles: Record<string, FactoryProfileValue> = { ...current.profiles };
-  for (const [name, p] of Object.entries<any>(config.profiles ?? {})) {
-    const stored = current.profiles?.[name];
-    const used = Object.values(slots).includes(name) || priority.includes(name)
-      || steerPriority.includes(name) || advisorPriority.includes(name);
-    for (const key of ["advisor", "sensitive"] as const) {
-      if (p[key] !== undefined && typeof p[key] !== "boolean") {
-        throw new Error(`profiles.${name}.${key} must be a boolean`);
-      }
-    }
-    const advisor = p.advisor ?? stored?.advisor ?? false;
-    const sensitive = p.sensitive ?? stored?.sensitive ?? (p.provider === "muse");
-    const flagsChanged = stored && stored.advisor !== advisor;
-    const sensChanged = stored && stored.sensitive !== sensitive;
-    const different = stored && (stored.provider !== p.provider || stored.model !== p.model ||
-      (stored.thinking ?? null) !== (p.thinking ?? null) || (stored.mode ?? null) !== (p.mode ?? null) ||
-      (stored.accountId ?? null) !== (p.accountId ?? null));
-    if (!stored && !used) continue;
-    if (stored && !used && !flagsChanged && !sensChanged && !different) {
-      profiles[name] = stored;
-      continue;
-    }
-    profiles[name] = {
-      provider: p.provider,
-      model: p.model,
-      thinking: p.thinking ?? null,
-      mode: p.mode ?? null,
-      ...(p.accountId !== undefined ? { accountId: p.accountId } : {}),
-      advisor,
-      sensitive,
-    };
-  }
-  return {
-    profiles,
-    slots,
-    prepare: [...(config.steers?.prepare ?? current.prepare)],
-    initialActive: config.steers?.initialActive ?? current.initialActive,
-    workerPriority: priority,
-    steerPriority: [...steerPriority],
-    advisorPriority: [...advisorPriority],
-    routingStrategy: config.routing?.strategy !== undefined
-      ? config.routing.strategy : current.routingStrategy === undefined ? "efficiency" : current.routingStrategy,
-    noSuitableSteer: config.routing?.noSuitableSteer !== undefined
-      ? config.routing.noSuitableSteer : current.noSuitableSteer === undefined ? "create" : current.noSuitableSteer,
-    legacySnapshot: current.legacySnapshot == null ? null : JSON.parse(JSON.stringify(current.legacySnapshot)),
-    quota: current.quota ?? { exhaustedPct: QUOTA_DEFAULTS.exhaustedPct, warnPct: QUOTA_DEFAULTS.warnPct },
-    githubOwner: current.githubOwner ?? null,
-    checkoutRoot: current.checkoutRoot ?? null,
-  };
-}
-
-interface ProviderEntry {
-  provider: string;
-  enabled?: boolean;
-  status?: string;
-  models?: { id: string; thinkingOptions?: { id: string }[] }[];
-  modes?: { id: string }[];
-}
-
-interface KnownLimit {
-  provider: string;
-  model?: string;
-  modelPattern?: string;
-  field: "thinking" | "mode";
-  reason: string;
-}
-
-/** Settings the catalog advertises but a provider rejects at creation. Single source is ./defaults.mjs. */
-export const KNOWN_UNSUPPORTED = CORE_KNOWN_UNSUPPORTED as {
-  provider: string;
-  modelPattern: string;
-  field: "thinking" | "mode";
-  reason: string;
-}[];
 
 interface QuotaSettingsValues {
   quota: { exhaustedPct: number; warnPct: number };
@@ -265,8 +175,6 @@ export function configFromSettings(settings: FactorySettingsValues): any {
     profiles: JSON.parse(JSON.stringify(settings.profiles ?? {})),
     steers: {
       slots: { ...(settings.slots ?? {}) },
-      prepare: [...(settings.prepare ?? [])],
-      initialActive: settings.initialActive,
       priority: [...(settings.steerPriority === undefined ? derived.steerPriority : settings.steerPriority)],
     },
     ...(legacy?.slots && legacy.profiles ? {
@@ -294,9 +202,7 @@ export function validateFactorySettings(values: FactorySettingsValues): string[]
   errors.push(...validateQuotaSettings(values));
   errors.push(...validateHostSettings(values));
   const profiles = values.profiles ?? {};
-  if (typeof profiles !== "object" || !Object.keys(profiles).length) {
-    errors.push("profiles must define at least one profile");
-  }
+
   for (const [name, raw] of Object.entries(profiles)) {
     const profile = (raw ?? {}) as Partial<FactoryProfileValue>;
     if (typeof profile.provider !== "string" || !profile.provider) {
@@ -322,22 +228,9 @@ export function validateFactorySettings(values: FactorySettingsValues): string[]
     if (!/^[A-Z]$/.test(slot)) errors.push(`slot ${JSON.stringify(slot)} must be a single capital letter`);
     if (!profiles[profile]) errors.push(`slot ${slot} references unknown profile ${JSON.stringify(profile)}`);
   }
-  const prepare = values.prepare ?? [];
-  if (!Array.isArray(prepare)) {
-    errors.push("prepare must list at least one slot");
-  } else {
-    if (!hasRolePriorities && !prepare.length) errors.push("prepare must list at least one slot");
-    for (const slot of prepare) {
-      if (!slots[slot]) errors.push(`prepare references unknown slot ${JSON.stringify(slot)}`);
-    }
-    if (new Set(prepare).size !== prepare.length) errors.push("prepare contains duplicates");
-    if ((!hasRolePriorities || (prepare.length > 0 && Boolean(values.initialActive))) && !prepare.includes(values.initialActive)) {
-      errors.push("initialActive must be one of prepare");
-    }
-  }
   const priority = values.workerPriority ?? [];
-  if (!Array.isArray(priority) || !priority.length) {
-    errors.push("workerPriority must list at least one profile");
+  if (!Array.isArray(priority)) {
+    errors.push("workerPriority must be a list of profiles");
   } else {
     for (const name of priority) {
       if (!profiles[name]) errors.push(`workerPriority references unknown profile ${JSON.stringify(name)}`);
@@ -374,84 +267,19 @@ export function validateFactorySettings(values: FactorySettingsValues): string[]
   if (values.noSuitableSteer !== undefined && !["create", "offer", "wait"].includes(values.noSuitableSteer)) {
     errors.push("noSuitableSteer must be create, offer, or wait");
   }
+  const advisorIds = new Set(profilePriority(values, "advisorPriority").flatMap((ref) => "id" in ref ? [ref.id] : []));
+  for (const key of ["steerPriority", "workerPriority", "advisorPriority"] as const) {
+    const refs = profilePriority(values, key);
+    if (new Set(refs.map((ref) => JSON.stringify(ref))).size !== refs.length) errors.push(`${key} contains duplicates`);
+    if (key !== "advisorPriority" && refs.some((ref) => "id" in ref && advisorIds.has(ref.id))) {
+      errors.push("Advisor profiles cannot also be used for steers or workers");
+    }
+  }
   if (values.steerPriority === undefined) {
     const isAdvisorSlot = (slot: string) => profiles[slots[slot]]?.advisor === true;
     if (Object.keys(slots).length && Object.keys(slots).every(isAdvisorSlot)) {
       errors.push("at least one steer slot needs a non-advisor profile");
     }
-    if (slots[values.initialActive] && isAdvisorSlot(values.initialActive)) {
-      errors.push(`initialActive ${values.initialActive} is an advisor slot; pick a coordinating steer`);
-    }
   }
   return errors;
-}
-
-/**
- * Same catalog check the CLI runs: every used profile must be startable.
- * Matches on provider/model/thinking/mode plus known provider exceptions.
- */
-export function validateProfilesAgainstCatalogLocal(
-  profiles: Record<string, FactoryProfileValue>,
-  providerEntries: ProviderEntry[],
-  profileNames: string[],
-  knownLimits: KnownLimit[] = [],
-): Record<string, string[]> {
-  const byProvider = new Map((providerEntries ?? []).map((entry) => [entry.provider, entry]));
-  const problems: Record<string, string[]> = {};
-  for (const name of profileNames) {
-    const profile = profiles[name];
-    if (!profile) {
-      problems[name] = [`unknown profile ${JSON.stringify(name)}`];
-      continue;
-    }
-    const issues: string[] = [];
-    const entry = byProvider.get(profile.provider);
-    if (!entry) {
-      issues.push(`provider "${profile.provider}" is not configured in Paseo`);
-    } else if (!entry.enabled || entry.status !== "ready") {
-      issues.push(`provider "${profile.provider}" is ${entry.enabled ? entry.status : "disabled"}`);
-    } else {
-      const model = (entry.models ?? []).find((m) => m.id === profile.model);
-      if (!model) {
-        issues.push(`model "${profile.model}" is not offered by ${profile.provider}`);
-      } else if (profile.thinking) {
-        const options = (model.thinkingOptions ?? []).map((t) => t.id);
-        if (!options.includes(profile.thinking)) {
-          issues.push(
-            `thinking "${profile.thinking}" is not available for ${profile.model} (available: ${options.join(", ") || "none"})`,
-          );
-        }
-      }
-      for (const rule of KNOWN_UNSUPPORTED) {
-        if (
-          rule.provider === profile.provider &&
-          new RegExp(rule.modelPattern).test(profile.model) &&
-          profile[rule.field]
-        ) {
-          issues.push(rule.reason);
-        }
-      }
-      for (const rule of knownLimits) {
-        if (rule.provider !== profile.provider) continue;
-        const value = profile[rule.field];
-        if (!value) continue;
-        if (rule.model !== undefined && profile.model !== rule.model) continue;
-        if (rule.modelPattern) {
-          try {
-            if (!new RegExp(rule.modelPattern).test(profile.model)) continue;
-          } catch {
-            continue;
-          }
-        }
-        issues.push(rule.reason);
-      }
-      if (profile.mode && !(entry.modes ?? []).some((m) => m.id === profile.mode)) {
-        issues.push(
-          `mode "${profile.mode}" is not available for ${profile.provider} (available: ${(entry.modes ?? []).map((m) => m.id).join(", ")})`,
-        );
-      }
-    }
-    if (issues.length) problems[name] = issues;
-  }
-  return problems;
 }

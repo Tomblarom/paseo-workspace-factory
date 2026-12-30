@@ -12,7 +12,6 @@ register('./ts-resolve-hooks.mjs', import.meta.url);
 
 const contribute = (await import('../index.server.ts')).default;
 const { factoryConfigSettings } = await import('../shared/settings.ts');
-const { settingsFromConfig } = await import('../shared/settings-validate.ts');
 const {
   ADVISOR_ROLE_PROMPT,
   ROLE_RULES_ID,
@@ -40,7 +39,11 @@ function setup(t) {
   t.after(() => rmSync(pluginDir, { recursive: true, force: true }));
   const hooks = new Map();
   const hostValues = {
-    ...settingsFromConfig(CONFIG, factoryConfigSettings.schema.parse({})),
+    ...factoryConfigSettings.schema.parse({
+      profiles: CONFIG.profiles,
+      slots: CONFIG.steers.slots,
+      workerPriority: CONFIG.workers.priority,
+    }),
     githubOwner: 'TestOwner',
     checkoutRoot: '/tmp/wsf-test',
   };

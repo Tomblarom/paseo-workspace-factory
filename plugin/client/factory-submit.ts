@@ -1,4 +1,3 @@
-import { settingsRpc } from "@getpaseo/plugin";
 import type { PluginAgentCommandContext } from "@getpaseo/plugin/client";
 import {
   factoryApply,
@@ -9,7 +8,6 @@ import {
   factoryFreshPreview,
   factoryModelsCatalog,
   factoryModelsList,
-  factoryModelsSet,
   factoryPlan,
   factoryQuota,
   factoryResume,
@@ -23,7 +21,7 @@ import {
   factoryWorkers,
 } from "../shared/factory.js";
 import { factoryHelp, parseFactoryArgs } from "../shared/factory-args.js";
-import { formatModelChange, formatModelList } from "../shared/models-format.js";
+import { formatModelList } from "../shared/models-format.js";
 import type { FactoryResultStore } from "./factory-store.js";
 
 interface SubmitContext {
@@ -72,7 +70,7 @@ export async function submitFactoryCommand(
     setFactoryResult({ kind: "info", at, text: factoryHelp(parsed.topic) });
     return pill("Help");
   }
-  if (parsed.command === "worker" || parsed.command === "steer" || parsed.command === "model") {
+  if (parsed.command === "worker" || parsed.command === "steer") {
     return submitModels(parsed, ctx, at);
   }
   if (parsed.command === "steerAdd") {
@@ -92,12 +90,15 @@ export async function submitFactoryCommand(
       setFactoryResult({ kind: "info", at, text: preview.text });
       return pill("Steer add");
     }
+    const selected = preview.profileId && (inputs.profile || (inputs.spec && !inputs.spec.includes("/")))
+      ? { ...inputs, spec: undefined, profile: preview.profileId }
+      : inputs;
     // Confirm creation in the workspace resolved by the preview.
     setFactoryResult({
       kind: "steerAddPreview",
       workspaceId: preview.workspaceId,
       at,
-      inputs,
+      inputs: selected,
       preview,
     });
     return PANEL;
@@ -264,50 +265,22 @@ export async function submitFactoryCommand(
 }
 
 async function submitModels(
-  parsed: Extract<ReturnType<typeof parseFactoryArgs>, { command: "worker" | "steer" | "model" }>,
+  parsed: Extract<ReturnType<typeof parseFactoryArgs>, { command: "worker" | "steer" }>,
   ctx: SubmitContext,
   at: string,
 ): Promise<FactorySubmitOutcome> {
   const { setFactoryResult } = ctx;
-  if (parsed.command !== "model" && parsed.action === "list") {
+  if (parsed.action === "list") {
     const list = await ctx.rpc(factoryModelsList, {});
     const text = formatModelList(parsed.command, list as any);
     setFactoryResult({ kind: "info", at, text });
     return pill(parsed.command === "worker" ? "Worker models" : "Steer priorities");
   }
-  if (parsed.command === "worker" && parsed.action === "pick") {
-    const pick = await ctx.rpc(
-      factoryWorkerPick,
-      parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId },
-    );
-    setFactoryResult({ kind: "info", at, text: pick.text });
-    return pill("Worker pick");
-  }
-  const input =
-    parsed.command === "model"
-      ? { action: parsed.flag, spec: parsed.spec, on: parsed.on }
-      : parsed.action === "rm"
-        ? { action: `${parsed.command}-rm` as const, n: parsed.n }
-        : {
-            action: `${parsed.command}-set` as const,
-            n: parsed.n,
-            spec: parsed.spec,
-            ...(parsed.thinking !== undefined ? { thinking: parsed.thinking } : {}),
-            ...(parsed.mode !== undefined ? { mode: parsed.mode } : {}),
-            ...(parsed.profile !== undefined ? { profile: parsed.profile } : {}),
-          };
-  const change = await ctx.rpc(factoryModelsSet, input);
-  if (!parsed.dryRun) {
-    // The server cannot write host settings; save through the settings RPC,
-    // guarded by the revision the plan was made at.
-    const saved = await ctx.rpc(settingsRpc("factory-config").write, {
-      revision: change.revision,
-      values: change.values as any,
-    });
-    if (saved.status !== "saved") {
-      throw new Error(`Not saved: ${saved.error}. Run the command again.`);
-    }
-  }
-  setFactoryResult({ kind: "info", at, text: formatModelChange(change as any, !parsed.dryRun) });
-  return pill("Models");
+  const pick = await ctx.rpc(
+    factoryWorkerPick,
+    { ...(parsed.repo ? { repo: parsed.repo } : { workspaceId: ctx.workspaceId }),
+      ...(parsed.profile ? { profile: parsed.profile } : {}) },
+  );
+  setFactoryResult({ kind: "info", at, text: pick.text });
+  return pill("Worker pick");
 }

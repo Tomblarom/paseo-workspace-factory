@@ -1,9 +1,13 @@
+import type { PluginHandlerContext } from "@getpaseo/plugin/server";
+import { providerFamily } from "../shared/quota-engine.mjs";
+import { nativeProfileProblem, type NativeProfile } from "../shared/native-profiles.js";
 import { validateConfig } from "./core/config.mjs";
 import { configureRuntime } from "./core/runtime.mjs";
 import type { PromptOptionsReader } from "./prompt-settings.js";
 import {
   configFromSettings,
   missingHostSettings,
+  profilePriority,
   validateFactorySettings,
   type FactorySettingsValues,
 } from "../shared/settings-validate.js";
@@ -26,6 +30,7 @@ function hostFieldLabel(field: string): string {
 export function createConfigLoader(
   hostSettings: HostSettingsReader | null,
   loadPromptOptions: PromptOptionsReader = async () => ({ findingsInPrompts: true, factoryRoot: null, pluginDir: null }),
+  paseo?: Pick<PluginHandlerContext["paseo"], "config">,
 ) {
   async function loadEffectiveConfig(observed?: HostSettingsState): Promise<any> {
     if (!hostSettings) {
@@ -54,6 +59,7 @@ export function createConfigLoader(
     if (configErrors.length) {
       throw new Error(`Factory settings do not provide a complete config:\n- ${configErrors.join("\n- ")}`);
     }
+    if (paseo) applyNativeProfiles(config, values, (await paseo.config.get()).config.agentProfiles ?? []);
     configureRuntime(config);
     return config;
   }
@@ -62,3 +68,59 @@ export function createConfigLoader(
 }
 
 export type ConfigLoader = ReturnType<typeof createConfigLoader>;
+
+/** Layer current Paseo launch settings over the saved references. Legacy keys remain stable. */
+export function applyNativeProfiles(config: any, values: FactorySettingsValues, native: NativeProfile[]) {
+  const roleKeys = ["steerPriority", "workerPriority", "advisorPriority"] as const;
+  const refs = {
+    steerPriority: profilePriority({ ...values, steerPriority: config.steers.priority }, "steerPriority"),
+    workerPriority: profilePriority(values, "workerPriority"),
+    advisorPriority: profilePriority({ ...values, advisorPriority: config.advisors.priority }, "advisorPriority"),
+  };
+  const byId = new Map(native.map((profile) => [profile.id, profile]));
+  const advisorIds = new Set(refs.advisorPriority.flatMap((ref) => "id" in ref ? [ref.id] : []));
+  const sensitiveIds = new Set(values.sensitiveProfileIds);
+  const legacyProfileKeys = new Set([
+    ...roleKeys.flatMap((role) => refs[role].flatMap((ref) => "legacy" in ref ? [ref.legacy] : [])),
+    ...Object.values(values.slots ?? {}),
+  ]);
+  const ids = new Set([
+    ...byId.keys(),
+    ...roleKeys.flatMap((role) => refs[role].flatMap((ref) => "id" in ref ? [ref.id] : [])),
+  ]);
+  config.nativeProfileIds = Object.create(null);
+  config.profileNames = Object.create(null);
+  config.nativeProfileProblems = Object.create(null);
+  config.legacyProfileKeys = legacyProfileKeys;
+  for (const id of ids) {
+    // All native keys have a namespace, even when a legacy profile has the same ID or name.
+    let key = `paseo:${encodeURIComponent(id)}`;
+    while (Object.hasOwn(config.profiles, key)) key = `paseo:${key}`;
+    const profile = byId.get(id);
+    config.nativeProfileIds[id] = key;
+    config.profileNames[key] = profile?.name?.trim() ? profile.name : id;
+    const problem = nativeProfileProblem(profile);
+    if (!profile || problem) {
+      config.nativeProfileProblems[key] = `${problem} (ID ${id})`;
+      continue;
+    }
+    config.profiles[key] = {
+      provider: profile.provider,
+      model: profile.model,
+      mode: profile.modeId ?? null,
+      thinking: profile.thinkingOptionId ?? null,
+      ...(profile.systemPrompt ? { systemPrompt: profile.systemPrompt } : {}),
+      ...(profile.options || profile.featureValues ? { options: { ...profile.featureValues, ...profile.options } } : {}),
+      nativeId: id,
+      advisor: advisorIds.has(id),
+      sensitive: sensitiveIds.has(id) || providerFamily(profile.provider) === "muse",
+    };
+  }
+  const priority = (role: typeof roleKeys[number]) => refs[role]
+    .map((ref) => "id" in ref ? config.nativeProfileIds[ref.id] : ref.legacy);
+  config.steers.priority = priority("steerPriority");
+  config.advisors.priority = priority("advisorPriority");
+  config.workers.priority = priority("workerPriority");
+  config.workers.defaultProfile = config.workers.priority[0];
+  return config;
+}

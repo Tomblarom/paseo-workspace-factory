@@ -1,4 +1,5 @@
 // Preview and receipt-backed creation for a standby steer in an enrolled workspace.
+import { profileKey, profileLabel } from './profile-reference.mjs';
 import { LABEL, parentOf } from './paseo.mjs';
 import { resolveScopeHolders, steerTitleSlot } from './discovery.mjs';
 import { buildCandidate, flagValue, parseProviderModel, projectPermissionMode, resolveSteerAdd, usedProfilesByLiveSteers } from './models.mjs';
@@ -88,6 +89,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
   let selectionConfig = config;
   let name = specText || (profileOption ? String(profileOption).trim() : null);
   let liveProviderPrivacy = false;
+  if (name && !specText.includes("/")) name = profileKey(config, name);
 
   if (specText.includes('/')) {
     const { provider, model } = parseProviderModel(specText);
@@ -98,7 +100,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
     if (existing?.provider !== provider) delete built.sensitive;
     liveProviderPrivacy = !profileOption || existing?.provider !== provider;
     if (!existing || modelKeyWithTags(existing) !== modelKeyWithTags(built)) {
-      const match = Object.entries(config.profiles ?? {}).find(([, profile]) => modelKeyWithTags(profile) === modelKeyWithTags(built));
+      const match = Object.entries(config.profiles ?? {}).find(([, profile]) => !profile.nativeId && modelKeyWithTags(profile) === modelKeyWithTags(built));
       if (match) {
         name = match[0];
         notes.push(`Using matching profile "${name}" for this creation`);
@@ -114,19 +116,22 @@ function buildPlan(config, providerEntries, agents, members, target, {
   });
   if (!profile) {
     return {
-      slot: target, advisorSlot, profile: null, profileName: null, skipped, zerosubAccount: null,
+      slot: target, advisorSlot, profile: null, profileName: null,
+      skipped: skipped.map((entry) => ({ ...entry, name: profileLabel(config, entry.name) })), zerosubAccount: null,
       earliestReset,
       summary: `steer add ${target}: blocked (no startable profile)`, notes, warnings, op: null, fingerprintInput: null,
     };
   }
-  const profileName = profile.name;
+  const profileName = profileLabel(config, profile.name);
   if (advisorSlot) notes.push(`Steer ${target} uses advisor profile "${profileName}" (advisor, never active)`);
   const effective = { provider: profile.provider, model: profile.model,
     thinking: (thinking === undefined ? profile.thinking : flagValue(thinking)) ?? null,
-    mode: (mode === undefined ? profile.mode ?? projectPermissionMode(projectHolder, profile.provider) : flagValue(mode)) ?? null };
+    mode: (mode === undefined ? profile.mode ?? (!profile.nativeId ? projectPermissionMode(projectHolder, profile.provider) : null) : flagValue(mode)) ?? null,
+    ...(profile.options ? { options: profile.options } : {}),
+    ...(profile.systemPrompt ? { systemPrompt: profile.systemPrompt } : {}) };
   if (effective.thinking !== (profile.thinking ?? null) || effective.mode !== (profile.mode ?? null)) {
-    const overridden = { ...selectionConfig, profiles: { ...selectionConfig.profiles, [profileName]: { ...profile, ...effective } } };
-    const problems = validateProfilesAgainstCatalog(overridden, providerEntries, [profileName])[profileName];
+    const overridden = { ...selectionConfig, profiles: { ...selectionConfig.profiles, [profile.name]: { ...profile, ...effective } } };
+    const problems = validateProfilesAgainstCatalog(overridden, providerEntries, [profile.name])[profile.name];
     if (problems?.length) throw new Error(`Invalid steer model settings: ${problems.join('; ')}`);
   }
   const generation = creationId ?? generationFor(agents, workspaceId, target);
@@ -148,12 +153,12 @@ function buildPlan(config, providerEntries, agents, members, target, {
     + (effective.mode ? ` mode ${effective.mode}` : '');
   const fingerprintInput = {
     kind: 'factory.steer.add', scope: effectiveScope, repo: effectiveRepo, workspaceId,
-    slot: target, profile: profileName, ...effective, advisor: advisorSlot,
+    slot: target, profile: profile.name, ...effective, advisor: advisorSlot,
     generation, epoch, settingsRevision,
     ...(profile.accountId ? { account: profile.accountId } : {}),
   };
   return {
-    slot: target, advisorSlot, profile: { ...profile, ...effective }, profileName, skipped, zerosubAccount, earliestReset,
+    slot: target, advisorSlot, profile: { ...profile, ...effective }, profileName, skipped: skipped.map((entry) => ({ ...entry, name: profileLabel(config, entry.name) })), zerosubAccount, earliestReset,
     summary: `Create Steer ${target} with "${profileName}" (${detail}).`, notes, warnings, op, fingerprintInput,
   };
 }
@@ -280,6 +285,7 @@ function finishApplied(plan, agentId, reused, account) {
   return {
     scope: plan.fingerprintInput.scope ?? plan.fingerprintInput.repo,
     slot: plan.slot, agentId, profile: plan.profileName,
+    ...(plan.profile.nativeId ? { profileId: plan.profile.nativeId } : {}),
     provider: plan.profile.provider, model: plan.profile.model,
     account, applied: true, reused, text,
   };

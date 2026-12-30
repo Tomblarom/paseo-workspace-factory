@@ -447,29 +447,6 @@ export const factoryModelsList = defineRpc({
   }),
 });
 
-// Plans one change on the effective config. The server cannot write the host
-// settings document, so it returns the new document and the revision it read;
-// the client saves it with the settings RPC (the same path as the settings page).
-export const factoryModelsSet = defineRpc({
-  name: "factory.models.set",
-  input: z.object({
-    action: z.enum(["worker-set", "worker-rm", "advisor", "sensitive"]),
-    n: z.string().min(1).optional(),
-    spec: z.string().min(1).optional(),
-    thinking: z.string().optional(),
-    mode: z.string().optional(),
-    profile: z.string().min(1).optional(),
-    on: z.boolean().optional(),
-  }),
-  output: z.looseObject({
-    summary: z.string(),
-    notes: z.array(z.string()),
-    warnings: z.array(z.string()),
-    revision: z.string(),
-    values: z.unknown(),
-  }),
-});
-
 // Live provider catalog, rendered like the CLI `models` command.
 export const factoryModelsCatalog = defineRpc({
   name: "factory.models.catalog",
@@ -503,11 +480,13 @@ export const factoryWorkerPick = defineRpc({
     workspaceId: z.string().min(1).optional(),
     agentId: z.string().min(1).optional(),
     cwd: z.string().min(1).optional(),
+    profile: z.string().min(1).optional(),
     failed: z.string().min(1).optional(),
     reason: z.string().min(1).optional(),
   }),
   output: z.looseObject({
     profile: z.string(),
+    profileId: z.string().optional(),
     provider: z.string(),
     model: z.string(),
     thinking: z.string().nullable(),
@@ -563,6 +542,7 @@ export const factoryWorkerStart = defineRpc({
     workspaceId: z.string(),
     parentId: z.string(),
     profile: z.string(),
+    profileId: z.string().optional(),
     provider: z.string(),
     accountId: z.string().nullable(),
     agentId: z.string().optional(),
@@ -800,6 +780,7 @@ export const factorySteerAddPreview = defineRpc({
     workspaceId: z.string(),
     slot: z.string(),
     profile: z.string().nullable(),
+    profileId: z.string().optional(),
     provider: z.string().nullable(),
     model: z.string().nullable(),
     advisor: z.boolean(),
@@ -826,6 +807,7 @@ export const factorySteerAdd = defineRpc({
     slot: z.string(),
     agentId: z.string(),
     profile: z.string(),
+    profileId: z.string().optional(),
     provider: z.string(),
     model: z.string(),
     account: z.string().nullable(),

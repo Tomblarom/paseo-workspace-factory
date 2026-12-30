@@ -34,7 +34,7 @@ import {
   startWorkerRpc,
   writeCheckpointRpc,
 } from "./server/handlers.js";
-import { listModels, setModels } from "./server/models-rpc.js";
+import { listModels } from "./server/models-rpc.js";
 import {
   readCleanupSettings,
   startCleanupTimer,
@@ -80,7 +80,6 @@ import {
   factoryHistoryOpen,
   factoryModelsCatalog,
   factoryModelsList,
-  factoryModelsSet,
   factoryPlan,
   factoryQuota,
   factoryResume,
@@ -120,7 +119,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   const steerMenuSettings = server.registerSettings(factorySteerMenuSettings);
   const displaySettings = server.registerSettings(factoryDisplaySettings);
   const metricsSettings = server.registerSettings(factoryMetricsSettings);
-  const loader = createConfigLoader(hostSettings, registerPromptSettings(server, displaySettings));
+  const loader = createConfigLoader(hostSettings, registerPromptSettings(server, displaySettings), paseo);
   const readSettings = () => readCleanupSettings(cleanupSettings);
   const readSupervision = () => readSupervisionSettings(supervisionSettings);
   const isFactoryPaused = async () => {
@@ -219,7 +218,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   server.handle(factoryAssignConfirm, (input, ctx) => confirmAssign(input, ctx, loader));
   server.handle(factoryAssign, (input, ctx) => applyAssign(input, ctx, loader));
   server.handle(factoryModelsList, (input, ctx) => listModels(input, ctx, loader, hostSettings));
-  server.handle(factoryModelsSet, (input, ctx) => setModels(input, ctx, loader, hostSettings));
   server.handle(factorySteerAddPreview, (input, ctx) => previewSteerAdd(input, ctx, loader, hostSettings));
   server.handle(factorySteerAdd, (input, ctx) => applySteerAddRpc(input, ctx, loader, hostSettings));
   server.handle(factorySteerBrief, (input, ctx) => deliverSteerBriefRpc(input, ctx, delivery));

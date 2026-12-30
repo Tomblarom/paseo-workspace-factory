@@ -1,3 +1,4 @@
+import { profileKey, profileLabel } from "./core/profile-reference.mjs";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -828,7 +829,14 @@ export async function getPlan(
     };
     storeAuthorization(runtime().planDir, createAuthorization(plans, config, authOptions), config);
   }
-  return { hash, plans };
+  return { hash, plans: plans.map((plan: any) => ({
+    ...plan,
+    ops: plan.ops.map((op: any) => {
+      if (op.kind !== "paseo.agent.create" || !op.params.config) return op;
+      const { systemPrompt, options, ...config } = op.params.config;
+      return { ...op, params: { ...op.params, config } };
+    }),
+  })) };
 }
 
 function checkedSlot(raw: string, what: string): string {
@@ -1474,7 +1482,7 @@ async function liveWorkerModelLine(config: any, discovery: any, source: QuotaDis
 async function resolveWorkerSelection(
   paseo: any,
   loader: ConfigLoader,
-  request: { repo?: string; workspaceId?: string; agentId?: string; cwd?: string; failed?: string; reason?: string }
+  request: { repo?: string; workspaceId?: string; agentId?: string; cwd?: string; failed?: string; reason?: string; profile?: string }
     | { exactWorkspaceId: string },
   extra?: ZerosubHandlerExtra,
 ) {
@@ -1534,7 +1542,8 @@ async function resolveWorkerSelection(
   let profileHealth = readProfileHealth((exactScope?.workspace ?? discovery?.mainWorkspace)?.metadata);
   if (input.failed !== undefined) {
     if (!scopeAddress) throw new Error("worker pick --failed needs a scope so the failure can be recorded");
-    const failed = config.profiles?.[input.failed];
+    const key = profileKey(config, input.failed);
+    const failed = config.profiles?.[key];
     if (!failed) throw new Error(`Unknown profile "${input.failed}"`);
     if (!discovery?.mainWorkspace) {
       throw new Error("worker pick --failed needs a factory main workspace with worker state");
@@ -1542,7 +1551,7 @@ async function resolveWorkerSelection(
     const record: any = await (storeProfileFailure as any)({
       client: paseo,
       workspaceId: discovery.mainWorkspace.id,
-      profile: { ...failed, name: input.failed },
+      profile: { ...failed, name: key },
       text: input.reason,
     });
     profileHealth = { ...(profileHealth ?? {}), [record.profile]: record };
@@ -1551,10 +1560,12 @@ async function resolveWorkerSelection(
   const nowMs = Date.now();
   const exclusions = new Map<number, string>();
   const options = { ...workerQuotaOptions(zerosub, quotaSampleMinutes), repoPublic, profileHealth, now: nowMs };
-  const selection: any = (resolveWorkerPick as any)(config, entries, {
-    ...options,
-    ...(exactScope ? { onSkip: (index: number, code: string) => exclusions.set(index, code) } : {}),
-  });
+  const selection: any = input.profile
+    ? (resolveProfile as any)(config, entries, [profileKey(config, input.profile)], options)
+    : (resolveWorkerPick as any)(config, entries, {
+      ...options,
+      ...(exactScope ? { onSkip: (index: number, code: string) => exclusions.set(index, code) } : {}),
+    });
   return { config, snapshot, discovery, scope, entries, repoPublic, selection, zerosub, nowMs, exclusions, options };
 }
 
@@ -1588,7 +1599,7 @@ export async function pickWorker(
   const { profile, skipped, zerosubAccount } = selection;
   if (!profile) {
     const tried = skipped.length
-      ? skipped.map((s: any) => `"${s.name}" (${s.reason})`).join("; ")
+      ? skipped.map((s: any) => `"${profileLabel(config, s.name)}" (${s.reason})`).join("; ")
       : "no worker profiles configured";
     throw new Error(`No startable worker profile (tried ${tried})`);
   }
@@ -1597,13 +1608,16 @@ export async function pickWorker(
   const state = status?.state;
   const active = activeScopeHolder(liveSlotHolders(status?.steers ?? [], state?.activeSteer), state);
   const flags = (paseoRunFlags as any)(profile, active && scope?.id ? { scope: scope.id, slot: state.activeSteer } : {});
+  const label = profileLabel(config, profile.name);
   const text = [
-    `Worker pick: "${profile.name}" (${profile.provider}/${profile.model})${sensitive ? " [sensitive: give only sanitized technical tasks]" : ""}${zerosubAccount ? ` [quota candidate ${zerosubAccount}]` : ""}`,
+    `Worker pick: "${label}" (${profile.provider}/${profile.model})${sensitive ? " [sensitive: give only sanitized technical tasks]" : ""}${zerosubAccount ? ` [quota candidate ${zerosubAccount}]` : ""}`,
     `paseo run ${flags}`,
-    ...skipped.map((s: any) => `skipped "${s.name}": ${s.reason}`),
+    ...(profile.systemPrompt || profile.options ? ["Use paseo-factory worker start to apply the complete profile."] : []),
+    ...skipped.map((s: any) => `skipped "${profileLabel(config, s.name)}": ${s.reason}`),
   ].join("\n");
   return {
-    profile: profile.name,
+    profile: label,
+    ...(profile.nativeId ? { profileId: profile.nativeId } : {}),
     provider: profile.provider,
     model: profile.model,
     thinking: profile.thinking ?? null,
@@ -1611,7 +1625,7 @@ export async function pickWorker(
     sensitive,
     zerosubAccount: zerosubAccount ?? null,
     flags,
-    skipped,
+    skipped: skipped.map((entry: any) => ({ ...entry, name: profileLabel(config, entry.name) })),
     repoPublic,
     text,
   };
@@ -1625,17 +1639,17 @@ export async function listWorkersModels(
 ): Promise<any> {
   const { config, entries, repoPublic, selection, options } = await resolveWorkerSelection(paseo, loader, input, extra);
   const rows: any[] = (workerListRows as any)(config, entries, selection, options);
-  const priority: string[] = (workerPriority as any)(config);
-  const lines = [`Worker priority (default "${config.workers?.defaultProfile ?? "-"}", → currently picked):`];
+  const priority: string[] = (workerPriority as any)(config).map((key: string) => profileLabel(config, key));
+  const lines = [`Worker priority (default "${priority[0] ?? "-"}", → currently picked):`];
   for (const row of rows) {
     const tags = `${row.advisor ? " [advisor]" : ""}${row.sensitive ? " [sensitive]" : ""}`;
     lines.push(`${row.chosen ? "→" : " "} ${row.position}. ${row.profile}${tags} ${row.startable ? "✓" : "✗"} ${row.provider}/${row.model}${row.startable ? "" : ` (${row.issues.join("; ")})`}`);
   }
   if (!rows.length) lines.push("(no worker profiles configured)");
   return {
-    defaultProfile: config.workers?.defaultProfile ?? null,
+    defaultProfile: priority[0] ?? null,
     priority,
-    chosen: selection.profile?.name ?? null,
+    chosen: selection.profile ? profileLabel(config, selection.profile.name) : null,
     repoPublic,
     entries: rows,
     text: lines.join("\n"),
@@ -1655,36 +1669,41 @@ export async function startWorkerRpc(
 ): Promise<any> {
   if (!input.task?.trim()) throw new Error("worker start needs --task <text>");
   if (!input.callerId?.trim()) throw new Error("Run worker start from the active steer");
+  if (input.profile && input.spec) throw new Error("Use either --model or --profile");
   const { config, discovery, selection: defaultSelection, entries, options } = await resolveWorkerSelection(paseo, loader, input, extra);
   if (!discovery) throw new Error("worker start needs a Factory scope");
-  if (input.profile && input.spec) throw new Error("Use either --model or --profile");
   const status = (steerStatus as any)(discovery, { config });
-  const base = input.profile ? config.profiles?.[input.profile] : defaultSelection.profile;
+  const key = input.profile ? profileKey(config, input.profile) : defaultSelection.profile?.name;
+  const base = input.profile ? config.profiles?.[key] : defaultSelection.profile;
   const target = input.spec ? parseProviderModel(input.spec) : base;
   const mode = input.mode === undefined
-    ? (input.spec ? undefined : base?.mode ?? undefined) ?? projectPermissionMode(projectModeHolder(discovery, status), target?.provider)
+    ? (input.spec ? undefined : base?.mode ?? undefined) ?? (!input.spec && base?.nativeId ? undefined : projectPermissionMode(projectModeHolder(discovery, status), target?.provider))
     : flagValue(input.mode);
   const overridden = target && (input.spec || input.thinking !== undefined || mode !== undefined && mode !== base?.mode);
-  const name = input.spec ?? input.profile ?? base?.name;
+  const name = input.spec ?? key;
   const selection = overridden
     ? (resolveProfile as any)({
       ...config, profiles: { ...config.profiles, [name]: {
-        ...(buildCandidate as any)(input.spec ? null : base, target.provider, target.model, flagValue(input.thinking), mode, { providerEntries: entries }),
+        ...(!input.spec && base?.nativeId ? {
+          ...base,
+          thinking: input.thinking === undefined ? base.thinking : flagValue(input.thinking),
+          mode: input.mode === undefined ? base.mode : mode,
+        } : (buildCandidate as any)(input.spec ? null : base, target.provider, target.model, flagValue(input.thinking), mode, { providerEntries: entries })),
         ...(!input.spec && base?.options ? { options: base.options } : {}),
       } },
     }, entries, [name], { ...options, role: "worker", liveProviderPrivacy: Boolean(input.spec) })
-    : input.profile ? (resolveProfile as any)(config, entries, [input.profile], { ...options, role: "worker" }) : defaultSelection;
+    : defaultSelection;
   const { profile, skipped, zerosubAccount } = selection;
   if (!profile) {
     const tried = skipped.length
-      ? skipped.map((s: any) => `"${s.name}" (${s.reason})`).join("; ")
+      ? skipped.map((s: any) => `"${profileLabel(config, s.name)}" (${s.reason})`).join("; ")
       : "no worker profiles configured";
     throw new Error(`No startable worker profile (tried ${tried})`);
   }
   const result: any = await (startScopedWorker as any)({
     client: paseo,
     status,
-    bindRoute: Boolean(overridden),
+    bindRoute: Boolean(overridden || profile.nativeId),
     callerId: input.callerId,
     aliases: (discoveryScopeAliases as any)(discovery),
     profile,
@@ -1699,7 +1718,16 @@ export async function startWorkerRpc(
   const text = result.agentId
     ? `Started worker ${result.agentId} (${result.provider}) in ${result.scope}`
     : `Dry-run: worker in ${result.scope} (${result.provider}${profile.thinking ? ` · thinking ${profile.thinking}` : ""}${profile.mode ? ` · mode ${profile.mode}` : ""})${result.accountId ? ` · quota candidate ${result.accountId}` : ""}; add --apply to start`;
-  return { ...result, text };
+  const skips = skipped.map((entry: any) => ({ ...entry, name: profileLabel(config, entry.name) }));
+  const unavailable = skipped.filter((entry: any) => config.nativeProfileProblems?.[entry.name])
+    .map((entry: any) => `Skipped "${profileLabel(config, entry.name)}": ${entry.reason}`);
+  return {
+    ...result,
+    profile: profileLabel(config, profile.name),
+    ...(profile.nativeId ? { profileId: profile.nativeId } : {}),
+    ...(skips.length ? { skipped: skips } : {}),
+    text: [text, ...unavailable].join("\n"),
+  };
 }
 
 export async function runDrain(
@@ -1938,6 +1966,7 @@ export async function previewSteerAdd(
     workspaceId,
     slot: plan.slot,
     profile: plan.profileName,
+    ...(plan.profile?.nativeId ? { profileId: plan.profile.nativeId } : {}),
     provider: plan.profile?.provider ?? null,
     model: plan.profile?.model ?? null,
     advisor: plan.advisorSlot === true,

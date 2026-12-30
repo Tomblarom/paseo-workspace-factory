@@ -7,8 +7,8 @@ import {
   providerIsSensitive, slotOrder, validateConfig, workerPriority,
 } from '../plugin/server/core/config.mjs';
 import {
-  formatWorkerModel, paseoRunFlags, planWorkerRemove,
-  planWorkerSet, resolveProfile, steerFallbackList,
+  formatWorkerModel, paseoRunFlags,
+  resolveProfile, steerFallbackList,
 } from '../plugin/server/core/models.mjs';
 import { defaultPickAddress } from '../plugin/server/core/scope.mjs';
 import { LABEL, METADATA_KEY } from '../plugin/server/core/paseo.mjs';
@@ -52,7 +52,7 @@ test('workers.priority entries are validated', () => {
   assert.ok(validateConfig(dup).some((e) => /workers\.priority lists "muse" twice/.test(e)));
   const empty = structuredClone(CONFIG);
   empty.workers.priority = [];
-  assert.ok(validateConfig(empty).some((e) => /workers\.priority must be a non-empty array/.test(e)));
+  assert.deepEqual(validateConfig({ ...empty, workers: { priority: [] } }), []);
   assert.deepEqual(validateConfig(CONFIG), []);
 });
 
@@ -158,51 +158,10 @@ test('paseoRunFlags and formatWorkerModel render the worker pick', () => {
   assert.equal(paseoRunFlags(profile), '--provider codex --model gpt-6.2-sol --thinking high --mode full-access');
   assert.equal(
     formatWorkerModel(CONFIG, profile),
-    'Worker model: codex/gpt-6.2-sol (mode full-access) - start workers with `paseo-factory worker pick`',
+    'Worker model: codex/gpt-6.2-sol (mode full-access, thinking high) - start workers with `paseo-factory worker pick`',
   );
   const { profile: sens } = resolveProfile(CONFIG, PROVIDERS, ['muse'], { role: 'worker', repoPublic: true });
   assert.match(formatWorkerModel(CONFIG, sens), /\[sensitive: give only sanitized technical tasks\]$/);
-});
-
-test('planWorkerSet inserts with slide and moves duplicates', () => {
-  const planned = planWorkerSet(CONFIG, PROVIDERS, { n: 1, spec: 'codex/gpt-6.2-sol', thinking: 'low', mode: 'auto', profile: 'sol-low' });
-  assert.deepEqual(planned.before, ['muse', 'agy', 'sol']);
-  assert.deepEqual(planned.after, ['sol-low', 'muse', 'agy', 'sol']);
-  assert.equal(planned.config.workers.defaultProfile, 'sol-low');
-  assert.match(planned.summary, /\[muse, agy, sol\] → \[sol-low, muse, agy, sol\]/);
-  const moved = planWorkerSet(CONFIG, PROVIDERS, { n: 1, spec: 'sol' });
-  assert.deepEqual(moved.after, ['sol', 'muse', 'agy'], 're-inserting moves the entry, every model appears once');
-  assert.ok(moved.notes.some((n) => /Moved "sol" to position 1/.test(n)));
-  const appended = planWorkerSet(CONFIG, PROVIDERS, { n: 9, spec: 'agy' });
-  assert.deepEqual(appended.after, ['muse', 'sol', 'agy']);
-  assert.equal(appended.position, 3);
-  assert.ok(appended.notes.some((n) => /past the end; appended/.test(n)));
-});
-
-test('planWorkerSet rejects advisor profiles, profile-flag mixes and bad positions', () => {
-  const config = structuredClone(CONFIG);
-  config.profiles.muse.advisor = true;
-  assert.throws(() => planWorkerSet(config, PROVIDERS, { n: 1, spec: 'muse' }), /tagged as advisor and cannot be used for workers/);
-  assert.throws(() => planWorkerSet(CONFIG, PROVIDERS, { n: 1, spec: 'sol', thinking: 'low' }), /takes no --thinking/);
-  assert.throws(() => planWorkerSet(CONFIG, PROVIDERS, { n: 1, spec: 'missing' }), /Unknown profile/);
-  assert.throws(() => planWorkerSet(CONFIG, PROVIDERS, { n: 0, spec: 'sol' }), /position ≥ 1/);
-  const broken = structuredClone(CONFIG);
-  broken.profiles.sol.model = 'nope';
-  const stored = planWorkerSet(broken, PROVIDERS, { n: 2, spec: 'sol' });
-  assert.match(stored.warnings.join('\n'), /not startable/);
-  assert.deepEqual(stored.after, ['muse', 'sol', 'agy']);
-});
-
-test('planWorkerRemove closes the gap and keeps one entry', () => {
-  const planned = planWorkerRemove(CONFIG, 2);
-  assert.equal(planned.removed, 'agy');
-  assert.deepEqual(planned.after, ['muse', 'sol']);
-  assert.equal(planned.config.workers.defaultProfile, 'muse');
-  assert.match(planned.summary, /\[muse, agy, sol\] → \[muse, sol\]/);
-  assert.throws(() => planWorkerRemove(CONFIG, 4), /position 1\.\.3/);
-  const single = structuredClone(CONFIG);
-  single.workers = { priority: ['muse'], defaultProfile: 'muse' };
-  assert.throws(() => planWorkerRemove(single, 1), /Cannot remove the last worker profile/);
 });
 
 test('defaultPickAddress derives the scope like resume: agent label, workspace, cwd', () => {

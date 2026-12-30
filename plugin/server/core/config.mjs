@@ -2,6 +2,7 @@
 // against the live provider catalog. The effective config is built from the
 // plugin settings only (see plugin/server/config.ts); there is no config file.
 // Presets select future models. Each live steer keeps its coordination role.
+import { profileLabel } from './profile-reference.mjs';
 import { isAbsolute } from 'node:path';
 import { KNOWN_UNSUPPORTED, knownUnsupportedReason } from '../../shared/defaults.mjs';
 import { profilePool } from './quota.mjs';
@@ -144,7 +145,7 @@ export function validateConfig(config) {
   }
 
   const profiles = config.profiles ?? {};
-  if (typeof profiles !== 'object' || !Object.keys(profiles).length) errors.push('profiles must define at least one profile');
+  if (typeof profiles !== 'object') errors.push('profiles must define at least one profile');
   for (const [name, profile] of Object.entries(profiles)) {
     for (const key of ['provider', 'model']) {
       if (typeof profile?.[key] !== 'string' || !profile[key]) errors.push(`profiles.${name}.${key} is required`);
@@ -269,8 +270,8 @@ export function validateConfig(config) {
   }
   if (config.workers?.priority !== undefined) {
     const priority = config.workers.priority;
-    if (!Array.isArray(priority) || !priority.length) {
-      errors.push('workers.priority must be a non-empty array of profile names');
+    if (!Array.isArray(priority)) {
+      errors.push('workers.priority must be an array of profile names');
     } else {
       const seen = new Set();
       for (const name of priority) {
@@ -316,7 +317,7 @@ export function configWarnings(config) {
   }
   for (const [name, profile] of Object.entries(profiles)) {
     if (profile?.advisor === true && isSensitiveProfile(config, name)) {
-      warnings.push(`profile "${name}" is both advisor and sensitive (advisors get sanitized context only)`);
+      warnings.push(`profile "${profileLabel(config, name)}" is both advisor and sensitive (advisors get sanitized context only)`);
     }
   }
   const priorities = config.steers?.priority;
@@ -345,6 +346,10 @@ export function validateProfilesAgainstCatalog(config, providerEntries, profileN
   const problems = {};
   for (const name of profileNames) {
     const profile = config.profiles[name];
+    if (!profile) {
+      problems[name] = [config.nativeProfileProblems?.[name] ?? `unknown profile "${name}"`];
+      continue;
+    }
     const issues = [];
     const entry = byProvider.get(profile.provider);
     if (!entry) issues.push(`provider "${profile.provider}" is not configured in Paseo`);
@@ -352,6 +357,7 @@ export function validateProfilesAgainstCatalog(config, providerEntries, profileN
     else {
       const model = (entry.models ?? []).find((m) => modelMatches(m.id, profile.model));
       if (!model) issues.push(`model "${profile.model}" is not offered by ${profile.provider}`);
+      else if (profile.nativeId && model.isSelectable === false) issues.push(`model "${profile.model}" is not selectable for new agents`);
       else if (profile.thinking) {
         const options = (model.thinkingOptions ?? []).map((t) => t.id);
         if (!options.includes(profile.thinking)) {

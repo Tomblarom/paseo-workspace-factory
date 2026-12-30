@@ -144,41 +144,20 @@ export const FACTORY_COMMANDS: Record<string, CommandHelp> = {
     examples: ["/factory resume", "/factory resume --brief"],
   },
   worker: {
-    usage:
-      "/factory worker list | pick [scope] | set <n> <profile|provider/model> [--thinking X] [--mode Y] [--profile name] [--dry-run] | rm <n> [--dry-run]",
-    summary: "Show or edit the prioritized list of worker models.",
-    details: [
-      "Position 1 is tried first; if its provider or model is unavailable, the next entry is used.",
-      "pick shows which profile a worker would start with now, plus the matching paseo run flags.",
-      "set inserts at position n and moves the rest down; a model that is already listed moves instead of repeating.",
-      "A model that is unavailable right now is saved with a warning. Advisor profiles cannot be workers.",
-      "The change is saved at once in the plugin settings (--dry-run only shows it).",
-    ],
-    examples: [
-      "/factory worker list",
-      "/factory worker pick",
-      "/factory worker set 1 claude/claude-sonnet-5-5",
-      "/factory worker rm 3",
-    ],
+    usage: "/factory worker list | pick [scope] [--profile <name|id>]",
+    summary: "Show worker profiles and check what can start.",
+    details: ["Set the priority in Factory settings. Pick shows the selected profile and its paseo run flags."],
+    examples: ["/factory worker list", "/factory worker pick"],
   },
   steer: {
     usage:
-      "/factory steer list | add [slot] [profile|provider/model] [--thinking X] [--mode Y] [--profile name] [--account <id>] [--dry-run]",
+      "/factory steer list | add [slot] [profile|provider/model] [--thinking X] [--mode Y] [--profile <name|id>] [--account <id>] [--dry-run]",
     summary: "Show model priorities or add a steer to this scope.",
     details: [
       "list shows steer and advisor model priorities. Edit them in Factory settings.",
       "Use a free letter as the first argument or pass --slot <letter>. When omitted, add suggests the next free letter. Confirm the preview in the Factory panel.",
     ],
     examples: ["/factory steer list", "/factory steer add", "/factory steer add C codex/gpt-6.2-sol --thinking high"],
-  },
-  model: {
-    usage: "/factory model advisor|sensitive <profile|provider/model> on|off [--dry-run]",
-    summary: "Tag a profile as advisor (second opinion only) or sensitive (sanitized tasks only).",
-    details: [
-      "advisor: never a coordinating steer or worker. sensitive: workers on it get only sanitized technical tasks.",
-      "Saved at once in the plugin settings (--dry-run only shows it).",
-    ],
-    examples: ["/factory model advisor claude-opus on", "/factory model sensitive muse-contributor off"],
   },
 };
 
@@ -242,25 +221,10 @@ type FactoryCommand =
   | { command: "models" }
   | { command: "drain"; timeout?: string }
   | { command: "quota" }
-  | ModelsCommand
+  | { command: "worker" | "steer"; action: "list" }
+  | { command: "worker"; action: "pick"; repo?: string; profile?: string }
   | { command: "steerAdd"; slot?: string; accountId?: string; spec?: string; thinking?: string; mode?: string; profile?: string; dryRun: boolean }
   | { command: "help"; topic?: string };
-
-interface ModelEdit {
-  spec: string;
-  thinking?: string;
-  mode?: string;
-  profile?: string;
-  dryRun: boolean;
-}
-
-/** Model priorities and profile tags live in Factory settings. */
-type ModelsCommand =
-  | { command: "worker" | "steer"; action: "list" }
-  | { command: "worker"; action: "pick"; repo?: string }
-  | ({ command: "worker"; action: "set"; n: string } & ModelEdit)
-  | { command: "worker"; action: "rm"; n: string; dryRun: boolean }
-  | { command: "model"; flag: "advisor" | "sensitive"; spec: string; on: boolean; dryRun: boolean };
 
 // Subcommand being parsed, so errors can point at its usage and examples.
 let current: string | null = null;
@@ -388,11 +352,6 @@ function checkSlot(slot: string, flag: string): string {
   const upper = slot.toUpperCase();
   if (!/^[A-Z]$/.test(upper)) fail(`${flag} expects a single slot letter A-Z (one letter per steer), got ${JSON.stringify(slot)}.`);
   return upper;
-}
-
-function checkWorkerPosition(value: string): string {
-  if (/^\d+$/.test(value) && Number(value) >= 1) return value;
-  return fail(`worker expects a position 1, 2, …, got ${JSON.stringify(value)}.`);
 }
 
 /** Split --adopt input: SLOT=<id> pairs (single entry). Slots are uppercase. */
@@ -766,37 +725,10 @@ export function parseFactoryArgs(args: string): FactoryCommand {
     }
     if (action === "pick") {
       if (sub !== "worker") return fail("pick is a worker command; steers have no pick.");
-      checkNoFlags(flags, "worker pick");
+      checkAllowed(flags, "worker pick", ["profile"]);
       if (args.length > 1) fail("worker pick takes at most one scope address.");
-      return args.length === 1
-        ? { command: "worker", action: "pick", repo: args[0] }
-        : { command: "worker", action: "pick" };
-    }
-    if (sub === "worker" && action === "rm") {
-      checkAllowed(flags, "worker rm", ["dry-run"]);
-      if (args.length !== 1) fail("worker rm needs exactly one position.");
-      return { command: sub, action: "rm", n: checkWorkerPosition(args[0]), dryRun };
-    }
-    if (sub === "worker" && action === "set") {
-      checkAllowed(flags, "worker set", ["thinking", "mode", "profile", "dry-run"]);
-      if (args.length !== 2) fail("worker set needs a position and a profile or provider/model.");
-      const spec = args[1];
-      const thinking = flags.singles.get("thinking");
-      const mode = flags.singles.get("mode");
       const profile = flags.singles.get("profile");
-      if (!spec.includes("/") && (thinking !== undefined || mode !== undefined || profile !== undefined)) {
-        fail("--thinking, --mode and --profile only go with provider/model; a profile name is used as it is.");
-      }
-      return {
-        command: sub,
-        action: "set",
-        n: checkWorkerPosition(args[0]),
-        spec,
-        ...(thinking !== undefined ? { thinking } : {}),
-        ...(mode !== undefined ? { mode } : {}),
-        ...(profile !== undefined ? { profile } : {}),
-        dryRun,
-      };
+      return { command: "worker", action: "pick", ...(args[0] ? { repo: args[0] } : {}), ...(profile ? { profile } : {}) };
     }
     if (action === "add") {
       if (sub !== "steer") return fail("add is a steer command; workers have no add.");
@@ -821,11 +753,10 @@ export function parseFactoryArgs(args: string): FactoryCommand {
       const mode = flags.singles.get("mode");
       const profile = flags.singles.get("profile");
       if (spec !== undefined && !spec.includes("/") && (thinking !== undefined || mode !== undefined || profile !== undefined)) {
-        fail("--thinking, --mode and --profile only go with provider/model; a profile name is used as it is.");
+        fail("Use --profile to select a profile with --thinking or --mode.");
       }
-      if (spec === undefined && (thinking !== undefined || mode !== undefined || profile !== undefined)) {
-        fail("--thinking, --mode and --profile need a provider/model; without one the profile is picked automatically.");
-      }
+      if (spec && profile) fail("Use either a provider/model or --profile.");
+      if (!spec && !profile && (thinking !== undefined || mode !== undefined)) fail("Select a provider/model or profile before overriding it.");
       return {
         command: "steerAdd",
         ...(accountId !== undefined ? { accountId } : {}),
@@ -837,15 +768,7 @@ export function parseFactoryArgs(args: string): FactoryCommand {
         dryRun,
       };
     }
-    return fail(sub === "worker" ? "worker needs list, pick, set or rm." : "steer needs list or add.");
-  }
-  if (sub === "model") {
-    checkAllowed(flags, "model", ["dry-run"]);
-    const [flag, spec, state] = flags.positionals;
-    if (flag !== "advisor" && flag !== "sensitive") fail("model needs advisor or sensitive.");
-    if (flags.positionals.length !== 3 || !spec) fail(`model ${flag} needs a profile or provider/model and on|off.`);
-    if (state !== "on" && state !== "off") fail(`model ${flag} ends with on or off, got ${JSON.stringify(state)}.`);
-    return { command: "model", flag, spec, on: state === "on", dryRun: flags.bools.has("dry-run") };
+    return fail(sub === "worker" ? "worker needs list or pick. Edit profile priority in Factory settings." : "steer needs list or add.");
   }
   return fail(`Unknown subcommand ${JSON.stringify(sub)}. Try one of the commands below.`);
 }

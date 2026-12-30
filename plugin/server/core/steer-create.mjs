@@ -41,6 +41,7 @@ export function profileAgentConfig(profile) {
     ...(profile.mode ? { modeId: profile.mode } : {}),
     ...(profile.thinking ? { thinkingOptionId: profile.thinking } : {}),
     ...(profile.options ? { options: profile.options } : {}),
+    ...(profile.systemPrompt ? { systemPrompt: profile.systemPrompt } : {}),
   };
 }
 

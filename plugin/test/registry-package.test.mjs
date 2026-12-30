@@ -195,8 +195,10 @@ for (const [from, values, expected] of [
   }],
   [3, v3, v3],
 ]) {
-  test(`factory-config v${from} → v4 preserves host fields, profiles, priorities and rollback data`, (t) =>
-    verifyStoredSettings(t, factoryConfigSettings, from, 4, values, { ...expected, noSuitableSteer: "wait" }));
+  test(`factory-config v${from} → v5 preserves host fields, profiles, priorities and rollback data`, (t) => {
+    const { prepare, initialActive, ...migrated } = expected;
+    return verifyStoredSettings(t, factoryConfigSettings, from, 5, values, { ...migrated, noSuitableSteer: "wait" });
+  });
 }
 
 for (const [from, values, expected] of [

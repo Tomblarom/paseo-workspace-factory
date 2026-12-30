@@ -1,5 +1,4 @@
-// Text rendering of the worker/steer lists and of a planned model change, for
-// the slash command result. Pure module: no imports.
+// Text rendering of the worker and steer lists.
 
 interface ListRow {
   position: number;
@@ -52,13 +51,4 @@ export function formatModelList(kind: "worker" | "steer", list: { workers: ListR
   if (list.catalogError) lines.push("", `Availability unknown: ${list.catalogError}`);
   lines.push("", "✓ available, ✗ not available now (kept in the list, skipped when starting).");
   return lines.join("\n");
-}
-
-export function formatModelChange(change: { summary: string; notes: string[]; warnings: string[] }, saved: boolean): string {
-  return [
-    saved ? "Saved." : "Preview only (--dry-run); nothing saved.",
-    change.summary,
-    ...change.notes.map((note) => `Note: ${note}`),
-    ...change.warnings.map((warning) => `Warning: ${warning}`),
-  ].join("\n");
 }

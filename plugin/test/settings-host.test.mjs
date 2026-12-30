@@ -17,7 +17,6 @@ const {
   validateFactorySettings,
   validateHostSettings,
   configFromSettings,
-  settingsFromConfig,
   missingHostSettings,
   isAbsolutePath,
 } = validate;
@@ -41,8 +40,8 @@ function cleanup(dir) {
   rmSync(dir, { recursive: true, force: true });
 }
 
-test("schema: {} parses with null host fields at version 4", () => {
-  assert.equal(factoryConfigSettings.version, 4);
+test("schema: {} parses with null host fields at version 5", () => {
+  assert.equal(factoryConfigSettings.version, 5);
   const defaults = factoryConfigSettings.schema.parse({});
   assert.equal(defaults.githubOwner, null);
   assert.equal(defaults.checkoutRoot, null);
@@ -96,20 +95,9 @@ test("configFromSettings builds a complete config that passes the validator", ()
   assert.deepEqual(config.github, { owner: "octocat", cloneProtocol: "https", upstreamRemote: "upstream" });
   assert.equal(config.checkoutRoot, "/tmp/x");
   assert.equal(config.workspaceTitle, "Main");
-  assert.deepEqual(config.steers.slots, { A: "factory-default" });
-  assert.deepEqual(config.workers.priority, ["factory-default"]);
-  assert.equal(config.workers.defaultProfile, "factory-default");
-});
-
-test("settingsFromConfig preserves host fields from the current settings", () => {
-  const current = settingsDoc({ githubOwner: "ui-owner", checkoutRoot: null });
-  const config = configFromSettings(settingsDoc({ githubOwner: "octocat", checkoutRoot: "/tmp/x" }));
-  const next = settingsFromConfig(config, current);
-  assert.equal(next.githubOwner, "ui-owner");
-  assert.equal(next.checkoutRoot, null);
-  const fresh = settingsFromConfig(config, settingsDoc());
-  assert.equal(fresh.githubOwner, null);
-  assert.equal(fresh.checkoutRoot, null);
+  assert.deepEqual(config.steers.slots, {});
+  assert.deepEqual(config.workers.priority, []);
+  assert.equal(config.workers.defaultProfile, undefined);
 });
 
 test("loader builds the effective config from valid host settings", async () => {
@@ -118,7 +106,7 @@ test("loader builds the effective config from valid host settings", async () => 
   assert.deepEqual(validateConfig(config), []);
   assert.equal(config.github.owner, "octocat");
   assert.equal(config.checkoutRoot, "/tmp/x");
-  assert.deepEqual(config.steers.slots, { A: "factory-default" });
+  assert.deepEqual(config.steers.slots, {});
   assert.equal(runtime().handoffLanguage, "en");
 });
 
