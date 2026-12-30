@@ -80,6 +80,7 @@ export function isAdvisorSteer(config, labels, metadata = null) {
  * (read migration, backwards compatible).
  */
 export function isSensitiveProfile(config, name) {
+  if (config?.nativeSensitiveProfiles?.has(name)) return true;
   const profile = config?.profiles?.[name];
   if (!profile || typeof profile !== 'object') return false;
   if (typeof profile.sensitive === 'boolean') return profile.sensitive;
@@ -92,6 +93,13 @@ export function isSensitiveSlot(config, slot) {
   return typeof name === 'string' && isSensitiveProfile(config, name);
 }
 
+/** Native markers restrict the provider even if the marked profile cannot launch. */
+export function nativeProviderIsSensitive(config, provider) {
+  const key = providerFamily(provider);
+  const marks = config?.nativeSensitiveProfiles;
+  return !!key && (config?.nativeSensitivityUnknown === true || (marks ? [...marks.values()].includes(key) : false));
+}
+
 /**
  * Provider-level sensitivity for the adoption privacy rule: sensitive when any
  * same-provider profile is sensitive. Without any such profile, `muse` stays
@@ -99,6 +107,7 @@ export function isSensitiveSlot(config, slot) {
  * hard-coded behavior, now config-driven.
  */
 export function providerIsSensitive(config, provider) {
+  if (nativeProviderIsSensitive(config, provider)) return true;
   const key = providerFamily(provider);
   const matches = Object.entries(config?.profiles ?? {}).filter(([, p]) => providerFamily(p?.provider) === key);
   if (!matches.length) return key === 'muse';

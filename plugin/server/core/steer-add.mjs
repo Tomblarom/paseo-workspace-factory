@@ -86,6 +86,7 @@ function buildPlan(config, providerEntries, agents, members, target, {
   const effectiveRepo = repo ?? scopeId;
   const specText = String(spec ?? '').trim();
   if (profileOption !== undefined && profileOption !== null && !String(profileOption).trim()) throw new Error('--profile must be a non-empty name');
+  if (specText && profileOption != null) throw new Error('Use either a model spec or --profile');
   let selectionConfig = config;
   let name = specText || (profileOption ? String(profileOption).trim() : null);
   let liveProviderPrivacy = false;
@@ -93,12 +94,11 @@ function buildPlan(config, providerEntries, agents, members, target, {
 
   if (specText.includes('/')) {
     const { provider, model } = parseProviderModel(specText);
-    name = String(profileOption ?? `${provider}-${model}`).trim();
-    if (!name) throw new Error('--profile must be a non-empty name');
+    name = `${provider}-${model}`;
     const existing = config.profiles?.[name];
     const built = buildCandidate(existing, provider, model, flagValue(thinking), flagValue(mode), { providerEntries, notes, profileName: name });
     if (existing?.provider !== provider) delete built.sensitive;
-    liveProviderPrivacy = !profileOption || existing?.provider !== provider;
+    liveProviderPrivacy = true;
     if (!existing || modelKeyWithTags(existing) !== modelKeyWithTags(built)) {
       const match = Object.entries(config.profiles ?? {}).find(([, profile]) => !profile.nativeId && modelKeyWithTags(profile) === modelKeyWithTags(built));
       if (match) {

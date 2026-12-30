@@ -91,7 +91,7 @@ export async function submitFactoryCommand(
       return pill("Steer add");
     }
     const selected = preview.profileId && (inputs.profile || (inputs.spec && !inputs.spec.includes("/")))
-      ? { ...inputs, spec: undefined, profile: preview.profileId }
+      ? { ...inputs, spec: undefined, profile: `id:${preview.profileId}` }
       : inputs;
     // Confirm creation in the workspace resolved by the preview.
     setFactoryResult({

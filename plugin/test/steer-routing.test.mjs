@@ -302,3 +302,17 @@ test("an advisor continuation inherits the restriction across providers even wit
   origin.archivedAt = "2026-11-26";
   assert.match((await readPrivacyAdmission(target, { paseo })).reason, /continuation role is unknown/);
 });
+
+test("the current Paseo mode controls preference between otherwise identical live routes", async () => {
+  const config = {
+    profiles: { review: { provider: "claude", model: "m", mode: "review" }, write: { provider: "claude", model: "m", mode: "write" } },
+    steers: { priority: ["review", "write"] },
+    routing: { strategy: "preference" },
+  };
+  const snapshot = await readRoutingSnapshot({ getConfig: async () => config, now: () => new Date(NOW).toISOString() }, []);
+  const write = steerRouteCandidate({ agent: { ...agent, currentModeId: "write", modeId: "review" }, entry: {}, snapshot });
+  const review = steerRouteCandidate({ agent: { ...agent, id: "b", currentModeId: "review" }, entry: {}, snapshot });
+  assert.equal(write.evidence.preferenceRank, 1);
+  assert.equal(review.evidence.preferenceRank, 0);
+  assert.equal(planSteerRoutes(snapshot, [write, review]).selected.agentId, "b");
+});

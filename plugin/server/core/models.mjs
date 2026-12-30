@@ -1,9 +1,6 @@
-import { profileLabel } from "./profile-reference.mjs";
-// Model catalog listing, worker priorities, and profile edits.
-// Validation reuses validateProfilesAgainstCatalog() from config.mjs, the same
-// check the planner runs (live catalog shape plus known limits). Plans return
-// a new config object; the caller persists it in the plugin settings.
-import { isAdvisorProfile, isAdvisorSlot, isSensitiveProfile, providerIsSensitive, slotOrder, validateProfilesAgainstCatalog, workerPriority } from './config.mjs';
+// Model catalog listing and route selection.
+import { profileLabel } from './profile-reference.mjs';
+import { isAdvisorProfile, isAdvisorSlot, isSensitiveProfile, nativeProviderIsSensitive, providerIsSensitive, slotOrder, validateProfilesAgainstCatalog, workerPriority } from './config.mjs';
 import { QUOTA_DEFAULTS, profileIsUnhealthy, quotaExhausted, profilePool, profileFamily, familyAccounts, bestFamilyAccount, earliestFamilyReset, readProfileHealth } from './quota.mjs';
 import { accountCatalogAllows, modelMatches, routeTuple } from '../../shared/quota-engine.mjs';
 import { discoveredRepoPublic } from './discovery.mjs';
@@ -156,7 +153,8 @@ export function resolveProfile(config, providerEntries, list, { role = 'worker',
       continue;
     }
     if ((role === 'worker' || role === 'steer') && repoPublic !== true &&
-        (isSensitiveProfile(config, name) || ((role === 'worker' || liveProviderPrivacy || candidate.nativeId) && providerIsSensitive(config, candidate.provider)))) {
+        (isSensitiveProfile(config, name) || nativeProviderIsSensitive(config, candidate.provider) ||
+          ((role === 'worker' || liveProviderPrivacy || candidate.nativeId) && providerIsSensitive(config, candidate.provider)))) {
       const reason = role === 'worker' ? 'private repo' : (repoPublic === false ? 'scope is private; public scope required' : 'scope publicity is unknown; public scope required');
       skip('scope-requires-public', `sensitive profile "${profileLabel(config, name)}": ${reason}`);
       continue;
@@ -218,7 +216,8 @@ export function workerListRows(config, providerEntries, selection, options = nul
     return {
       position: index + 1, profile: profileLabel(config, name),
       provider: entry?.provider ?? '?', model: entry?.model ?? '?',
-      advisor: isAdvisorProfile(config, name), sensitive: providerIsSensitive(config, entry?.provider),
+      advisor: isAdvisorProfile(config, name),
+      sensitive: isSensitiveProfile(config, name) || providerIsSensitive(config, entry?.provider),
       startable: !skipReason && catalogIssues.length === 0,
       issues: skipReason ? [skipReason] : [...catalogIssues],
       chosen: chosen === name,

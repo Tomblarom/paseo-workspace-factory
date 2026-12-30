@@ -89,3 +89,40 @@ test("native Muse defaults to sensitive and explicit markers protect other nativ
   }
   assert.throws(() => profileKey({ ...config, profileNames: { [profileKey(config, "marked")]: "Duplicate", [profileKey(config, "muse")]: "Duplicate" } }, "Duplicate"), /use the profile ID/);
 });
+
+test("an incomplete marked Paseo profile still blocks private brief delivery", async () => {
+  const values = factoryConfigSettings.schema.parse({ ...legacy, sensitiveProfileIds: ["marked"] });
+  const marked = { id: "marked", name: "Restricted draft", provider: "example" };
+  const configLoader = loader(values, () => [marked]);
+  const { readPrivacyAdmission } = await import("../server/steer-admission.ts");
+  const decision = await readPrivacyAdmission({ provider: "example", model: "model-0" }, {
+    getConfig: configLoader.loadEffectiveConfig, getScopePublic: async () => false,
+  });
+  assert.equal(decision.allowed, false);
+  assert.match(decision.reason, /sensitive runtime.*private/);
+});
+
+test("an incomplete marked Paseo profile protects other worker profiles of its provider", async () => {
+  const values = factoryConfigSettings.schema.parse({ ...legacy, sensitiveProfileIds: ["marked"] });
+  const config = await loader(values, () => [{ id: "marked", name: "Restricted draft", provider: "example" }]).loadEffectiveConfig();
+  const result = resolveWorkerPick(config, catalog, { repoPublic: false });
+  assert.equal(result.profile, null);
+  assert.match(result.skipped[0].reason, /sensitive profile/);
+});
+
+test("steer add cannot bypass a native provider sensitivity marker via an explicit legacy profile", async () => {
+  const values = factoryConfigSettings.schema.parse({ ...legacy, sensitiveProfileIds: ["marked"] });
+  const config = await loader(values, () => [preset("marked", "Restricted")]).loadEffectiveConfig();
+  const { planSteerAdd } = await import("../server/core/steer-add.mjs");
+  const plan = planSteerAdd(config, catalog, [], { slot: "A", profile: "legacy:preset-0", repoPublic: false });
+  assert.equal(plan.op, null);
+  assert.match(plan.skipped[0].reason, /sensitive profile/);
+});
+
+test("a profile catalog outage does not waive configured sensitivity while provider evidence is unknown", async () => {
+  const values = factoryConfigSettings.schema.parse({ ...legacy, sensitiveProfileIds: ["marked"] });
+  const config = await loader(values, () => { throw new Error("unavailable"); }).loadEffectiveConfig();
+  const result = resolveWorkerPick(config, catalog, { repoPublic: false });
+  assert.equal(result.profile, null);
+  assert.match(result.skipped[0].reason, /sensitive profile/);
+});

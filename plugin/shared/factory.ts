@@ -486,6 +486,7 @@ export const factoryWorkerPick = defineRpc({
   }),
   output: z.looseObject({
     profile: z.string(),
+    selector: z.string().optional(),
     profileId: z.string().optional(),
     provider: z.string(),
     model: z.string(),

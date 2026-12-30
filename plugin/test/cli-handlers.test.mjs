@@ -2042,7 +2042,7 @@ test("panel and CLI start modes prefer explicit mode, then profile, then same-pr
     { profileMode: "read-only", expected: "read-only" },
     { profileMode: "read-only", projectMode: false, expected: "read-only" },
     { profileMode: "read-only", projectMode: true, mode: "workspace-write", expected: "workspace-write" },
-    { profileMode: "read-only", spec: "codex/gpt-6.2-sol", expected: "read-only" },
+    { spec: "codex/gpt-6.2-sol", expected: "full-access" },
     { expected: "full-access" },
     { projectMode: false, expected: "full-access" },
     { profileName: "sonnet", expected: undefined },
@@ -2071,8 +2071,8 @@ test("panel and CLI start modes prefer explicit mode, then profile, then same-pr
       world.agents.push(agent);
       return { refresh: async () => ({ agent }) };
     };
-    const input = { workspaceId: MAIN, profile: profileName, ...route };
-    const steer = { ...input, ...(spec ? { spec } : {}) };
+    const input = { workspaceId: MAIN, ...(spec ? { spec } : { profile: profileName }), ...route };
+    const steer = input;
     const preview = await handlers.previewSteerAdd(steer, context, cfgLoader, settings, readZerosub);
     const deps = { lookupReceipt: async () => null, readZerosub, getZerosub: readZerosub };
     await handlers.applySteerAddRpc({
@@ -2176,4 +2176,87 @@ test("Reset on an unused empty standby is repeatable and rechecks the timeline b
   world.timeline = () => ({ entries: ++reads === 1 ? [] : [{ item: { type: "user_message", text: "New work" } }] });
   await assert.rejects(handlers.applyFresh(confirmation, ctx, loader, deps), /changed since the Fresh preview/);
   assert.deepEqual(workspace.metadata, before);
+});
+
+function profileReviewFixture(readProfiles, agentProfilePriority) {
+  const world = makeWorld();
+  world.agents[0].currentModeId = "full-access";
+  world.providers[0].modes.push({ id: "read-only" });
+  const values = {
+    githubOwner: "example", checkoutRoot: ROOT, slots: CONFIG.steers.slots,
+    profiles: { ...CONFIG.profiles, helper: CONFIG.profiles.sol },
+    steerPriority: ["sol", "sonnet"], workerPriority: ["helper", "sonnet"], advisorPriority: [],
+    agentProfilePriority,
+  };
+  const paseo = { ...fakePaseo(world), config: { get: async () => ({ config: { agentProfiles: readProfiles() } }) } };
+  const hostSettings = { read: async () => ({ status: "ready", revision: "r1", values }) };
+  const configLoader = createConfigLoader(hostSettings, loader.loadPromptOptions, paseo);
+  const opts = { getZerosub: async () => null, lookupReceipt: async () => null };
+  return { world, paseo, hostSettings, configLoader, opts };
+}
+
+const reviewProfile = {
+  id: "review-profile", name: "Review", provider: "codex", model: "gpt-6.2-sol", modeId: "read-only",
+};
+
+test("a profile name colliding with another ID cannot silently select a broader worker mode", async () => {
+  const { paseo, configLoader, opts } = profileReviewFixture(() => [
+    reviewProfile,
+    { ...reviewProfile, id: "Review", name: "Development", modeId: "full-access" },
+  ]);
+  const input = { repo: SCOPE, callerId: "steer-a", task: "Review changes", projectMode: true };
+  await assert.rejects(handlers.startWorkerRpc({ ...input, profile: "Review" }, { paseo }, configLoader, opts), /ambiguous.*id:/i);
+  const exact = await handlers.pickWorker({ repo: SCOPE, profile: "id:review-profile" }, { paseo }, configLoader, opts);
+  assert.equal(exact.mode, "read-only");
+});
+
+test("the steer-add RPC refuses a simultaneous model spec and read-only profile", async () => {
+  const { paseo, configLoader, hostSettings, opts } = profileReviewFixture(() => [reviewProfile]);
+  await assert.rejects(handlers.previewSteerAdd({
+    repo: SCOPE, slot: "C", spec: "codex/gpt-6.2-sol", profile: reviewProfile.name, projectMode: true,
+  }, { paseo }, configLoader, hostSettings, opts.getZerosub), /either.*profile/i);
+});
+
+test("worker pick records failure on the configured legacy helper instead of an unlisted native namesake", async () => {
+  const { paseo, configLoader, world, opts } = profileReviewFixture(() => [
+    { ...reviewProfile, id: "native-helper", name: "helper" },
+  ]);
+  const picked = await handlers.pickWorker({ repo: SCOPE }, { paseo }, configLoader, opts);
+  assert.equal(picked.profile, "helper");
+  assert.equal(picked.selector, "legacy:helper");
+  const next = await handlers.pickWorker({ repo: SCOPE, failed: "helper", reason: "429 rate limit" }, { paseo }, configLoader, opts);
+  assert.equal(next.profile, "sonnet");
+  assert.deepEqual(Object.keys(world.workspaces[0].metadata[PROFILE_HEALTH_KEY]), ["helper"]);
+});
+
+test("worker failure reporting requires a stable selector when both namesakes are in the worker order", async () => {
+  const { paseo, configLoader, world, opts } = profileReviewFixture(() => [
+    { ...reviewProfile, id: "native-helper", name: "helper" },
+  ], { workerPriority: [{ legacy: "helper" }, { id: "native-helper" }, { legacy: "sonnet" }] });
+  await assert.rejects(handlers.pickWorker({ repo: SCOPE, failed: "helper", reason: "429" }, { paseo }, configLoader, opts),
+    /ambiguous.*id:.*legacy:helper/i);
+  assert.equal(world.workspaces[0].metadata[PROFILE_HEALTH_KEY], undefined);
+  const picked = await handlers.pickWorker({ repo: SCOPE, failed: "legacy:helper", reason: "429" }, { paseo }, configLoader, opts);
+  assert.equal(picked.selector, "id:native-helper");
+  assert.deepEqual(Object.keys(world.workspaces[0].metadata[PROFILE_HEALTH_KEY]), ["helper"]);
+});
+
+test("an unavailable Paseo profile catalog preserves legacy-only worker pick and status", async () => {
+  const { paseo, configLoader, opts } = profileReviewFixture(() => { throw new Error("config unavailable"); });
+  assert.equal((await handlers.pickWorker({ repo: SCOPE }, { paseo }, configLoader, opts)).profile, "helper");
+  const status = await handlers.getStatus({ repo: SCOPE }, { paseo }, configLoader, opts);
+  assert.equal(status.workspace.id, MAIN);
+  assert.equal(status.state.activeSteer, "A");
+});
+
+test("an unavailable native reference is reported without substituting a legacy profile", async () => {
+  const { paseo, configLoader, opts } = profileReviewFixture(() => { throw new Error("config unavailable"); }, {
+    workerPriority: [{ id: "helper" }, { legacy: "sonnet" }],
+  });
+  const pick = await handlers.pickWorker({ repo: SCOPE }, { paseo }, configLoader, opts);
+  assert.equal(pick.profile, "sonnet");
+  assert.equal(pick.skipped[0].name, "helper");
+  assert.match(pick.skipped[0].reason, /Paseo profiles are unavailable/);
+  await assert.rejects(handlers.pickWorker({ repo: SCOPE, profile: "helper" }, { paseo }, configLoader, opts),
+    /Paseo profiles are unavailable/);
 });

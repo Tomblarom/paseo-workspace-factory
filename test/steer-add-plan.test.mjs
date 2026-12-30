@@ -187,17 +187,16 @@ test('planSteerAdd model override drops mode/thinking the new provider does not 
     { provider: 'fake-x', enabled: true, status: 'ready', models: [{ id: 'x1', thinkingOptions: [{ id: 'high' }] }], modes: [{ id: 'full-access' }] },
     { provider: 'fake-y', enabled: true, status: 'ready', models: [{ id: 'y1' }, { id: 'y2', thinkingOptions: [{ id: 'max' }] }], modes: [{ id: 'bypassPermissions' }] },
   ];
-  const plan = planSteerAdd(config, providers, [], { slot: 'A', spec: 'fake-y/y2', profile: 'alpha', scopeId: SCOPE, workspaceId: WORKSPACE, repo: SCOPE, now: NOW });
-  assert.equal(plan.profileName, 'alpha');
+  const plan = planSteerAdd(config, providers, [], { slot: 'A', spec: 'fake-y/y2', scopeId: SCOPE, workspaceId: WORKSPACE, repo: SCOPE, now: NOW });
+  assert.equal(plan.profileName, 'fake-y-y2');
   assert.equal(plan.op.params.config.provider, 'fake-y/y2');
   assert.equal(config.profiles.alpha.provider, 'fake-x');
-  assert.equal(plan.profile.mode ?? null, null);
-  assert.match(plan.notes.join('; '), /Mode "full-access" of profile "alpha" not carried over to fake-y/);
-  assert.match(plan.notes.join('; '), /Thinking "high" of profile "alpha" not carried over/);
   assert.equal(plan.op.params.config.modeId, undefined);
-  // An explicit --mode wins; the same provider keeps a still valid mode.
-  const explicit = planSteerAdd(config, providers, [], { slot: 'A', spec: 'fake-y/y2', profile: 'alpha', mode: 'bypassPermissions', scopeId: SCOPE, workspaceId: WORKSPACE, repo: SCOPE, now: NOW });
+  const explicit = planSteerAdd(config, providers, [], { slot: 'A', spec: 'fake-y/y2', mode: 'bypassPermissions', scopeId: SCOPE, workspaceId: WORKSPACE, repo: SCOPE, now: NOW });
   assert.equal(explicit.op.params.config.modeId, 'bypassPermissions');
+  const moved = buildCandidate(config.profiles.alpha, 'fake-y', 'y2', undefined, undefined, { providerEntries: providers });
+  assert.equal(moved.mode, undefined);
+  assert.equal(moved.thinking, null);
   const sameProvider = buildCandidate(config.profiles.alpha, 'fake-x', 'x1', undefined, undefined, { providerEntries: providers, notes: [] });
   assert.equal(sameProvider.mode, 'full-access');
   assert.equal(sameProvider.thinking, 'high');

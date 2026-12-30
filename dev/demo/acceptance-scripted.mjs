@@ -371,7 +371,18 @@ async function profileRouting() {
   assert.equal((await scope(other)).state.activeAgentId, standby.agentId);
 
   const saved = await nativeProfiles();
+  const config = await setting('factory-config');
   try {
+    await nativeProfiles((profiles) => [...profiles, { id: 'Scripted', name: 'Other route', provider: 'demo-a', model: 'large' }]);
+    await assert.rejects(call('factory.worker.pick', { repo: other, profile: 'Scripted' }), /ambiguous.*id:/i);
+    assert.equal((await call('factory.worker.pick', { repo: other, profile: pick.selector })).profileId, 'scripted');
+    await assert.rejects(call('factory.steer.add.preview', { repo: other, slot: 'D', spec: 'demo-a/large', profile: 'id:checks' }),
+      /either.*profile/i);
+    await nativeProfiles(() => saved.map((profile) => profile.id === 'scripted' ? { ...profile, model: undefined } : profile));
+    await setting('factory-config', (values) => ({ ...values, sensitiveProfileIds: [...values.sensitiveProfileIds, 'scripted'] }));
+    await assert.rejects(call('factory.worker.pick', { repo: other }), /sensitive profile "Helper"/i);
+    await setting('factory-config', () => config);
+    await nativeProfiles(() => saved);
     await nativeProfiles((profiles) => profiles.map((profile) => profile.id === 'helper' ? { ...profile, name: 'Renamed helper' } : profile));
     assert.equal((await call('factory.worker.pick', { repo: other })).profile, 'Renamed helper');
     await nativeProfiles((profiles) => profiles.filter((profile) => profile.id !== 'helper'));
@@ -380,6 +391,7 @@ async function profileRouting() {
     assert.match(fallback.skipped[0].reason, /Deleted or missing/);
   } finally {
     await nativeProfiles(() => saved);
+    await setting('factory-config', () => config);
   }
   return 'native profile names and IDs resolved through the CLI, worker and steer created, handover carried the current worker profile';
 }

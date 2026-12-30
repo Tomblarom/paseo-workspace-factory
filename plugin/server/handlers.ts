@@ -1539,12 +1539,13 @@ async function resolveWorkerSelection(
   } else {
     entries = snapshot.providers ?? [];
   }
+  const requestedProfileKey = input.profile ? profileKey(config, input.profile) : null;
   let profileHealth = readProfileHealth((exactScope?.workspace ?? discovery?.mainWorkspace)?.metadata);
   if (input.failed !== undefined) {
     if (!scopeAddress) throw new Error("worker pick --failed needs a scope so the failure can be recorded");
-    const key = profileKey(config, input.failed);
+    const key = profileKey(config, input.failed, workerPriority(config));
     const failed = config.profiles?.[key];
-    if (!failed) throw new Error(`Unknown profile "${input.failed}"`);
+    if (!failed) throw new Error(config.nativeProfileProblems?.[key] ?? `Unknown profile "${input.failed}"`);
     if (!discovery?.mainWorkspace) {
       throw new Error("worker pick --failed needs a factory main workspace with worker state");
     }
@@ -1560,13 +1561,13 @@ async function resolveWorkerSelection(
   const nowMs = Date.now();
   const exclusions = new Map<number, string>();
   const options = { ...workerQuotaOptions(zerosub, quotaSampleMinutes), repoPublic, profileHealth, now: nowMs };
-  const selection: any = input.profile
-    ? (resolveProfile as any)(config, entries, [profileKey(config, input.profile)], options)
+  const selection: any = requestedProfileKey
+    ? (resolveProfile as any)(config, entries, [requestedProfileKey], options)
     : (resolveWorkerPick as any)(config, entries, {
       ...options,
       ...(exactScope ? { onSkip: (index: number, code: string) => exclusions.set(index, code) } : {}),
     });
-  return { config, snapshot, discovery, scope, entries, repoPublic, selection, zerosub, nowMs, exclusions, options };
+  return { config, snapshot, discovery, scope, entries, repoPublic, selection, zerosub, nowMs, exclusions, options, requestedProfileKey };
 }
 
 export async function getWorkspaceResources(
@@ -1609,14 +1610,17 @@ export async function pickWorker(
   const active = activeScopeHolder(liveSlotHolders(status?.steers ?? [], state?.activeSteer), state);
   const flags = (paseoRunFlags as any)(profile, active && scope?.id ? { scope: scope.id, slot: state.activeSteer } : {});
   const label = profileLabel(config, profile.name);
+  const selector = profile.nativeId ? `id:${profile.nativeId}` : config.nativeProfileIds ? `legacy:${profile.name}` : profile.name;
   const text = [
     `Worker pick: "${label}" (${profile.provider}/${profile.model})${sensitive ? " [sensitive: give only sanitized technical tasks]" : ""}${zerosubAccount ? ` [quota candidate ${zerosubAccount}]` : ""}`,
     `paseo run ${flags}`,
+    ...(config.nativeProfileIds ? [`Profile selector: ${selector}`] : []),
     ...(profile.systemPrompt || profile.options ? ["Use paseo-factory worker start to apply the complete profile."] : []),
     ...skipped.map((s: any) => `skipped "${profileLabel(config, s.name)}": ${s.reason}`),
   ].join("\n");
   return {
     profile: label,
+    selector,
     ...(profile.nativeId ? { profileId: profile.nativeId } : {}),
     provider: profile.provider,
     model: profile.model,
@@ -1670,11 +1674,11 @@ export async function startWorkerRpc(
   if (!input.task?.trim()) throw new Error("worker start needs --task <text>");
   if (!input.callerId?.trim()) throw new Error("Run worker start from the active steer");
   if (input.profile && input.spec) throw new Error("Use either --model or --profile");
-  const { config, discovery, selection: defaultSelection, entries, options } = await resolveWorkerSelection(paseo, loader, input, extra);
+  const { config, discovery, selection: defaultSelection, entries, options, requestedProfileKey } = await resolveWorkerSelection(paseo, loader, input, extra);
   if (!discovery) throw new Error("worker start needs a Factory scope");
   const status = (steerStatus as any)(discovery, { config });
-  const key = input.profile ? profileKey(config, input.profile) : defaultSelection.profile?.name;
-  const base = input.profile ? config.profiles?.[key] : defaultSelection.profile;
+  const key = requestedProfileKey ?? defaultSelection.profile?.name;
+  const base = requestedProfileKey ? config.profiles?.[key] : defaultSelection.profile;
   const target = input.spec ? parseProviderModel(input.spec) : base;
   const mode = input.mode === undefined
     ? (input.spec ? undefined : base?.mode ?? undefined) ?? (!input.spec && base?.nativeId ? undefined : projectPermissionMode(projectModeHolder(discovery, status), target?.provider))

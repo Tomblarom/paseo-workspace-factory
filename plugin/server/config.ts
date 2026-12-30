@@ -23,9 +23,8 @@ function hostFieldLabel(field: string): string {
 }
 
 /**
- * Effective config built from the plugin settings only; there is no config
- * file and a legacy file is ignored. Missing host fields fail with the piece
- * named so the user can set it in Factory settings.
+ * Combine Factory host settings with the live Paseo profile catalog.
+ * Missing host fields are reported by name so they can be filled in.
  */
 export function createConfigLoader(
   hostSettings: HostSettingsReader | null,
@@ -59,7 +58,15 @@ export function createConfigLoader(
     if (configErrors.length) {
       throw new Error(`Factory settings do not provide a complete config:\n- ${configErrors.join("\n- ")}`);
     }
-    if (paseo) applyNativeProfiles(config, values, (await paseo.config.get()).config.agentProfiles ?? []);
+    if (paseo) {
+      let profiles: NativeProfile[] | null;
+      try {
+        profiles = (await paseo.config.get()).config.agentProfiles ?? [];
+      } catch {
+        profiles = null;
+      }
+      applyNativeProfiles(config, values, profiles);
+    }
     configureRuntime(config);
     return config;
   }
@@ -70,14 +77,14 @@ export function createConfigLoader(
 export type ConfigLoader = ReturnType<typeof createConfigLoader>;
 
 /** Layer current Paseo launch settings over the saved references. Legacy keys remain stable. */
-export function applyNativeProfiles(config: any, values: FactorySettingsValues, native: NativeProfile[]) {
+export function applyNativeProfiles(config: any, values: FactorySettingsValues, native: NativeProfile[] | null) {
   const roleKeys = ["steerPriority", "workerPriority", "advisorPriority"] as const;
   const refs = {
     steerPriority: profilePriority({ ...values, steerPriority: config.steers.priority }, "steerPriority"),
     workerPriority: profilePriority(values, "workerPriority"),
     advisorPriority: profilePriority({ ...values, advisorPriority: config.advisors.priority }, "advisorPriority"),
   };
-  const byId = new Map(native.map((profile) => [profile.id, profile]));
+  const byId = new Map((native ?? []).map((profile) => [profile.id, profile]));
   const advisorIds = new Set(refs.advisorPriority.flatMap((ref) => "id" in ref ? [ref.id] : []));
   const sensitiveIds = new Set(values.sensitiveProfileIds);
   const legacyProfileKeys = new Set([
@@ -91,6 +98,9 @@ export function applyNativeProfiles(config: any, values: FactorySettingsValues, 
   config.nativeProfileIds = Object.create(null);
   config.profileNames = Object.create(null);
   config.nativeProfileProblems = Object.create(null);
+  config.nativeProfileReadFailed = native === null;
+  config.nativeSensitivityUnknown = native === null && sensitiveIds.size > 0;
+  config.nativeSensitiveProfiles = new Map<string, string>();
   config.legacyProfileKeys = legacyProfileKeys;
   for (const id of ids) {
     // All native keys have a namespace, even when a legacy profile has the same ID or name.
@@ -99,7 +109,10 @@ export function applyNativeProfiles(config: any, values: FactorySettingsValues, 
     const profile = byId.get(id);
     config.nativeProfileIds[id] = key;
     config.profileNames[key] = profile?.name?.trim() ? profile.name : id;
-    const problem = nativeProfileProblem(profile);
+    const family = providerFamily(profile?.provider);
+    const sensitive = sensitiveIds.has(id) || family === "muse";
+    if (sensitive && family) config.nativeSensitiveProfiles.set(key, family);
+    const problem = native === null ? "Paseo profiles are unavailable" : nativeProfileProblem(profile);
     if (!profile || problem) {
       config.nativeProfileProblems[key] = `${problem} (ID ${id})`;
       continue;
@@ -113,7 +126,7 @@ export function applyNativeProfiles(config: any, values: FactorySettingsValues, 
       ...(profile.options || profile.featureValues ? { options: { ...profile.featureValues, ...profile.options } } : {}),
       nativeId: id,
       advisor: advisorIds.has(id),
-      sensitive: sensitiveIds.has(id) || providerFamily(profile.provider) === "muse",
+      sensitive,
     };
   }
   const priority = (role: typeof roleKeys[number]) => refs[role]

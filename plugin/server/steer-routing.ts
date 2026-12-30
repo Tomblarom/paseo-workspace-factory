@@ -101,12 +101,13 @@ export function steerRouteCandidate(args: {
     if (native?.supported !== true) nativeReason = `native ${kind} unavailable`;
     else if (native.eligible !== true || !prepared) nativeReason = `native ${kind} ineligible`;
   }
+  const liveMode = agent.currentModeId ?? agent.effectiveModeId ?? agent.runtimeInfo?.modeId ?? agent.modeId;
   const priorities = snapshot.config?.steers?.priority;
   const preferred = Array.isArray(priorities) ? priorities.findIndex((name: string) => {
     const preset = snapshot.config?.profiles?.[name];
     return preset?.provider === agent.provider && preset?.model === agent.model &&
       (!preset.thinking || preset.thinking === (agent.effectiveThinkingOptionId ?? agent.thinkingOptionId)) &&
-      (!preset.mode || preset.mode === agent.effectiveModeId || preset.mode === agent.modeId);
+      (!preset.mode || preset.mode === liveMode);
   }) : -1;
   return {
     id: kind === "move" ? `move:${agent.id}:${args.move?.admission?.accountId ?? "unknown"}` : `${kind}:${agent.id}`,

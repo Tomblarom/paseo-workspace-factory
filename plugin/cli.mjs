@@ -169,7 +169,7 @@ export async function runCli(argv = process.argv.slice(2), { connectRpc = connec
       if (!values.apply) return out(values.json ? JSON.stringify(omit(preview, ['text', 'values']), null, 2) : need(preview, 'factory.steer.add.preview'));
       if (!preview.fingerprint) throw new Error('Steer creation preview cannot be applied; review its warnings');
       const selected = preview.profileId && (values.profile || (spec && !spec.includes('/')))
-        ? { ...input, spec: undefined, profile: preview.profileId } : input;
+        ? { ...input, spec: undefined, profile: `id:${preview.profileId}` } : input;
       const result = await client.call('factory.steer.add', { ...selected, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId });
       return out(values.json ? JSON.stringify(omit(result, ['text']), null, 2) : need(result, 'factory.steer.add'));
     } finally {
