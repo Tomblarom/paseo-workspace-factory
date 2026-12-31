@@ -353,3 +353,13 @@ test('handoff keeps the full task and shortens the quoted previous answer', () =
   assert.match(packet, /^> prior answer/m);
   assert.doesNotMatch(packet, /answer ending/);
 });
+
+test('a queued handoff accepts a complete CHECKPOINT in the opening fence', async () => {
+  const { parseFinalCheckpointBlock } = await import('../plugin/shared/checkpoint-block.mjs');
+  const answer = ['The handover is queued.', '\`\`\`CHECKPOINT', 'task: Review', 'tests: passed',
+    'blockers: none', 'next: wait', '\`\`\`'].join('\n');
+  assert.equal(parseFinalCheckpointBlock(answer)?.task, 'Review');
+  assert.equal(parseFinalCheckpointBlock(answer.replace('tests: passed\n', '')), null);
+  assert.equal(parseFinalCheckpointBlock(answer + '\nMore prose.'), null);
+  assert.equal(parseFinalCheckpointBlock(answer.slice(0, -3)), null);
+});

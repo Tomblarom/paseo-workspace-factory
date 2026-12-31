@@ -121,9 +121,12 @@ export function parseFinalCheckpointBlock(text) {
   if (typeof text !== 'string') return null;
   const lines = text.trimEnd().split(/\r?\n/);
   const block = findCheckpointBlock(lines);
-  if (!block || block.end !== lines.length - 1 || !/^```(?:text)?$/i.test(lines[block.start].trim()) ||
-      lines[block.start + 1]?.trim() !== 'CHECKPOINT' || lines[block.end].trim() !== '```') return null;
-  return readFields(lines, block.start + 2, block.end, { requireAll: true, canonical: true })?.checkpoint ?? null;
+  if (!block || block.end !== lines.length - 1 || lines[block.end].trim() !== '\`\`\`') return null;
+  const opening = lines[block.start].trim();
+  const labelled = /^\`\`\`checkpoint$/i.test(opening);
+  if (!labelled && (!/^\`\`\`(?:text)?$/i.test(opening) || lines[block.start + 1]?.trim() !== 'CHECKPOINT')) return null;
+  const fieldsAt = block.start + (lines[block.start + 1]?.trim() === 'CHECKPOINT' ? 2 : 1);
+  return readFields(lines, fieldsAt, block.end, { requireAll: true, canonical: true })?.checkpoint ?? null;
 }
 
 /**
