@@ -50,6 +50,12 @@ test('classifyProfileFailure recognizes capacity, quota, limit and auth failures
   assert.equal(classifyProfileFailure('connection reset'), 'other');
 });
 
+test('Codex App Server quota variants are limit failures even without quota wording', () => {
+  assert.equal(classifyProfileFailure('usageLimitExceeded: The request failed.'), 'limit');
+  assert.equal(classifyProfileFailure('rateLimitExceeded: The request failed.'), 'limit');
+  assert.equal(classifyProfileFailure('contextWindowExceeded: The request failed.'), 'other');
+});
+
 test('recordProfileFailure creates a ten-minute unhealthy mark', () => {
   const now = Date.parse('2026-11-24T10:00:00.000Z');
   const record = recordProfileFailure('first', '503 MODEL_CAPACITY_EXHAUSTED', { now });

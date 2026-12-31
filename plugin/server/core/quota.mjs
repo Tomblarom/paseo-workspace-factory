@@ -16,7 +16,7 @@ export const PROFILE_HEALTH_KEY = `${METADATA_KEY}.profileHealth`;
 export function classifyProfileFailure(text) {
   const value = String(text ?? '').toLowerCase();
   if (/\b503\b/.test(value) || value.includes('model_capacity_exhausted') || value.includes('capacity exhausted')) return 'capacity';
-  if (/\b429\b/.test(value) || /\brate[ _-]limit\b/.test(value) || value.includes('usage limit') || /\b\d+[- ]hour limit\b/.test(value) || /\blimit\s*(reached|exceeded|reset|hit)\b/.test(value) || value.includes('too many requests')) return 'limit';
+  if (/\b429\b/.test(value) || /\b(?:rate[ _-]limit|usagelimitexceeded|ratelimitexceeded)\b/.test(value) || value.includes('usage limit') || /\b\d+[- ]hour limit\b/.test(value) || /\blimit\s*(reached|exceeded|reset|hit)\b/.test(value) || value.includes('too many requests')) return 'limit';
   if (/\b401\b/.test(value) || /\b403\b/.test(value) || value.includes('unauthorized') || value.includes('authentication') || value.includes('auth error') || /invalid\s*(?:api\s*key|(?:auth|access|bearer)?\s*token)|api\s*key\s*(?:invalid|missing|expired|revoked)/.test(value)) return 'auth';
   if (/\b400\b|model_not_found|invalid.model|issue with the selected model|pick a different model|model.{0,90}(not (?:found|available|supported|offered)|(?:does|may) not exist)/.test(value)) return 'model';
   if (value.includes('quota')) return 'quota';
