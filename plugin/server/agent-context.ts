@@ -60,7 +60,6 @@ export function agentContextInputs(
   const lastEnd = stampMs(lastTurnEndedAt);
   const clearedAt = stampMs(asRecord(actionFact(entry, "cleared"))?.at);
   const cleanedAfter = clearedAt !== null && (lastEnd === null || clearedAt >= lastEnd);
-  const baselineValid = lastEnd !== null && !cleanedAfter && !pendingOperation;
   const provider = typeof agent.provider === "string" && agent.provider ? agent.provider : null;
   const model = typeof agent.model === "string" && agent.model ? agent.model : null;
   // Step-4 live tuple and turn-end baseline for prefix-break detection and
@@ -90,7 +89,9 @@ export function agentContextInputs(
       sessionId: baselineSession,
     }
     : null;
-  const comparable = !cleanedAfter && baseline !== null && liveSessionId !== null && baseline.sessionId === liveSessionId;
+  const sessionChanged = liveSessionId !== null && baselineSession !== null && baselineSession !== liveSessionId;
+  const baselineValid = lastEnd !== null && !cleanedAfter && !sessionChanged && !pendingOperation;
+  const comparable = !cleanedAfter && baseline !== null && liveSessionId !== null && !sessionChanged;
   const prefixBreakRetained = comparable && baseline !== null && !tuplesEqual(liveTuple, {
     provider: baseline.provider,
     model: baseline.model,
@@ -106,7 +107,7 @@ export function agentContextInputs(
     cacheTtl: cacheTtlForAgent(agent, routes),
     cacheStartAt: typeof entry?.cacheStartAt === "string" ? entry.cacheStartAt : null,
     baselineValid, prefixBreakRetained,
-    liveUsedTokens: cleanedAfter ? null : usage.used,
+    liveUsedTokens: cleanedAfter || sessionChanged ? null : usage.used,
     contextWindowMaxTokens: usage.max ?? catalogModel?.contextWindowMaxTokens,
     storedTokens, storedSameSession: baselineValid,
     cleanupProfile: settings.profile, minContextTokens: settings.minContextTokens,

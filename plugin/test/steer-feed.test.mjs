@@ -369,6 +369,30 @@ test("a live tuple that differs from a comparable baseline is a prefix break", (
   assert.match(rows[0].detail, /Settings changed/);
 });
 
+test("native session replacement invalidates the previous session's warmth and token count", () => {
+  const priorSession = {
+    ...TURN,
+    settingsBaseline: { provider: "claude", model: "claude-haiku-5-5", sessionId: "before" },
+    contextTokens: 32_864,
+  };
+  // Paseo 0.23 preserves the last usage snapshot when Claude rewinds the chat.
+  const snapshot = agent("steer-a", {
+    provider: "claude", model: "claude-haiku-5-5",
+    persistence: { sessionId: "after" },
+    lastUsage: { inputTokens: 0, cachedInputTokens: 0, contextWindowUsedTokens: 32_864 },
+  });
+  const read = (entry) => feed(paseoState([snapshot], { entries: { "steer-a": entry } }))[0];
+  const replaced = read(priorSession);
+  assert.equal(replaced.warmth, "unknown");
+  assert.equal(replaced.tokens, null);
+  const resumed = read({
+    ...priorSession, lastTurnEndedAt: iso(NOW - MIN),
+    settingsBaseline: { ...priorSession.settingsBaseline, sessionId: "after" },
+  });
+  assert.equal(resumed.warmth, "warm");
+  assert.equal(resumed.tokens, 32_864);
+});
+
 test("rows sort by scope, slot and agent", () => {
   const rows = feed(
     paseoState(
