@@ -177,18 +177,30 @@ unrelated chats use their existing Paseo tools. The Factory panel shows a
 warning when Paseo disables a Factory agent’s tools. Enable tools for the
 provider in Paseo or use the Factory panel and composer yourself.
 
-| Former terminal command | Agent tool or human action |
+| Former terminal command and options | Factory replacement |
 | --- | --- |
-| `status`, `workers` | `factory_status` in the steer’s scope or **Factory → Activity** |
-| `status --domain`, `scopes` | `/factory scopes` and the Factory panel |
-| `resume` | `factory_resume` for your own brief, or `/factory resume` in the recipient’s tab |
-| `checkpoint` | `factory_checkpoint` or `/factory checkpoint` |
-| `switch` | Preview with `factory_handover`, then repeat with the same target and `confirm`, or use **Handover** in the Factory panel |
-| `assign` | Preview and confirm `factory_assign` within the active steer’s scope, or use `/factory assign` in the composer |
-| `worker pick`, `worker start` | `factory_worker` without or with a task |
-| `worker list`, `steer add` | `/factory worker list` for priority order, `factory_steer_add` or **Add Steer** for creation |
-| `plan --adopt … --detach` | `/factory plan`; confirm the plan in Paseo |
-| `workers --prune`, `--help` | Manual register pruning removed. Composer help is available under `/factory`. |
+| `plan [scope] --adopt slot=id --detach [--source-checkpoint scope] [--json]` | Same enrollment flags in `/factory plan`, then confirm with `/factory apply <hash>`. Paseo displays the plan. |
+| `status [scope] [--json]` | `factory_status` with `json: true` for JSON. A coordinator can pass `scope`. The composer has `/factory status [scope]`. |
+| `status --domain [domain] [--json]`, `scopes [--json]` | `factory_scopes` in the coordinator tab, with optional `domain` to show the domain and its child scopes. `/factory scopes` displays all registered scopes. |
+| `resume [scope] [--agent id] [--json]` | `factory_resume` for your own brief. A coordinator can pass `scope` and `agent` for another tab. The composer has `/factory resume --brief [--agent id]`. |
+| `resume [scope] --agent worker --apply [--json]` | A coordinator uses `factory_resume` with `scope`, `agent`, and `resume: true`. A human can use `/factory resume --agent <worker-id>` and confirm recovery in Paseo. |
+| `checkpoint [scope] --task text [--test text]… [--blocker text]… [--next text]` | `factory_checkpoint` with `task`, `tests` and `blockers` arrays, and `next`, or the same flags in `/factory checkpoint`. |
+| `checkpoint [scope] --from-agent id [--next text]`, `--from-steer slot` | `factory_checkpoint` with `fromAgent` or `fromSteer` and optional `next`. Tool writes require the selected steer to be active. A coordinator can pass `scope`. |
+| `switch` with a scope, `--to slot` or `--to-agent id`, `--language` (`en` or `de`), and `--apply` | Preview with `factory_handover` using `to` or `agent` and optional `language`. Repeat the same options with `confirm` to apply. A coordinator can pass `scope`. The Factory panel offers **Handover**. |
+| `switch --no-send`, `--wait`, `--notify-previous` | The panel can stage the handoff for review. Check completion with `factory_status` and send any separate notification in Paseo. The tool returns without waiting for a reply. |
+| `assign <scope> --task text [--to slot] [--test text]… [--blocker text]… [--next text] [--expect-epoch n] [--no-send]` | `factory_assign` with `scope`, `task`, `to`, `tests`, `blockers`, `next`, `expectEpoch`, and `send: false` to record without delivery. Humans can preview and confirm `/factory assign`. |
+| `assign --confirm hash [--json]`, `assign --apply`, `--report-to id` | Repeat `factory_assign` with only `confirm`. The preview always precedes application. Factory sends the report back to the requesting tab when it differs from the recipient. |
+| `workers [scope] [--json]` | `factory_workers` for coordinators, `factory_status` for an individual scope, or `/factory workers [scope]` and **Factory → Activity**. |
+| `workers --prune [--apply] [--json]` | Manual register pruning is retired. Archive the agent in Paseo to use Factory's normal cleanup and reporting lifecycle. |
+| `worker pick [scope] [--profile name-or-id] [--failed profile --reason text] [--json]` | `factory_worker` without `task`. Pass `profile` to select, or `failed` and `reason` to record a failed route. The tool reports the route and profile selector. |
+| `worker list [scope] [--json]` | `factory_worker` with `list: true`, or `/factory worker list [scope]`. |
+| `worker start` with a scope, `--task`, `--profile` or `--model`, `--thinking`, `--mode`, `--title`, `--apply`, and `--json` | `factory_worker` with `task` and optional `profile` or `model`, `thinking`, `mode`, and `title`. Use `dryRun: true` to preview. A coordinator can pass `scope`. |
+| `steer add` with a scope, `--slot`, `--model` or `--profile`, `--thinking`, `--mode`, `--apply`, and `--json` | `factory_steer_add` with `slot`, `model` or `profile`, `thinking`, `mode`, and optional `dryRun: true`. A coordinator can pass `scope`. **Add Steer** and `/factory steer add` offer a human preview. Map the old `--spec` spelling to `model` or `profile`. |
+| `help`, `--help`, `-h` | `/factory help` or `/factory help <command>`. |
+
+Except for status, the tool replacements return model-readable text. Resolve
+automated consumers of the former CLI JSON formats before removing the CLI
+package.
 
 A handover requested by the current steer during its turn can wait for that
 turn's verified checkpoint and idle state. Use `factory_status` to check the
@@ -206,16 +218,10 @@ coordinator. Remote worker creation uses the destination's active steer as its
 parent. A regular outside chat can draft a task for you to confirm in the
 composer with `/factory assign <scope> --task "…"`.
 
-| Coordinator's previous command | Tool in the coordinator tab |
-| --- | --- |
-| `status <scope> [--json]` | `factory_status` with `scope` and optional `json: true` |
-| `workers <scope>`, `scopes`, `status --domain` | `factory_workers` with `scope`, or `factory_scopes` with optional `domain` |
-| `worker pick/list/start <scope>` | `factory_worker` with `scope`, then `profile`, `list: true` or `task` as needed |
-| `assign <scope> --to <slot> --expect-epoch <n>`, `assign --confirm <hash>` | `factory_assign` with `scope`, `task`, `to` and `expectEpoch`, then call again with only `confirm`. The receipt belongs to the requesting tab and can be used once. |
-| `checkpoint <scope> --from-agent <id>` | `factory_checkpoint` with `scope` and `fromAgent` pointing to the active steer |
-| `resume <scope> [--agent <id>] [--apply]` | `factory_resume` with `scope`, optional `agent`, and `resume: true` to continue an interrupted worker |
-| `switch <scope> --to <slot>` or `--to-agent <id>` | `factory_handover` with `scope` and either `to` or `agent`, then repeat with `confirm` from the preview |
-| `steer add <scope>` | `factory_steer_add` with `scope` and the desired `slot` and route |
+Use `factory_scopes` to verify the hub or domain can see the intended
+destinations. Close and reopen an idle tab if it was open before enrollment or
+before adding the first child scope. Its scope and role determine the toolset
+when Paseo opens the session.
 
 For worker start and steer creation, pass a profile or `model` in
 `provider/model` format. A model ID can contain slashes. For example,
@@ -229,47 +235,40 @@ automatic account selection.
 
 ### Tool rollout for running scopes
 
-Keep the CLI-bearing build until every returning tab has successfully called its required Factory tools on its intended provider route, or its provider session has closed for a controlled reopen. A required tool disabled by provider policy blocks CLI removal for that route. Transfer its work to a verified tab or to a human in the Factory panel before cutover.
+Keep the CLI-bearing build until every returning tab has successfully called its required Factory tools on its intended provider route, or the tab is ready for a controlled idle reopen with the previous package available for rollback.
+A required tool disabled by provider policy blocks CLI removal for that route.
+Transfer its work to a verified tab or to a human in the Factory panel before cutover.
 
-1. The native-profile build can ship independently. Run the Codex
-   `dev/demo/acceptance tools-real` case and the cross-scope
-   `dev/demo/acceptance scripted x` case on dedicated Paseo 0.23.0 daemons.
-   Verify tool delivery for the production coordinator's Claude route on an
-   isolated daemon, then walk through every operation in the coordinator
-   table from its own tab. Keep the live CLI-bearing build until every
-   replacement is verified. Back up the current plugin and settings as
-   described under [Upgrade and rollback](#upgrade-and-rollback).
-2. Pause Factory supervision. Save a checkpoint for each active steer,
-   let turns and provider-owned background jobs finish, and resolve pending
-   handovers and assignment confirmations. Enroll the authorized outside coordinator while its CLI still
-   works. Record which project scopes it must reach.
-3. Replace the whole installed plugin directory with the tool-enabled transitional build
-   `7de3cab` and run `paseo plugin reload workspace-factory` against that
-   daemon. This build still ships the terminal entry point. Send a short
-   instruction in each returning tab to use Factory tools. Verify
-   `factory_status` from the steer and `factory_resume` from the worker on
-   the routes used by those tabs. Check the Factory panel for restrictions.
-   This transitional build checks the base tools. The coordinator toolset
-   must already have passed the separate demo in step 1. This transitional
-   build alone cannot establish coordinator readiness for CLI removal.
-4. At another idle boundary, replace that directory with the plugin-only build
-   and reload again. Paseo can refresh a live MCP tool list on its next access.
-   The next prompt after the turn and background work finish reopens a session
-   whose launch instructions or tools changed. Tell returning agents to use
-   the tools and update obsolete terminal instructions in managed projects.
-   Verify the nine tools in the Claude coordinator tab before unpausing. If
-   the coordinator cannot use a required tool, roll back while paused. For
-   other routes that cannot use their tools, use the panel. Unpause once
-   each continuing route has a working procedure. If a steer needs to start
-   workers and its provider cannot use the tools, hand over to a tool-enabled
-   standby before removing the old package. For any returning tab with no
-   verified tool call, save its checkpoint and verify the provider session is
-   closed before replacing the CLI-bearing build. Hold supervision, schedules and ordinary prompts
-   while opening it for a tool probe. Verify its registration and, for workers,
-   the native owner link. If the probe fails, restore the CLI-bearing package
-   while the work remains paused.
-5. To roll back, pause again and wait for an idle boundary. Disable the
-   plugin, restore the previous package and its matching settings backup,
-   then enable it. Restore the pre-v5 settings for the original build.
-   The previous package restores the terminal entry point. Use a short prompt
-   with the matching instructions in each returning tab before unpausing.
+1. Run the isolated Sol, Claude, scripted coordinator, and upgrade checks
+   in [Testing](testing.md#native-agent-tools). Back up the current
+   CLI-bearing plugin and matching settings as described under
+   [Upgrade and rollback](#upgrade-and-rollback).
+2. In every enrolled workspace, record the returning steers and workers,
+   their provider tool settings, active holder, epoch and worker owner.
+   Finish in-flight turns and provider-owned work. Save checkpoints,
+   settle pending handovers and assignments, and pause supervision and other
+   scheduled prompts. Enroll the outside coordinator as a hub or domain
+   while the old package is installed. Record the scopes it should reach.
+3. At the idle boundary, install the candidate and reload the plugin.
+   Paseo refreshes attachment definitions on the next MCP access and reopens
+   a stale provider session on the next safe idle prompt when its launch
+   contract changed. Send one probe per returning tab. In a steer tab, verify
+   `factory_status` and `factory_resume`. In a worker tab, verify
+   `factory_resume`, the worker’s assignment and its owner. Confirm the
+   outside coordinator sees the expected scopes and workers. A tab with
+   provider-owned work, pending permissions, or disabled tools requires
+   explicit resolution before regular work resumes.
+4. If the idle probe returns without its required tools, verify the provider's
+   tool settings and trace the reopen. Reopen the idle session natively and
+   repeat the probe. For Claude, give the current tool instruction in the
+   first resumed message. Paseo 0.23.0 uses Claude's saved prompt snapshot
+   when the append is unchanged and requests a fresh prompt for a changed
+   append. Review any native permission prompt under the tab's current
+   policy and check the Factory panel for unavailable tools.
+5. Roll back while paused if any continuing route fails its probe and has
+   no verified alternative. Disable the candidate, restore the original
+   directory and matching settings backup, and enable the original plugin.
+   Check its health, workspace registrations, epochs, checkpoints and
+   pending reports. Reopen idle returning tabs with the previous instructions.
+   The original package provides the CLI during recovery. On success, resume
+   supervision and scheduled work after the new tool calls succeed.

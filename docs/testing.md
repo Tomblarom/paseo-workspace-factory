@@ -105,52 +105,56 @@ DEMO_SCOPE_COUNT=30 DEMO_PLUGIN_REF="$(git rev-parse eff5510)" dev/demo/acceptan
 ### Native agent tools
 
 The scripted `t` case uses Paseo’s MCP transport to call the steer and worker
-tools, checks that a non-steer must use the human assignment preview, verifies
-a provider with tools disabled, and reports serialized schema
-sizes for the Factory tools (2,553 bytes for a scope steer and 229 bytes for a
-worker in the current build). Set `DEMO_TOOLS_UI=1` to check the warning
-in Chromium at 390 px. Upgrades from `main` at `9e24b3c` directly to the
-plugin-only build and through `7de3cab` passed. Both busy scripted agents
-listed the updated tools through their existing MCP connections after reload.
-Both provider processes reopened on the next prompt. Rollback restored the
-entry point, settings and pending report with the same workspace and epoch.
+tools. It verifies a provider with Paseo tools disabled exposes zero Factory
+tools and shows the warning in the Factory status RPC. Set `DEMO_TOOLS_UI=1`
+to check the warning in Chromium at 390 px.
 
-The scripted `x` case adopts an existing chat from a separate project as the
-hub steer. Its nine tools serialize to 3,825 bytes. It lists scopes, reads
-status as text and JSON, reads the worker register and both kinds of brief,
-lists and picks worker routes, starts remote workers, saves the active steer’s
-checkpoint, and adds and switches to a remote standby. It previews an
-assignment against the expected slot and epoch, rejects invalid values,
-delivers on confirmation, rejects a replay and receives the report. It also
-recovers an interrupted worker and checks the full slash-qualified model ID
-in worker and steer snapshots and the handover packet.
+The scripted `x` case adopts a hub steer from a separate project. It checks
+scopes, text and structured status, workers, worker and scope briefs, route
+listing, worker start and recovery, checkpoints from agents, steer creation,
+and handover. It verifies an assignment preview against slot and epoch,
+confirmation and delivery, replay refusal, and the report back to the hub.
+Explicit and profile-based launches preserve the full slash-qualified model ID.
+
+The serialized Factory MCP catalog measures 3,296 bytes for the seven
+scope-steer tools, 4,198 bytes for the nine hub/domain tools, and 229 bytes
+for the single worker tool. Advisors receive no Factory tools. These counts
+measure the schemas and descriptions sent by MCP. Provider tokenization,
+tool selection, role prompts, and tool replies have separate costs.
+
+The upgrade from `7127ebf` covered three scopes. The busy steer and worker
+listed the updated tools on their existing ACP MCP connections, then both
+provider processes reopened on their next prompt. The reload retained the
+workspace, holder, epoch, checkpoint, and pending worker report. Rollback
+restored the CLI-bearing package and preserved the settings, checkpoint,
+and report delivery.
 
 On the unchanged `native-profiles` build at `752aa55`, OpenCode 2.6.7
 completed two turns using a loopback Chat Completions fixture. The profile-based worker
 and the `worker start --model` worker both ran `demo-local/some-model`.
 Worker pick, both steer creation routes and handover also preserved the ID.
 
-Codex CLI 0.180.0 also exercised the full tool loop via its app-server with a
-loopback Responses fixture using the `gpt-5.3-codex` catalog entry. The fixture
-supplied the model responses. In a separate upgrade from `9e24b3c`, both
-in-flight Codex turns finished. The next prompt reopened each saved thread with
-the new role instructions and both agents called a Factory tool. The initial
-fixture request under `gpt-6.2-sol`
-lacked the Factory tool definitions even though the app-server reported the
-Paseo MCP connection ready. The subscription-backed case uses one or two
-dedicated Codex demo homes and still needs verification on the intended route.
+The `tools-real` case ran on Paseo 0.23.0 with subscription-backed
+GPT-6.2 Sol and Claude Sonnet. Both steers called status and resume, started a
+scripted worker, received its report after returning idle, and completed a
+previewed and confirmed handover. Claude also listed scopes and workers and
+confirmed delivery of an assignment to an enrolled scope in another project.
+The isolated Claude run used the native `bypassPermissions` mode after a run
+in the default mode stalled on its first Factory tool. The test uses read-only
+login mounts, disposable provider homes, and synthetic prompts.
 
-In Paseo 0.23.0, Claude builds a native Paseo MCP server from the launch
-catalog. Muse receives the session MCP server configuration on both start
-and resume. These paths were checked in the adapters. Live delivery on both
-providers remains unverified. The scripted coordinator case verifies the
-tool contract and cross-scope behavior. The intended Claude route must also
-pass the coordinator [rollout checks](configuration.md#tool-rollout-for-running-scopes)
-before the CLI-bearing build can be removed.
+The separate Codex loopback fixture exercised the app-server with
+`gpt-5.3-codex`. In an upgrade from `9e24b3c`, both in-flight Codex turns
+finished and called a Factory tool after reopening their saved threads. That
+fixture's first `gpt-6.2-sol` request omitted the definitions. The
+subscription-backed Sol run above verified the intended model route.
+Muse delivery has been checked at the adapter and remains unverified live.
 
 ```bash
 clear
-DEMO_TOOLS_UI=1 dev/demo/acceptance scripted t p x
-DEMO_PLUGIN_REF="$(git rev-parse 9e24b3c)" dev/demo/acceptance upgrade "$PWD/plugin"
-dev/demo/acceptance tools-real
+dev/demo/acceptance scripted t p x
+DEMO_PLUGIN_REF="$(git rev-parse 7127ebf)" DEMO_SCOPE_COUNT=3 dev/demo/acceptance upgrade "$PWD/plugin"
+DEMO_CODEX_HOME_7=/path/to/codex-demo-home \
+  DEMO_CLAUDE_CREDENTIALS=/path/to/claude-demo/.credentials.json \
+  dev/demo/acceptance tools-real
 ```
