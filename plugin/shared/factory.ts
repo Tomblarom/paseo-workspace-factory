@@ -691,6 +691,12 @@ export const factoryQuota = defineRpc({
   }),
 });
 
+export const factoryZeroSubStatus = defineRpc({
+  name: "factory.zerosub.status",
+  input: z.object({}),
+  output: z.enum(["connected", "missing", "unreadable"]),
+});
+
 const steerAddArgs = {
   repo: z.string().min(1).optional(),
   workspaceId: z.string().min(1).optional(),

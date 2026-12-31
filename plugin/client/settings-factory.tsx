@@ -22,12 +22,14 @@ import {
 import { setCheckpointInChat } from "./checkpoint-display.js";
 import { AutosaveInput, SettingsSaveError, useAutosave } from "./settings-autosave.js";
 import { type SettingsEdit } from "./settings-edit.js";
+import { ZeroSubSetting } from "./zerosub-setting.js";
 import { ProfileSettingsSections } from "./settings-profiles.js";
 
 export function FactorySettings(props: PluginSurfaceProps) {
   return (
     <View style={{ gap: props.layout.compact ? 12 : 16 }}>
       <PauseFactorySetting />
+      <ZeroSubSetting hostId={props.host.id} />
       <FactoryConfigSections {...props} />
       <CleanupSettingsSection />
       <SteerMenuSettingsSection />
@@ -74,7 +76,7 @@ export function FactoryConfigSections({ layout, theme, host, onContinueSetup }: 
 
   return (
     <View style={{ gap: layout.compact ? 8 : 12 }}>
-      {onContinueSetup ? null : profiles}
+      {onContinueSetup ? <ZeroSubSetting hostId={host.id} setup /> : profiles}
       <SettingsSection title="Host">
         <SettingsCard>
           <AutosaveInput

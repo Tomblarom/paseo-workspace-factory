@@ -171,3 +171,16 @@ test("resolveZerosub prefers the value and fails suppliers soft", async () => {
   assert.equal(await resolveZerosub({ getZerosub: async () => { throw new Error("offline"); } }), null);
   assert.equal(await resolveZerosub({}), null);
 });
+
+test("ZeroSub settings distinguish absent or disabled, connected and unreadable", async () => {
+  const { readZeroSubStatus } = await import("../server/zerosub-runtime.ts");
+  const ready = async () => ({ accounts: [], agentAccount: {}, pending: {} });
+  const unavailable = async () => null;
+  const running = () => [{ id: "zerosub", status: "running" }];
+  assert.equal(await readZeroSubStatus(unavailable, () => []), "missing");
+  assert.equal(await readZeroSubStatus(ready, () => [{ id: "zerosub", status: "disabled" }]), "missing");
+  assert.equal(await readZeroSubStatus(ready, running), "connected");
+  assert.equal(await readZeroSubStatus(unavailable, running), "unreadable");
+  assert.equal(await readZeroSubStatus(ready, () => [{ id: "zerosub", status: "error" }]), "unreadable");
+  assert.equal(await readZeroSubStatus(ready, () => { throw new Error("Offline"); }), "unreadable");
+});

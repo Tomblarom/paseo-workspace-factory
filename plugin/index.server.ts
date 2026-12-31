@@ -59,7 +59,7 @@ import {
 } from "./server/supervise.js";
 import { startQuotaTimer } from "./server/quota.js";
 import { getQuota } from "./server/quota-rpc.js";
-import { readZerosubStateSafe } from "./server/zerosub-runtime.js";
+import { readZeroSubStatus, readZerosubStateSafe } from "./server/zerosub-runtime.js";
 import { isAdvisorSteer, providerIsSensitive } from "./server/core/config.mjs";
 import { ROLE_RULES_ID, isolatedSteerEnv, rolePromptForOpen, withFactoryCli, workerEnvAdditions } from "./server/core/role-prompts.mjs";
 import { createPaseoCli, readPaseoAgents } from "./server/core/paseo.mjs";
@@ -99,6 +99,7 @@ import {
   factoryWorkerPick,
   factoryWorkerStart,
   factoryWorkers,
+  factoryZeroSubStatus,
 } from "./shared/factory.js";
 import {
   factoryCleanupSettings,
@@ -216,6 +217,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   server.handle(factoryWorkerList, (input, ctx) => listWorkersModels(input, ctx, loader, quotaDisplay));
   server.handle(factoryWorkerStart, (input, ctx) => startWorkerRpc(input, ctx, loader, quotaDisplay));
   server.handle(factoryDrain, runDrain);
+  server.handle(factoryZeroSubStatus, () => readZeroSubStatus());
   server.handle(factoryQuota, (input, ctx) => getQuota(input, ctx, loader, quotaDisplay));
   server.handle(factoryAssignPreview, (input, ctx) => previewAssign(input, ctx, loader));
   server.handle(factoryAssignConfirm, (input, ctx) => confirmAssign(input, ctx, loader));
