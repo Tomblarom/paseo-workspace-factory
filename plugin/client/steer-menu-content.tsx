@@ -103,6 +103,9 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
               ? "This rewinds the conversation and removes later messages from this tab."
               : "This starts a new steer tab and preserves this conversation in the archive."}
           </Text>
+          {(plan.workerCount ?? 0) > 0 ? (
+            <Text style={foreground}>{plan.workerCount === 1 ? "1 worker moves" : `${plan.workerCount} workers move`} to the new steer.</Text>
+          ) : null}
           {plan.refreshMode === "new-agent" && typeof plan.provider === "string" && typeof plan.model === "string" ? (
             <Text style={foreground}>{plan.provider}/{plan.model}. Paseo may use a different account.</Text>
           ) : null}

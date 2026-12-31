@@ -84,7 +84,6 @@ import {
   METADATA_KEY,
   createPaseoCli,
   lookupCreationReceipt,
-  parentOf,
   readPaseoAgents,
   readPaseoState,
 } from "./core/paseo.mjs";
@@ -463,12 +462,6 @@ async function readResetHistory(deps?: FreshDeps) {
   return deps.readResetHistorySetting();
 }
 
-function requireResetReplacementSafe(sourceId: unknown, agents: any[]) {
-  if (agents.some((agent) => parentOf(agent) === sourceId)) {
-    throw new Error("Reset would archive this steer while it still has attached agents. Finish or detach those agents before replacing the steer.");
-  }
-}
-
 async function freshPolicy(paseo: any, loader: ConfigLoader, deps: FreshDeps | undefined, discovery: any, config?: any) {
   const [snapshot, providers, workspace] = await Promise.all([
     readAdmissionSnapshot({ ...deps, getConfig: () => config ?? loader.loadEffectiveConfig() }),
@@ -505,6 +498,7 @@ async function freshRpcOptions(input: FreshInput, paseo: any, loader: ConfigLoad
     quotaSnapshot: policy.quotaSnapshot, zerosub: policy.zerosub, repoPublic: policy.repoPublic,
     readPolicy: () => freshPolicy(paseo, loader, deps, discovery),
     lookupReceipt: deps?.lookupFreshReceipt ?? lookupCreationReceipt,
+    moveResetWorkers: resetting, paseoCli: deps?.workerHandoverCli,
     ...(deps?.lock ? { lock: deps.lock } : {}),
   };
   return { ...found, options, resetHistory };
@@ -532,9 +526,6 @@ export async function previewFresh(
 ): Promise<any> {
   const found = await freshRpcOptions(input, paseo, loader, deps);
   const dry: any = await freshSteer(found.options);
-  if (input.resetQuota !== undefined && dry.refreshMode === "new-agent") {
-    requireResetReplacementSafe(dry.from, found.snapshot.agents);
-  }
   if (dry.refreshMode !== "noop") await confirmResetQuota(input, dry.from, found, paseo, deps);
   const { scope, deprecatedAlias } = found;
   return {
@@ -555,6 +546,7 @@ export async function previewFresh(
     checkpointAt: dry.checkpointAt ?? null,
     warnings: Array.isArray(dry.warnings) ? dry.warnings : [],
     refreshMode: dry.refreshMode ?? "new-agent",
+    workerCount: dry.workerCount,
     fingerprint: freshFingerprint(freshIdentityOf(dry)),
     scope,
     deprecatedAlias,
@@ -633,13 +625,7 @@ export async function applyFresh(
       if (candidate.refreshMode !== "noop" && await readResetHistory(deps) !== found.resetHistory) {
         throw new Error("Something changed since the Reset Steer preview. Review the current chat history setting and confirm again.");
       }
-      if (candidate.refreshMode === "new-agent") {
-        requireResetReplacementSafe(candidate.from, await readPaseoAgents(paseo));
-      }
     },
-    ...(input.resetQuota !== undefined && dry.refreshMode === "new-agent" ? {
-      beforeArchive: async (agentId: string) => requireResetReplacementSafe(agentId, await readPaseoAgents(paseo)),
-    } : {}),
     send: !stage,
     stageRewind: stage,
     ...(stage ? { stageReplacement: (args: { workspaceId: string; agentId: string; packet: string; epoch: number }) =>

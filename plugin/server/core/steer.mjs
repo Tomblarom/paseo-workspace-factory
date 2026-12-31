@@ -34,7 +34,7 @@ import { actionFact } from './action-facts.mjs';
 import { freshCreationRoute, freshLiveRoute } from './fresh-route.mjs';
 import { routeMatchesIntent } from './routing.mjs';
 import { ACCOUNT_METADATA_KEY } from './zerosub.mjs';
-import { finishWorkerHandover, planWorkerHandover } from './workers.mjs';
+import { finishWorkerHandover, moveHandoverWorkers, planWorkerHandover } from './workers.mjs';
 import { createGit, gitDirectoryKind, readCheckpointGit } from './local.mjs';
 
 export const STEER_INTERRUPTION_KEY = `${METADATA_KEY}.interruptedSteer`;
@@ -1691,7 +1691,7 @@ function freshSourceChanged(before, current) {
 
 async function replacementFresh({ client, discovery, config, status, expected, kind, slot = null, active = false,
   single, sources, owner = null, apply, lookupReceipt, execute, lock, now, callerId = null, policy, intent,
-  confirmPreview, readPolicy, archivePrevious }) {
+  confirmPreview, readPolicy, archivePrevious, moveResetWorkers }) {
   const workspaceId = status.workspace.id;
   const workspace = client.workspaces.ref(workspaceId);
   const scopeId = discovery.scope?.id ?? status.repo;
@@ -1732,6 +1732,15 @@ async function replacementFresh({ client, discovery, config, status, expected, k
     profileSuggestion: null,
     applied: apply, delivered: false, deliveryError: null, previousNotified: false, reused: false, renameError: null,
   });
+  const planResetWorkers = (source, agents) => {
+    if (!moveResetWorkers) return undefined;
+    const children = agents.filter((agent) => !agent.archivedAt && parentOf(agent) === source.id);
+    const workers = planWorkerHandover({ agents: children, scopeId, workspaceId, fromId: source.id, fromSlot: slot,
+      aliases: discoveryScopeAliases(discovery) });
+    const blocked = children.filter((agent) => !workers.some((worker) => worker.id === agent.id));
+    if (blocked.length) throw new SwitchRefused(`${blocked.map((agent) => agent.title || agent.id).join(', ')} cannot move to the new steer.`);
+    return { scopeId, workers };
+  };
   const readSource = async (source) => (await client.agents.ref(source.id).refresh?.())?.agent;
   const possibleLegacyWorkers = kind === 'worker' ? status.workers.filter((agent) => single && agent.id !== single.id &&
     agent.title === single.title && agent.workspaceId === single.workspaceId &&
@@ -1749,6 +1758,7 @@ async function replacementFresh({ client, discovery, config, status, expected, k
     if (pending) validateIntent(pending.record);
     const record = pending?.record ?? resolve(from, await readSource(from) ?? from, policy, metadataAtPreview);
     const result = resultOf(from, record);
+    if (moveResetWorkers) result.workerCount = planResetWorkers(from, discovery.agents ?? []).workers.length;
     if (pending?.committed) Object.assign(result, { to: expected.activeAgentId, epochBumped: false });
     return { from, result };
   }
@@ -1789,6 +1799,7 @@ async function replacementFresh({ client, discovery, config, status, expected, k
       if (callerId && callerId !== receiptId && callerId !== from.id) throw new SwitchRefused('Only the active steer may request active Fresh');
       const result = resultOf(from, record);
       await confirmPreview?.(result);
+      if (moveResetWorkers) result.resetWorkers = planResetWorkers(from, await readPaseoAgents(client));
       return { from, result: { ...result, to: receiptId, reused: true, epochBumped: false } };
     }
     if (active && record?.op.params.steerRole === 'advisor') throw freshRecoveryFail('an advisor cannot become active');
@@ -1867,6 +1878,7 @@ async function replacementFresh({ client, discovery, config, status, expected, k
         throw freshRecoveryFail('the source changed while recording the request; reopen Fresh');
       }
     }
+    if (moveResetWorkers) result.resetWorkers = planResetWorkers(from, await readPaseoAgents(client));
     held.verify();
     const created = receiptId ? (await confirmCreationReceipt(run, record.op, observed.config, receiptId, freshRecoveryFail)).id
       : (await run(record.op, observed.config))?.agentId;
@@ -1891,14 +1903,20 @@ async function replacementFresh({ client, discovery, config, status, expected, k
   });
 }
 
-async function archiveFreshSource(client, agentId, beforeArchive) {
+async function archiveFreshSource(client, agentId, checkChildren, held) {
   const handle = client.agents.ref(agentId);
   const before = (await handle.refresh())?.agent;
   if (!before || before.archivedAt) return;
   if (BUSY.has(before.status) || before.activeTurn || before.pendingPermissions?.length) {
     throw new SwitchRefused('The previous agent is running. Wait for it to finish, then retry the confirmed Fresh.');
   }
-  await beforeArchive?.(agentId);
+  if (checkChildren) {
+    const children = (await readPaseoAgents(client)).filter((agent) => parentOf(agent) === agentId);
+    if (children.length) {
+      throw new SwitchRefused(`${children.map((agent) => agent.title || agent.id).join(', ')} still attached, so the previous steer was kept open.`);
+    }
+  }
+  held?.verify();
   try {
     const archived = await handle.archive();
     if (archived?.archivedAt) return;
@@ -1911,15 +1929,31 @@ async function archiveFreshSource(client, agentId, beforeArchive) {
   }
 }
 
-async function finishFreshReplacement({ client, workspaceId, sourceId, result, send, stageReplacement, lock, checkPrivacy, authority, messageId, beforeArchive }) {
+async function finishFreshReplacement({ client, workspaceId, sourceId, result, send, stageReplacement, lock, checkPrivacy, authority, messageId, paseoCli }) {
   const agentId = result.to;
+  const { resetWorkers, ...applied } = result;
+  result = applied;
+  if (resetWorkers) {
+    await lock(workspaceLockName(workspaceId), async (held) => {
+      const current = (await client.workspaces.ref(workspaceId).refresh())?.metadata?.[METADATA_KEY];
+      if (current?.epoch !== result.epoch || (authority && current.activeAgentId !== agentId)) {
+        throw new SwitchRefused('Control changed, so the previous steer was kept open.');
+      }
+      try {
+        await moveHandoverWorkers({ client, workspaceId, held, paseoCli, toId: agentId, owner: result.slot, ...resetWorkers });
+      } catch {
+        throw new SwitchRefused('The worker transfer could not be confirmed, so the previous steer was kept open.');
+      }
+      await archiveFreshSource(client, sourceId, true, held);
+    });
+  }
   const { packet, epoch } = result;
   const actionId = send ? await reserveFreshPacket({ client, workspaceId, agentId, packet, epoch, lock, authority, messageId }) : null;
   if (!send && stageReplacement) {
     const { stageId } = await stageReplacement({ workspaceId, agentId, packet, epoch });
     result.stageId = stageId;
   }
-  await archiveFreshSource(client, sourceId, beforeArchive);
+  if (!resetWorkers) await archiveFreshSource(client, sourceId);
   try {
     await retryOnLockBusy(() => updateAgentEntry({ client, workspaceId, agentId, lock, patch: (entry) =>
       entry?.lastTurnEndedAt || actionFact(entry, 'refreshed')?.mode === 'new-agent' ? null
@@ -1949,7 +1983,7 @@ async function finishFreshReplacement({ client, workspaceId, sourceId, result, s
  * key under the workspace lock. Only active replacement advances the epoch.
  * `send: false` leaves the brief for the caller to stage or deliver.
  */
-export async function freshSteer({ client, discovery, config, apply = false, send = true, stageRewind = false, stageReplacement = null, beforeArchive = null, archivePrevious = false, slot: slotArg = null, workerId = null, language = runtime().handoffLanguage, git, lock = withLock, lookupReceipt, execute, now = () => new Date(), workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, zerosub = null, rewindClient = null, requireRefreshMode = null, promptOptions, callerId = null, admitTarget = null, provider = null, model = null, confirmPreview = null, readPolicy = null, repoPublic = discoveredRepoPublic(discovery) }) {
+export async function freshSteer({ client, discovery, config, apply = false, send = true, stageRewind = false, stageReplacement = null, moveResetWorkers = false, paseoCli, archivePrevious = false, slot: slotArg = null, workerId = null, language = runtime().handoffLanguage, git, lock = withLock, lookupReceipt, execute, now = () => new Date(), workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, zerosub = null, rewindClient = null, requireRefreshMode = null, promptOptions, callerId = null, admitTarget = null, provider = null, model = null, confirmPreview = null, readPolicy = null, repoPublic = discoveredRepoPublic(discovery) }) {
   const status = steerStatus(discovery, { config });
   if (!status.workspace || !status.state) throw new SwitchRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
@@ -1965,7 +1999,7 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
   const policy = { config, providers: discovery.providers, repoPublic,
     quotaSnapshot, quotaExhaustedPct, zerosub };
   const replacement = (options) => replacementFresh({ client, discovery, config, status, expected, apply,
-    lookupReceipt, execute, lock, now, callerId, policy, intent, confirmPreview, readPolicy, archivePrevious, ...options });
+    lookupReceipt, execute, lock, now, callerId, policy, intent, confirmPreview, readPolicy, archivePrevious, moveResetWorkers, ...options });
   const hasPending = (sources, kind, slot = null) =>
     !!freshSourceRecord(discovery.mainWorkspace?.metadata, sources, kind, expected, slot, slot === expected.activeSteer);
   const tryRewind = (source, sources, kind, slot = null) => typeof rewindClient === 'function' && source &&
@@ -1974,7 +2008,7 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
     workerModel, rewindClient, checkPrivacy, requireRefreshMode, promptOptions, confirmPreview, intent };
   const target = wantSlot ? String(slotArg).trim().toUpperCase() : expected.activeSteer;
   if (!wantWorker && !/^[A-Z]$/.test(target ?? '')) throw new SwitchRefused(`Not a steer slot: ${JSON.stringify(slotArg)}`);
-  const shared = { client, discovery, status, expected, apply, send, stageReplacement, beforeArchive, language, git, workerModel,
+  const shared = { client, discovery, status, expected, apply, send, stageReplacement, paseoCli, language, git, workerModel,
     lock, now, checkPrivacy, requireRefreshMode, promptOptions, replacement, tryRewind, rewindArgs };
   if (wantWorker) return freshWorkerAgent({ ...shared, workerId: String(workerId).trim() });
   if (target !== expected.activeSteer) return freshNonActiveSteer({ ...shared, slot: target, intent, confirmPreview });
@@ -2012,7 +2046,7 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
       { userMessage: wantsScopeUserMessage(status, gitSnapshot) }), language }, { discovery, git, language, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
   result.packetChars = result.packet.length;
   return finishFreshReplacement({
-    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, beforeArchive,
+    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, paseoCli,
     authority: { scopeId: expected.scope?.id ?? status.repo, agentId: freshId },
   });
 }
@@ -2114,7 +2148,7 @@ async function unusedStandby(client, agent, entry) {
 }
 
 /** A standby replacement keeps the slot and role without taking authority. */
-async function freshNonActiveSteer({ client, discovery, status, expected, slot, apply, send, stageReplacement, beforeArchive, language,
+async function freshNonActiveSteer({ client, discovery, status, expected, slot, apply, send, stageReplacement, paseoCli, language,
   git, workerModel, lock, checkPrivacy, requireRefreshMode, promptOptions, replacement, tryRewind, rewindArgs, intent, confirmPreview }) {
   const holders = status.steers.filter((s) => s.slot === slot);
   if (!holders.length) throw new SwitchRefused(`No live Steer ${slot} to refresh for ${status.repo}; plan and apply one first`);
@@ -2187,7 +2221,7 @@ async function freshNonActiveSteer({ client, discovery, status, expected, slot, 
   });
   result.packetChars = result.packet.length;
   return finishFreshReplacement({
-    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, beforeArchive,
+    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, paseoCli,
   });
 }
 

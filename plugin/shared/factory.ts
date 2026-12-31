@@ -326,6 +326,7 @@ export const factoryFreshPreview = defineRpc({
     model: z.unknown().optional(),
     routeEvidence: z.unknown().optional(),
     refreshMode: z.string().optional(),
+    workerCount: z.number().int().nonnegative().optional(),
     packet: z.string(),
     packetChars: z.number(),
     checkpoint: z.boolean(),

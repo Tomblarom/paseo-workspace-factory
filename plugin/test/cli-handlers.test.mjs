@@ -1781,7 +1781,7 @@ test("Reset Steer rewinds the live proxy tuple in place and stages the brief at 
 });
 
 test("Reset Steer requires fresh confirmation when the chat history setting changes", async () => {
-  const { world, workspace, active, worker, paseo } = activationWorld();
+  const { world, workspace, active, paseo } = activationWorld();
   active.capabilities = { supportsRewindConversation: true };
   const context = { paseo };
   const input = { workspaceId: workspace.id, slot: "A", resetQuota: "unknown" };
@@ -1805,8 +1805,6 @@ test("Reset Steer requires fresh confirmation when the chat history setting chan
       };
     },
   };
-  await assert.rejects(handlers.previewFresh(input, context, loader, deps), /still has attached agents/);
-  delete worker.labels[PARENT_LABEL];
   assert.equal((await handlers.previewFresh(input, context, loader, deps)).refreshMode, "new-agent");
   await assert.rejects(handlers.previewFresh(input, context, loader, {
     ...deps, readResetHistorySetting: undefined,
@@ -1878,10 +1876,6 @@ for (const keepHistory of [null, true, false]) test(`Fresh replacement with hist
   await assert.rejects(handlers.applyFresh({ ...input, archivePrevious: true, fingerprint: "stale" },
     { paseo }, loader, deps), /Something changed|Confirm the archive action/);
   if (keepHistory !== null) {
-    worker.labels[PARENT_LABEL] = active.id;
-    await assert.rejects(handlers.applyFresh({ ...confirmation, fingerprint: preview.fingerprint }, { paseo }, loader, deps),
-      /still has attached agents/);
-    delete worker.labels[PARENT_LABEL];
     let reads = 0;
     await assert.rejects(handlers.applyFresh({ ...confirmation, fingerprint: preview.fingerprint }, { paseo }, loader, {
       ...deps,
@@ -1899,6 +1893,95 @@ for (const keepHistory of [null, true, false]) test(`Fresh replacement with hist
   assert.equal(created.length, 1);
   assert.deepEqual(archived, [active.id]);
   assert.deepEqual(world.sent, []);
+});
+
+function replacementReset(slot = "A") {
+  const { world, workspace, active, target, worker, paseo } = activationWorld();
+  const source = slot === "A" ? active : target;
+  Object.assign(worker, { status: "running", activeTurn: { id: "worker-turn" }, persistence: { sessionId: "worker-session" } });
+  Object.assign(worker.labels, { [LABEL.owner]: slot, [PARENT_LABEL]: source.id });
+  const registerBefore = structuredClone(workspace.metadata[WORKERS_KEY]);
+  const workerBefore = structuredClone(worker);
+  const receipts = new Map();
+  const calls = [];
+  world.createAgent = async (workspaceId, request) => {
+    const [provider, model] = request.config.provider.split("/");
+    const replacement = { ...source, id: "steer-replacement", workspaceId, title: request.title,
+      provider, model, labels: request.labels, metadata: request.metadata };
+    world.agents.push(replacement);
+    receipts.set(request.idempotencyKey, { phase: "completed", agentId: replacement.id, idempotencyKey: request.idempotencyKey });
+    calls.push(["create", replacement.id]);
+    return { refresh: async () => ({ agent: structuredClone(replacement) }) };
+  };
+  world.archiveAgent = (agent) => {
+    calls.push(["archive", agent.id]);
+    for (const child of world.agents.filter(({ labels }) => labels[PARENT_LABEL] === agent.id)) {
+      child.archivedAt = "2026-12-31T12:00:00Z";
+    }
+  };
+  const deps = {
+    readResetHistorySetting: async () => true,
+    zerosub: null,
+    lookupFreshReceipt: async (_kind, key) => receipts.get(key) ?? null,
+    workerHandoverCli: (args) => {
+      const [, command, id, flag, value] = args;
+      assert.deepEqual([command, id, flag], ["update", worker.id, "--label"]);
+      calls.push(["move", id]);
+      Object.assign(worker.labels, Object.fromEntries(value.split(",").map((label) => label.split("="))));
+    },
+  };
+  const context = { paseo };
+  const input = { workspaceId: workspace.id, slot, resetQuota: "unknown" };
+  const preview = () => handlers.previewFresh(input, context, loader, deps);
+  const apply = (plan) => handlers.applyFresh({ ...input, archivePrevious: true, fingerprint: plan.fingerprint },
+    context, loader, deps);
+  return { world, workspace, source, worker, deps, calls, preview, apply, workerBefore, registerBefore };
+}
+
+for (const slot of ["A", "B"]) test(`Reset of Steer ${slot} moves the running worker intact before archive`, async () => {
+  const { workspace, source, worker, calls, preview, apply, workerBefore, registerBefore } = replacementReset(slot);
+  const plan = await preview();
+  assert.equal(plan.workerCount, 1);
+  const result = await apply(plan);
+  assert.equal(result.to, "steer-replacement");
+  assert.deepEqual(calls, [["create", result.to], ["move", worker.id], ["archive", source.id]]);
+  assert.deepEqual(worker, { ...workerBefore, labels: { ...workerBefore.labels, [PARENT_LABEL]: result.to } });
+  assert.deepEqual(workspace.metadata[WORKERS_KEY], registerBefore);
+  assert.equal(workspace.metadata[METADATA_KEY].epoch, slot === "A" ? 4 : 3);
+  assert.equal(workspace.metadata[METADATA_KEY].activeSteer, "A");
+});
+
+test("Reset with an unconfirmed label update archives nothing and retry reuses the steer", async () => {
+  const { source, worker, deps, calls, preview, apply } = replacementReset();
+  const move = deps.workerHandoverCli;
+  const plan = await preview();
+  deps.workerHandoverCli = () => {};
+  await assert.rejects(apply(plan), /previous steer was kept open/);
+  assert.equal(source.archivedAt, null);
+  assert.equal(worker.labels[PARENT_LABEL], source.id);
+  assert.deepEqual(calls, [["create", "steer-replacement"]]);
+  deps.workerHandoverCli = move;
+  await apply(plan);
+  assert.deepEqual(calls, [["create", "steer-replacement"], ["move", worker.id], ["archive", source.id]]);
+});
+
+test("Reset leaves the steer and children open if another child arrives during the transfer", async () => {
+  const { world, source, worker, deps, calls, preview, apply } = replacementReset();
+  const move = deps.workerHandoverCli;
+  const child = { ...worker, id: "late-worker", title: "Late worker", labels: { ...worker.labels } };
+  deps.workerHandoverCli = (args) => { move(args); world.agents.push(child); };
+  const plan = await preview();
+  await assert.rejects(apply(plan), /Late worker.*previous steer was kept open/);
+  assert.deepEqual(calls, [["create", "steer-replacement"], ["move", worker.id]]);
+  assert.equal(child.archivedAt, null);
+  assert.equal(source.archivedAt, null);
+});
+
+test("Reset preview names attached agents outside the worker plan", async () => {
+  const { worker, calls, preview } = replacementReset();
+  worker.background = true;
+  await assert.rejects(preview(), /Tests.*cannot move/);
+  assert.deepEqual(calls, []);
 });
 
 test("Fresh RPC confirms Worker replacement and carries the requested provider and model", async () => {

@@ -243,6 +243,9 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
               <Text style={styles.body}>{details.details.refreshMode === "noop" ? "This standby steer is already empty." : details.details.refreshMode === "rewind"
                 ? "This rewinds the conversation and removes later messages from this tab."
                 : "This starts a new steer tab and preserves this conversation in the archive."}</Text>
+              {(details.details.workerCount ?? 0) > 0 ? (
+                <Text style={styles.body}>{details.details.workerCount === 1 ? "1 worker moves" : `${details.details.workerCount} workers move`} to the new steer.</Text>
+              ) : null}
               {details.details.refreshMode === "new-agent" && typeof details.details.provider === "string" && typeof details.details.model === "string"
                 ? <Text style={styles.label}>{details.details.provider}/{details.details.model}. Paseo may use a different account.</Text> : null}
               {details.details.refreshMode !== "noop" ? <Text style={styles.label}>{details.details.packetChars.toLocaleString()} characters in the continuation brief
