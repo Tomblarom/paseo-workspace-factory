@@ -146,7 +146,7 @@ export const FACTORY_COMMANDS: Record<string, CommandHelp> = {
   worker: {
     usage: "/factory worker list | pick [scope] [--profile <name|id>]",
     summary: "Show worker profiles and check what can start.",
-    details: ["Set the priority in Factory settings. Pick shows the selected profile and its paseo run flags."],
+    details: ["Set the priority in Factory settings. Pick shows the selected profile and route."],
     examples: ["/factory worker list", "/factory worker pick"],
   },
   steer: {

@@ -127,9 +127,11 @@ async function collectPages(fetchPage) {
 }
 
 /** Fresh agent membership without loading unrelated projects or provider state. */
-export async function readPaseoAgents(client) {
-  const agents = await collectPages((cursor) => client.agents.list({ includeBackground: true, filter: { includeBackground: true }, page: { limit: 200, ...(cursor ? { cursor } : {}) } }));
-  return agents.map((entry) => entry.agent ?? entry).filter((agent) => !agent.archivedAt);
+export async function readPaseoAgents(client, { includeArchived = false } = {}) {
+  const agents = await collectPages((cursor) => client.agents.list({ includeBackground: true,
+    filter: { includeBackground: true, ...(includeArchived ? { includeArchived: true } : {}) },
+    page: { limit: 200, ...(cursor ? { cursor } : {}) } }));
+  return agents.map((entry) => entry.agent ?? entry).filter((agent) => includeArchived || !agent.archivedAt);
 }
 
 export async function readPaseoWorkspaces(client) {

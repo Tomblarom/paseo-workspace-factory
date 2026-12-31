@@ -197,6 +197,32 @@ test('a stale Factory status tool rejects a label-only tab in an enrolled worksp
   await assert.rejects(execute(factory.steer, 'factory_status', {}, 'unregistered'), /registered|verified/i);
 });
 
+test('a registered ZeroSub continuation can use the tools without copied labels', async () => {
+  const { world, factory, execute } = toolWorld();
+  const original = world.agents[0];
+  const continued = { ...original, id: 'continued', title: 'Continuation', labels: { 'zerosub.continued-from': original.id } };
+  world.agents.push(continued);
+  assert.match((await execute(factory.steer, 'factory_status', {}, continued.id)).text, /Steer A/);
+  assert.match((await execute(factory.steer, 'factory_resume', {}, continued.id)).text, /Sample checkpoint/);
+  const worker = world.agents.find(({ id }) => id === 'w-live');
+  worker.labels[PARENT_LABEL] = continued.id;
+  assert.match((await execute(factory.worker, 'factory_resume', {}, worker.id)).text, /Check tests/);
+  original.metadata = { [LABEL.steerRole]: 'advisor' };
+  await assert.rejects(execute(factory.steer, 'factory_status', {}, continued.id), /registered|verified/i);
+  original.metadata = {};
+  world.agents.push({ ...continued, id: 'competing-continuation' });
+  await assert.rejects(execute(factory.steer, 'factory_status', {}, continued.id), /registered|verified/i);
+});
+
+test('structured tool status excludes raw workspace metadata', async () => {
+  const { main, foreign, coordinator, execute } = toolWorld();
+  main.metadata[METADATA_KEY].scope.kind = 'hub';
+  foreign.metadata['other-plugin'] = { privateNote: 'fixture-must-not-leak' };
+  const result = await execute(coordinator, 'factory_status', { scope: 'destination', json: true });
+  assert.equal(result.structuredContent.workspace.id, foreign.id);
+  assert.doesNotMatch(result.text, /fixture-must-not-leak/);
+});
+
 test('a worker resume rejects a stale native link to its registered steer', async () => {
   const { world, factory, execute } = toolWorld();
   world.agents[2].labels[PARENT_LABEL] = 'steer-b';
@@ -238,6 +264,53 @@ for (const kind of ['scope', 'coordinator']) {
     assert.equal(main.metadata[METADATA_KEY].activeSteer, 'A');
   });
 }
+
+test('handover receipts belong to the previewing tab and its authority epoch', async () => {
+  const { world, main, foreign, factory, coordinator, execute } = toolWorld();
+  const local = await execute(factory.steer, 'factory_handover', { to: 'B' });
+  const token = (response) => response.text.match(/Confirm with (\S+)$/)?.[1];
+  await assert.rejects(execute(factory.steer, 'factory_handover', { to: 'B', confirm: token(local) }, 'steer-b'), /changed since/i);
+  assert.equal(main.metadata[METADATA_KEY].activeSteer, 'A');
+
+  main.metadata[METADATA_KEY].scope.kind = 'hub';
+  const remoteA = world.agents.find(({ id }) => id === 'steer-foreign');
+  world.agents.push({ ...remoteA, id: 'remote-standby', title: 'Steer B', labels: { ...remoteA.labels, [LABEL.slot]: 'B' } });
+  const target = { scope: 'destination', to: 'B' };
+  const remote = await execute(coordinator, 'factory_handover', target);
+  main.metadata[METADATA_KEY].epoch += 2; // The same coordinator regained authority in a later epoch.
+  await assert.rejects(execute(coordinator, 'factory_handover', { ...target, confirm: token(remote) }), /changed since/i);
+  assert.equal(foreign.metadata[METADATA_KEY].epoch, 1);
+});
+
+test('assignment rejects a sensitive destination before consuming or replacing its checkpoint', async () => {
+  const { main, foreign, config, coordinator, execute, world } = toolWorld();
+  main.metadata[METADATA_KEY].scope.kind = 'hub';
+  const preview = await execute(coordinator, 'factory_assign', { scope: 'destination', task: 'Sample work' });
+  const confirm = preview.text.match(/Confirm with (\S+)$/)?.[1];
+  config.profiles.sonnet.sensitive = true;
+  await assert.rejects(execute(coordinator, 'factory_assign', { confirm }), /sensitive runtime/i);
+  assert.equal(foreign.metadata[CHECKPOINT_KEY], undefined);
+  assert.deepEqual(world.sent, []);
+  config.profiles.sonnet.sensitive = false;
+  const attempts = await Promise.allSettled([
+    execute(coordinator, 'factory_assign', { confirm }), execute(coordinator, 'factory_assign', { confirm }),
+  ]);
+  assert.equal(attempts.filter(({ status }) => status === 'fulfilled').length, 1);
+  assert.equal(world.sent.length, 1);
+});
+
+test('a scope steer can capture its previous checkpoint and preview a worker start', async () => {
+  const { world, main, factory, execute } = toolWorld();
+  const saved = await execute(factory.steer, 'factory_checkpoint', { fromAgent: 'steer-a', next: 'Continue the fixture' });
+  assert.match(saved.text, /Saved the checkpoint/);
+  assert.equal(main.metadata[CHECKPOINT_KEY].task, 'From steer A');
+  assert.equal(main.metadata[CHECKPOINT_KEY].next, 'Continue the fixture');
+  const list = await execute(factory.steer, 'factory_worker', { list: true });
+  assert.match(list.text, /Worker priority/);
+  const started = await execute(factory.steer, 'factory_worker', { task: 'Dry run', dryRun: true, model: 'codex/gpt-6.2-sol' });
+  assert.match(started.text, /Dry-run/);
+  assert.equal(world.agents.length, 4);
+});
 
 test('assignment confirmation rechecks caller privacy against the destination', async () => {
   const { main, foreign, config, coordinator, execute, liveLoader, paseo } = toolWorld();
@@ -1513,6 +1586,11 @@ test("active domain and hub steers may switch children but unrelated or stale ca
     if (kind === "inactive") parent.labels[LABEL.slot] = "B";
     const context = { paseo: fakePaseo(world) };
     const input = { repo: SCOPE, to: "B", callerId: parent.id };
+    if (kind === "unrelated" || kind === "inactive") {
+      await assert.rejects(handlers.previewSwitch(input, context, loader), /not authorized|not the active Factory steer/, kind);
+      assert.equal(target.metadata[METADATA_KEY].activeSteer, "A");
+      continue;
+    }
     const preview = await handlers.previewSwitch(input, context, loader, { getZerosub: async () => null });
     if (kind === "stale") {
       const ref = context.paseo.workspaces.ref;

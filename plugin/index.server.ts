@@ -294,9 +294,11 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       // An established continuation without recoverable role evidence stays read-only.
       if (labels["wsf.role"] === "steer") labels = { ...labels, "wsf.steer-role": "advisor" };
       try {
-        const agents = await readPaseoAgents(context.paseo);
-        const current = agents.find((agent: any) => agent.id === request.agentId);
-        if (continuedFromId(current)) labels = { ...labels, ...resolveFactoryLabels(current, agents) };
+        const agents = await readPaseoAgents(context.paseo, { includeArchived: true });
+        const current = agents.find((agent: any) => agent.id === request.agentId) ??
+          (request.reason === "create" ? { ...request, id: request.agentId } : null);
+        const resolved = continuedFromId(current) && resolveFactoryLabels(current, agents);
+        if (resolved) labels = { ...labels, ...resolved };
       } catch (error) {
         console.error(`[factory] role identity lookup failed (${error instanceof Error ? error.message : String(error)})`);
       }

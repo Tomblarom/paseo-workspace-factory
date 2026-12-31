@@ -2,7 +2,7 @@
 // Accepted workers are archived natively in Paseo (`paseo archive`); there is
 // Paseo owns agent archiving.
 import { createPaseoCli, LABEL, METADATA_KEY, PARENT_LABEL, WORKER_CREATOR_KEY, parentOf } from './paseo.mjs';
-import { liveSlotHolders, steerTitleSlot } from './discovery.mjs';
+import { activeScopeHolder, liveSlotHolders, steerTitleSlot } from './discovery.mjs';
 import { idempotencyKey, profileAgentConfig, requestDigest } from './steer-create.mjs';
 import { findingsPassage } from './findings.mjs';
 import { WORKER_ROLE_PROMPT } from './role-prompts.mjs';
@@ -79,7 +79,7 @@ export async function startScopedWorker({ client, status, callerId, aliases = []
   const { state, workspace, repo, steers } = status;
   const slot = state?.activeSteer;
   const holders = liveSlotHolders(steers, slot);
-  const parent = holders.length === 1 ? holders[0] : null;
+  const parent = activeScopeHolder(holders, state);
   if (!workspace?.id || !parent || parent.id !== callerId || parent.advisor || parent.parent || parent.workspaceId !== workspace.id) {
     throw new Error('Only the active steer can start a worker in this scope');
   }
@@ -101,7 +101,7 @@ export async function startScopedWorker({ client, status, callerId, aliases = []
   const key = idempotencyKey(scopeId, 'worker', slot, `e${state.epoch}`, requestDigest({ parentId: parent.id, title: request.title, prompt, ...(bindRoute ? { config: request.config } : {}), ...(targetAccountId ? { targetAccountId } : {}) }));
   const run = execute ?? createExecutors({ client });
   const created = await retryOnLockBusy(() => withWorkspaceLock(workspace.id, async (held) => {
-    await guardScope({ client, held, workspaceId: workspace.id, scopeId, epoch: state.epoch, agentId: parent.id, aliases });
+    await guardScope({ client, held, workspaceId: workspace.id, scopeId, epoch: state.epoch, agentId: parent.id, aliases, config });
     held.verify();
     const created = await run({ key, kind: 'paseo.agent.createWorker', params: { ...request, workspaceId: workspace.id,
       metadata: { [WORKER_CREATOR_KEY]: parent.id }, idempotencyKey: key, ...(targetAccountId ? { targetAccountId } : {}) } }, config);

@@ -90,7 +90,7 @@ export function buildAssignment(status, { slot, steerId, epoch, task, goal, test
  * Preview returns the assignment and its packet; apply, under the workspace
  * lock: re-read, check the expected epoch and active steer (plus the optional
  * --expect-epoch from the preview), write, read back, release; delivery
- * happens after the lock is released.
+ * for confirmed tool requests runs under the same lock as the write.
  */
 export async function assignScope({ client, discovery, task, tests = [], blockers = [], next = null, apply = false, send = true, expectEpoch, toSlot, assignedBy = null, requester = null, reportTo = assignedBy, lock = withLock, now = () => new Date(), workerModel = null, config = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, promptOptions, cwd, admitTarget = null, confirmation = null }) {
   const status = steerStatus(discovery);
@@ -129,43 +129,7 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
   if (!apply) return result;
 
   const workspace = client.workspaces.ref(status.workspace.id);
-  const write = async (held) => {
-    const { state: fresh, metadata } = await guardScope({ client, held, workspaceId: status.workspace.id, scopeId: expected.scope?.id ?? status.repo, epoch: expected.epoch, agentId: target.id, slot: expected.activeSteer, aliases: discoveryScopeAliases(discovery), config });
-    if (requester?.workspaceId === status.workspace.id) {
-      await guardScope({ client, held, ...requester, config });
-    }
-    if (confirmation && assignmentCheckpointHash(metadata) !== confirmation.checkpointHash) {
-      throw new AssignRefused('Checkpoint changed since the assignment preview; run a new preview');
-    }
-    await confirmation?.admitCaller?.();
-    const stamp = now().toISOString();
-    const checkpoint = { ...fields, epoch: fresh.epoch, updatedAt: stamp, source: 'assign', assignedBy, capturedAt: stamp, interrupted: null };
-    held.verify(); // the lock file must still be the locked inode right before the write
-    confirmation?.consume();
-    await workspace.setMetadata({ [CHECKPOINT_KEY]: checkpoint,
-      ...(metadata[STEER_INTERRUPTION_KEY] ? { [STEER_INTERRUPTION_KEY]: null } : {}),
-      [ASSIGNMENT_KEY]: report ? { by: report, ...(report === requester?.agentId ? { requesterWorkspaceId: requester.workspaceId } : {}), epoch: fresh.epoch, at: stamp, reportedAt: null } : null });
-    const written = (await workspace.refresh())?.metadata?.[CHECKPOINT_KEY];
-    if (written?.task !== checkpoint.task || written?.epoch !== checkpoint.epoch) throw new Error('Assignment checkpoint not verifiable after write');
-    result.checkpoint = checkpoint;
-  };
-  await retryOnLockBusy(async () => {
-    if (requester && requester.workspaceId !== status.workspace.id) {
-      await lock(workspaceLockName(requester.workspaceId), async (held) => {
-        try {
-          await guardScope({ client, held, ...requester, config });
-        } catch (error) {
-          if (!(error instanceof ScopeGuardError)) throw error;
-          throw new AssignRefused(`Requester ${requester.agentId} in scope ${requester.scopeId} cannot assign target scope ${status.repo}: ${error.message}. Retry from the active steer of ${requester.scopeId}.`, { cause: error });
-        }
-        await lock(workspaceLockName(status.workspace.id), write);
-      });
-    } else {
-      await lock(workspaceLockName(status.workspace.id), write);
-    }
-  });
-  result.applied = true;
-  if (send) {
+  const deliver = async () => {
     try {
       const live = (await client.agents.ref(target.id).refresh())?.agent;
       if (live?.id !== target.id || live.workspaceId !== status.workspace.id || live.archivedAt || live.background === true) {
@@ -178,6 +142,52 @@ export async function assignScope({ client, discovery, task, tests = [], blocker
     } catch (error) {
       result.deliveryError = error.message; // the assignment stands; resend the packet manually
     }
-  }
+  };
+  const write = async (held) => {
+    const { state: fresh, metadata, holder } = await guardScope({ client, held, workspaceId: status.workspace.id, scopeId: expected.scope?.id ?? status.repo, epoch: expected.epoch, agentId: target.id, slot: expected.activeSteer, aliases: discoveryScopeAliases(discovery), config });
+    if (requester?.workspaceId === status.workspace.id) {
+      await guardScope({ client, held, ...requester, config });
+    }
+    if (confirmation && assignmentCheckpointHash(metadata) !== confirmation.checkpointHash) {
+      throw new AssignRefused('Checkpoint changed since the assignment preview; run a new preview');
+    }
+    if (confirmation) {
+      if (requester.workspaceId !== status.workspace.id && requester.kind !== 'hub' && !sameScopeId(fresh.scope?.domain, requester.scopeId)) {
+        throw new AssignRefused('Assignment target moved outside the requester’s domain; run a new preview');
+      }
+      await confirmation.admitCaller?.();
+      const admission = admitTarget ? await admitTarget(holder) : steerPrivacyAdmission(config, holder, discoveredRepoPublic(discovery));
+      if (!admission.allowed) throw new AssignRefused(admission.reason);
+    }
+    const stamp = now().toISOString();
+    const checkpoint = { ...fields, epoch: fresh.epoch, updatedAt: stamp, source: 'assign', assignedBy, capturedAt: stamp, interrupted: null };
+    held.verify(); // the lock file must still be the locked inode right before the write
+    confirmation?.consume();
+    await workspace.setMetadata({ [CHECKPOINT_KEY]: checkpoint,
+      ...(metadata[STEER_INTERRUPTION_KEY] ? { [STEER_INTERRUPTION_KEY]: null } : {}),
+      [ASSIGNMENT_KEY]: report ? { by: report, ...(report === requester?.agentId ? { requesterWorkspaceId: requester.workspaceId } : {}), epoch: fresh.epoch, at: stamp, reportedAt: null } : null });
+    const written = (await workspace.refresh())?.metadata?.[CHECKPOINT_KEY];
+    if (written?.task !== checkpoint.task || written?.epoch !== checkpoint.epoch) throw new Error('Assignment checkpoint not verifiable after write');
+    result.checkpoint = checkpoint;
+    if (confirmation && send) await deliver();
+  };
+  await retryOnLockBusy(async () => {
+    if (requester && requester.workspaceId !== status.workspace.id) {
+      await lock(workspaceLockName(requester.workspaceId), async (held) => {
+        try {
+          const { state: source } = await guardScope({ client, held, ...requester, config });
+          if (confirmation && source.scope?.kind !== requester.kind) throw new ScopeGuardError('Requester scope kind changed');
+        } catch (error) {
+          if (!(error instanceof ScopeGuardError)) throw error;
+          throw new AssignRefused(`Requester ${requester.agentId} in scope ${requester.scopeId} cannot assign target scope ${status.repo}: ${error.message}. Retry from the active steer of ${requester.scopeId}.`, { cause: error });
+        }
+        await lock(workspaceLockName(status.workspace.id), write);
+      });
+    } else {
+      await lock(workspaceLockName(status.workspace.id), write);
+    }
+  });
+  result.applied = true;
+  if (!confirmation && send) await deliver();
   return result;
 }

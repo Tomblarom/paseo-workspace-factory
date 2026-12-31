@@ -49,7 +49,7 @@ function privacyTarget(agent: any, config: any, agents: any[]) {
   if (slot && !agent?.labels?.[LABEL.slot]) agent = { ...agent, labels: { ...agent.labels, [LABEL.slot]: slot } };
   if (!continuedFromId(agent)) return agent;
   const origin = continuationOrigin(agent, agents);
-  if (!origin) return null;
+  if (!origin || (origin.archivedAt && origin.metadata?.[LABEL.steerRole] === undefined)) return null;
   const originSlot = origin.labels?.[LABEL.slot] ?? steerTitleSlot(origin.title);
   return { ...agent, labels: resolveFactoryLabels(agent, agents),
     advisor: agent.advisor === true || !advisorBriefAdmission(config, { ...origin,
@@ -59,7 +59,7 @@ function privacyTarget(agent: any, config: any, agents: any[]) {
 
 export async function readPrivacyAdmission(agent: any, deps: AdmissionDeps, workspaceId?: string) {
   const config = await (deps.getConfig?.() ?? null);
-  const knownAgents = deps.paseo && continuedFromId(agent) ? await readPaseoAgents(deps.paseo) : [];
+  const knownAgents = deps.paseo && continuedFromId(agent) ? await readPaseoAgents(deps.paseo, { includeArchived: true }) : [];
   if (!providerIsSensitive(config, agent?.provider)) return privacyAdmission(agent, config, null, knownAgents);
   const workspace = deps.paseo && (workspaceId ?? agent?.workspaceId)
     ? await deps.paseo.workspaces.ref(workspaceId ?? agent.workspaceId).refresh() : null;

@@ -1081,7 +1081,7 @@ async function waitForSwitchDelivery(workspace, agentId, deliveryId, epoch, dead
  * re-read, check the expected epoch and active steer, write, read back, release;
  * the handoff is delivered after the lock is released.
  */
-export async function switchSteer({ client, discovery, toSlot = null, toAgentId = null, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, parentAuthority = null, paseoCli = null, cwd, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null, queuedSwitch = null }) {
+export async function switchSteer({ client, discovery, toSlot = null, toAgentId = null, apply = false, send = true, wait = false, waitTimeoutMs = 600_000, notifyPrevious = false, language = runtime().handoffLanguage, git, lock = withLock, now = () => new Date(), config = null, workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, zerosub = null, callerId = null, parentAuthority = null, paseoCli = null, cwd, promptOptions, deliverSteer = null, stage = false, admitTarget = null, activation = null, checkSelfTakeover = null, queuedSwitch = null, expectedCheckpointAt = undefined }) {
   const status = steerStatus(discovery, { config });
   if (!status.workspace || !status.state) throw new SwitchRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
@@ -1147,6 +1147,9 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
       aliases: discoveryScopeAliases(discovery), config,
     });
     if (fresh.workerHandover) throw new SwitchRefused('A previous worker handover is still being reconciled');
+    if (expectedCheckpointAt !== undefined && checkpointStamp(metadata[CHECKPOINT_KEY]) !== expectedCheckpointAt) {
+      throw new SwitchRefused('The checkpoint changed while preparing the handoff. Preview the handoff again.');
+    }
     if (failover && fresh.activeAgentId !== discovery.mainWorkspace.metadata[METADATA_KEY].activeAgentId) {
       throw new SwitchRefused('The recorded holder changed since failover planning');
     }

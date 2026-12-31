@@ -69,7 +69,7 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
       async execute({ scope, json }, ctx) {
         const workspaceId = scope ? (await access(ctx, scope)).workspaceId : ownWorkspace(ctx);
         if (!scope) await checkPrivacy(ctx, workspaceId);
-        const { text, ...status } = await getStatus({ workspaceId }, ctx, loader, delivery);
+        const { text, scope: _scope, deprecatedAlias: _alias, ...status } = await getStatus({ workspaceId }, ctx, loader, delivery);
         return json ? { text: JSON.stringify(status), structuredContent: status } : { text };
       },
     }),
@@ -119,9 +119,10 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
     defineAgentTool({
       name: "factory_worker", description: "Pick or list worker routes, or start a worker with a task. Pass provider/model and an optional ZeroSub account ID or label.",
       input: z.object({ scope, ...selection, list: z.boolean().optional(), task: text.optional(), title: text.optional(),
-        failed: text.optional(), reason: text.optional(), account: text.optional() }),
-      async execute({ scope, profile, model, list, task, title, failed, reason, account }, ctx) {
-        if (account && !task) throw new Error("Provide a task to start a worker with an account.");
+        failed: text.optional(), reason: text.optional(), account: text.optional(), dryRun: z.boolean().optional(),
+        thinking: z.string().optional(), mode: z.string().optional() }),
+      async execute({ scope, profile, model, list, task, title, failed, reason, account, dryRun, thinking, mode }, ctx) {
+        if (!task && (account || mode !== undefined || thinking !== undefined || dryRun)) throw new Error("Provide a task to use worker start options.");
         if (failed || reason) {
           if (task || list || model) throw new Error("Report the failed profile before choosing another operation.");
           return mutate(ctx, scope, async ({ repo }, agentId) => ({
@@ -131,7 +132,7 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
         if (task) {
           if (list) throw new Error("List routes or start a worker in one call.");
           return mutate(ctx, scope, async ({ repo }, callerId) => ({
-            text: (await startWorkerRpc({ repo, callerId, profile, spec: model, task, title, account, apply: true }, ctx, loader, delivery)).text,
+            text: (await startWorkerRpc({ repo, callerId, profile, spec: model, task, title, account, thinking, mode, apply: !dryRun }, ctx, loader, delivery)).text,
           }));
         }
         if (model) throw new Error("Use profile to preview a route or add a task to use model.");
@@ -142,7 +143,7 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
     }),
     defineAgentTool({
       name: "factory_checkpoint", description: "Save the active steer’s last checkpoint or record a task in a coordinated scope.",
-      input: z.object({ scope, fromAgent: text.optional(), task: text.optional(), next: text.optional(),
+      input: z.object({ scope, fromAgent: text.optional(), fromSteer: slot.optional(), task: text.optional(), next: text.optional(),
         tests: z.array(text).optional(), blockers: z.array(text).optional() }),
       async execute({ scope, ...fields }, ctx) {
         return mutate(ctx, scope, async ({ workspaceId }, callerId) => {
@@ -156,28 +157,28 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
     defineAgentTool({
       name: "factory_assign", description: "Preview assignment with scope, task, slot and epoch. Apply with confirm from the preview.",
       input: z.object({ scope, task: text.optional(), to: slot.optional(), expectEpoch: z.number().int().positive().optional(),
-        next: text.optional(), tests: z.array(text).optional(), blockers: z.array(text).optional(), confirm: text.optional() }),
-      async execute({ scope, task, to, expectEpoch, next, tests, blockers, confirm }, ctx) {
+        next: text.optional(), tests: z.array(text).optional(), blockers: z.array(text).optional(), send: z.boolean().optional(), confirm: text.optional() }),
+      async execute({ scope, confirm, send, ...fields }, ctx) {
         checkCancelled(ctx);
         if (confirm) {
-          if (scope || task || to || expectEpoch || next || tests || blockers) throw new Error("Pass only the confirmation from the preview.");
+          if (scope || send !== undefined || Object.values(fields).some((value) => value !== undefined)) throw new Error("Pass only the confirmation from the preview.");
           const result = await confirmAssign({ hash: confirm, callerId: ctx.agent.id }, ctx, loader);
           return { text: `Assigned ${result.scope} to Steer ${result.slot}.${result.deliveryError ? ` ${result.deliveryError}` : ""}`,
             isError: !!result.deliveryError };
         }
-        if (!scope || !task) throw new Error("Provide the scope and task to preview.");
+        if (!scope || !fields.task) throw new Error("Provide the scope and task to preview.");
         const { workspaceId } = await access(ctx, scope);
-        const preview = await previewAssign({ workspaceId, task, to, expectEpoch, next, tests, blockers,
-          callerId: ctx.agent.id, save: { send: true } }, ctx, loader, delivery);
+        const preview = await previewAssign({ ...fields, workspaceId, task: fields.task,
+          callerId: ctx.agent.id, save: { send: send !== false } }, ctx, loader, delivery);
         return { text: `${preview.scope}, Steer ${preview.slot}, epoch ${preview.epoch}\n${preview.packet}\nConfirm with ${preview.confirmationHash}` };
       },
     }),
     defineAgentTool({
       name: "factory_handover", description: "Preview a handover to a slot or agent. Repeat with confirm from the preview to apply.",
-      input: z.object({ scope, to: slot.optional(), agent: text.optional(), confirm: text.optional() }),
-      async execute({ scope, to, agent, confirm }, ctx) {
+      input: z.object({ scope, to: slot.optional(), agent: text.optional(), language: z.enum(["en", "de"]).optional(), confirm: text.optional() }),
+      async execute({ scope, to, agent, language, confirm }, ctx) {
         const workspaceId = scope ? (await access(ctx, scope)).workspaceId : ownWorkspace(ctx);
-        const input = { workspaceId, to, toAgentId: agent, callerId: ctx.agent.id };
+        const input = { workspaceId, to, toAgentId: agent, language, callerId: ctx.agent.id };
         if (!confirm) {
           const preview = await previewSwitch(input, ctx, loader, delivery);
           return { text: `Steer ${preview.from} → ${preview.to} · epoch ${preview.epoch}. Confirm with ${preview.fingerprint}` };
@@ -192,12 +193,13 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
     }),
     defineAgentTool({
       name: "factory_steer_add", description: "Create a standby for a coordinated scope. model is provider/model.",
-      input: z.object({ scope, slot: slot.optional(), ...selection }),
-      async execute({ scope, slot, profile, model }, ctx) {
+      input: z.object({ scope, slot: slot.optional(), ...selection,
+        thinking: z.string().optional(), mode: z.string().optional(), dryRun: z.boolean().optional() }),
+      async execute({ scope, slot, profile, model, thinking, mode, dryRun }, ctx) {
         return mutate(ctx, scope, async ({ workspaceId }, requiredCallerId) => {
-          const input = { workspaceId, slot, profile, spec: model };
+          const input = { workspaceId, slot, profile, spec: model, thinking, mode };
           const preview = await previewSteerAdd(input, ctx, loader, hostSettings, delivery.getZerosub);
-          if (!preview.fingerprint) return { text: preview.text, isError: true };
+          if (!preview.fingerprint || dryRun) return { text: preview.text, isError: !preview.fingerprint };
           const result = await retryOnLockBusy(() => applySteerAddRpc({ ...input, slot: preview.slot,
             profile: profile && preview.profileId ? `id:${preview.profileId}` : profile,
             fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId,

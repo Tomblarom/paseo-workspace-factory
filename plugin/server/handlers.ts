@@ -876,7 +876,7 @@ async function discoverOne(
   };
 }
 
-function switchIdentityOf(dry: any, toAgentId: string | null): {
+function switchIdentityOf(dry: any, toAgentId: string | null, callerId?: string | null, authority?: any, language?: "en" | "de"): {
   repo: string;
   workspaceId: string | null;
   from: string;
@@ -887,6 +887,9 @@ function switchIdentityOf(dry: any, toAgentId: string | null): {
   checkpointAt: string | null;
   requestingTurn?: string;
   explicitTarget?: true;
+  callerId?: string;
+  language?: "en" | "de";
+  requester?: { workspaceId: string; scopeId: string; epoch: number; kind: string };
 } {
   return {
     repo: dry.repo,
@@ -898,6 +901,9 @@ function switchIdentityOf(dry: any, toAgentId: string | null): {
     epoch: dry.epoch,
     checkpointAt: typeof dry.checkpointAt === "string" ? dry.checkpointAt : null,
     ...(toAgentId ? { explicitTarget: true } : {}),
+    ...(callerId ? { callerId } : {}),
+    ...(language ? { language } : {}),
+    ...(authority ? { requester: { workspaceId: authority.workspaceId, scopeId: authority.scopeId, epoch: authority.epoch, kind: authority.kind } } : {}),
     ...(dry.requestingTurn ? { requestingTurn: dry.requestingTurn } : {}),
   };
 }
@@ -997,13 +1003,23 @@ function switchTargetAgent(input: { to?: string; toAgentId?: string }): string |
   return agentId || null;
 }
 
+function switchRequester(snapshot: any, discovery: any, dry: any, callerId?: string | null) {
+  if (!callerId || callerId === dry.fromId || callerId === dry.toId) return null;
+  const requester = activeCallerAuthority(snapshot, callerId, "switch")!;
+  if (requester.workspaceId === dry.workspaceId ||
+      (requester.kind !== "hub" && !sameScopeId(discovery.scope?.domain, requester.scopeId))) {
+    throw new Error(`Requester ${callerId} is not authorized to switch target scope ${discovery.scope?.id ?? discovery.forkName}`);
+  }
+  return requester;
+}
+
 export async function previewSwitch(
   input: RpcInput<typeof factorySwitchPreview>,
   { paseo }: Pick<PluginHandlerContext, "paseo">,
   loader: ConfigLoader,
   quotaSource: QuotaDisplaySource = {},
 ): Promise<any> {
-  const { config, discovery, scope, deprecatedAlias } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
+  const { config, discovery, scope, deprecatedAlias, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
   const to = input.to === undefined ? null : checkedSlot(input.to, "--to");
   const toAgentId = switchTargetAgent(input);
   const switchOptions: any = {
@@ -1021,6 +1037,7 @@ export async function previewSwitch(
     language: input.language ?? runtime().handoffLanguage,
   };
   const dry: any = await switchSteer(switchOptions);
+  const authority = switchRequester(snapshot, discovery, dry, input.callerId);
   return {
     repo: dry.repo,
     workspaceId: dry.workspaceId,
@@ -1034,7 +1051,7 @@ export async function previewSwitch(
     checkpoint: dry.checkpoint,
     checkpointAt: dry.checkpointAt ?? null,
     ...(dry.requestingTurn ? { requestingTurn: dry.requestingTurn } : {}),
-    fingerprint: switchFingerprint(switchIdentityOf(dry, toAgentId)),
+    fingerprint: switchFingerprint(switchIdentityOf(dry, toAgentId, input.callerId, authority, input.language)),
     scope,
     deprecatedAlias,
   };
@@ -1057,20 +1074,11 @@ export async function applySwitch(
   const callerId = input.callerId ?? null;
   const dryOptions: any = { client: paseo, discovery, promptOptions, toSlot: to, toAgentId, apply: false, git, config, workerModel, callerId, language, queuedSwitch, cwd: input.cwd };
   const dry: any = await switchSteer(dryOptions);
-  if (!queuedSwitch && switchFingerprint(switchIdentityOf(dry, toAgentId)) !== input.fingerprint) {
+  const parentAuthority = switchRequester(snapshot, discovery, dry, callerId);
+  if (!queuedSwitch && switchFingerprint(switchIdentityOf(dry, toAgentId, callerId, parentAuthority, input.language)) !== input.fingerprint) {
     throw new Error(
       "Something changed since the switch preview (for example another switch or checkpoint). Run /factory switch again and confirm the new preview.",
     );
-  }
-  let parentAuthority: any = null;
-  if (callerId && callerId !== dry.fromId && callerId !== dry.toId) {
-    const requester = activeCallerAuthority(snapshot, callerId, "switch");
-    const source = (listScopes(snapshot) as any[]).find((item: any) => item.workspaceId === requester?.workspaceId);
-    if (!requester || !source || source.workspaceId === dry.workspaceId ||
-        (source.kind !== "hub" && !sameScopeId(discovery.scope?.domain, source.id))) {
-      throw new Error(`Requester ${callerId} is not authorized to switch target scope ${discovery.scope?.id ?? discovery.forkName}`);
-    }
-    parentAuthority = { ...requester, kind: source.kind };
   }
   const applyOptions: any = {
     client: paseo,
@@ -1086,6 +1094,7 @@ export async function applySwitch(
     wait: input.wait === true,
     callerId,
     parentAuthority,
+    expectedCheckpointAt: dry.checkpointAt,
     cwd: input.cwd,
     queuedSwitch,
     checkSelfTakeover: async () => {
@@ -1778,6 +1787,7 @@ function activeCallerAuthority(snapshot: any, callerId: string | null | undefine
   return {
     workspaceId: source.workspaceId,
     scopeId: source.id,
+    kind: source.kind,
     epoch: sourceState.epoch,
     agentId: caller.id,
     aliases,

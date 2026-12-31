@@ -1,26 +1,37 @@
 import type { AgentToolContext, AgentToolDefinition } from "@getpaseo/plugin/server";
 import type { ConfigLoader } from "./config.js";
 import { isAdvisorSteer, providerIsSensitive } from "./core/config.mjs";
-import { scopeHolderAliases, steerTitleSlot } from "./core/discovery.mjs";
-import { LABEL, METADATA_KEY, WORKER_CREATOR_KEY, parentOf } from "./core/paseo.mjs";
+import { activeScopeHolder, resolveScopeHolders, scopeHolderAliases, steerTitleSlot } from "./core/discovery.mjs";
+import { LABEL, METADATA_KEY, WORKER_CREATOR_KEY, parentOf, readPaseoAgents } from "./core/paseo.mjs";
+import { continuationOrigin, continuedFromId, resolveFactoryLabels } from "./core/zerosub.mjs";
 import { sameScopeId } from "./core/scope.mjs";
 import { WORKERS_KEY } from "./core/supervision.mjs";
 import { factoryIdentity } from "../shared/auto-checkpoint.js";
 
 type Role = "steer" | "worker";
 type Paseo = AgentToolContext["paseo"];
+type Admission = { role: "steer"; slot: string | null; ownerId: null } | { role: "worker"; ownerId: string };
+
+function steerRoleMatches(agent: any, role: NonNullable<ReturnType<typeof factoryIdentity>>, config: any) {
+  return !agent.background && !parentOf(agent) && steerTitleSlot(agent.title) === role.slot &&
+    !isAdvisorSteer(config, agent.labels, agent.metadata) && !isAdvisorSteer(null, null, agent.metadata);
+}
 
 function verifiedSteer(agent: any, workspace: any, role: NonNullable<ReturnType<typeof factoryIdentity>>, config: any) {
-  if (agent.archivedAt || agent.background || parentOf(agent) || steerTitleSlot(agent.title) !== role.slot ||
-      isAdvisorSteer(config, agent.labels, agent.metadata) || isAdvisorSteer(null, null, agent.metadata)) return false;
+  if (agent.archivedAt || !steerRoleMatches(agent, role, config)) return false;
   const state = workspace?.metadata?.[METADATA_KEY];
   if (role.slot === state?.activeSteer && state.activeAgentId) return agent.id === state.activeAgentId;
   return agent.metadata?.[LABEL.steerRole] === "coordinator";
 }
 
-export async function readToolAdmission(paseo: Paseo, agent: any, config: any, creating = false) {
+export async function readToolAdmission(paseo: Paseo, agent: any, config: any, creating = false): Promise<Admission | null> {
   if (!agent?.workspaceId || agent.archivedAt || agent.background || !config) return null;
-  const identity = factoryIdentity(agent.labels);
+  const continuation = continuedFromId(agent);
+  const known: any[] = continuation ? await readPaseoAgents(paseo, { includeArchived: true }) : [];
+  const origin = continuation ? continuationOrigin(agent, known) : null;
+  if (continuation && !origin) return null;
+  const labels = origin ? resolveFactoryLabels(agent, known) : agent.labels;
+  const identity = factoryIdentity(labels);
   if (!identity) return null;
   const workspace = await paseo.workspaces.ref(agent.workspaceId).refresh();
   if (!workspace || ("archivedAt" in workspace && workspace.archivedAt)) return null;
@@ -30,25 +41,45 @@ export async function readToolAdmission(paseo: Paseo, agent: any, config: any, c
     // The enrollment operation starts a Factory-created steer before binding
     // it in workspace metadata. No invocation can pass on this evidence alone.
     return creating && identity.role === "steer" && verifiedSteer(agent, workspace, identity, config) ?
-      { role: identity.role, ownerId: null } : null;
+      { role: "steer", slot: identity.slot, ownerId: null } : null;
   }
   const aliases = scopeHolderAliases({ ...state.scope, workspace, directory: workspace.workspaceDirectory });
-  if (![state.scope?.id, ...aliases].some((id) => sameScopeId(id, identity.scopeId))) return null;
+  const inScope = (id: string) => [state.scope?.id, ...aliases].some((alias) => sameScopeId(alias, id));
+  if (!inScope(identity.scopeId)) return null;
   if (identity.role === "steer") {
-    return verifiedSteer(agent, workspace, identity, config) ? { role: identity.role, ownerId: null } : null;
+    if (!origin) return verifiedSteer(agent, workspace, identity, config) ? { role: "steer", slot: identity.slot, ownerId: null } : null;
+    const original = factoryIdentity(origin.labels);
+    if (original?.role !== "steer" || original.slot !== identity.slot || !inScope(original.scopeId) ||
+        !steerRoleMatches(origin, original, config) || isAdvisorSteer(config, labels, agent.metadata) ||
+        isAdvisorSteer(null, null, agent.metadata)) return null;
+    const activeId = identity.slot === state.activeSteer ? state.activeAgentId : null;
+    if (activeId ? ![agent.id, origin.id].includes(activeId) : origin.metadata?.[LABEL.steerRole] !== "coordinator") return null;
+    const agents = [...known.filter(({ id }) => id !== agent.id), { ...agent, labels }];
+    const { bySlot } = resolveScopeHolders({ agents, workspaceId: workspace.id, scopeId: state.scope?.id, aliases });
+    const holders = bySlot.get(identity.slot) ?? [];
+    const holder = identity.slot === state.activeSteer ? activeScopeHolder(holders, state) : holders.length === 1 ? holders[0] : null;
+    return holder?.id === agent.id ? { role: "steer", slot: identity.slot, ownerId: null } : null;
   }
   const ownerId = parentOf(agent);
   if (!ownerId || state.workerHandover) return null;
   const worker = metadata[WORKERS_KEY]?.[agent.id];
-  if (worker?.retired || (!worker && !(creating && agent.metadata?.[WORKER_CREATOR_KEY] === ownerId))) return null;
+  if (worker?.retired || worker?.epoch > state.epoch || (!worker && !(creating && agent.metadata?.[WORKER_CREATOR_KEY] === ownerId))) return null;
   const owner = (await paseo.agents.ref(ownerId).refresh())?.agent;
-  const role = factoryIdentity(owner?.labels);
-  if (owner?.workspaceId !== agent.workspaceId || role?.role !== "steer" ||
-      ![state.scope?.id, ...aliases].some((id) => sameScopeId(id, role.scopeId)) ||
-      role.slot !== agent.labels[LABEL.owner] || !verifiedSteer(owner, workspace, role, config)) return null;
-  if (worker && worker.startedBy !== role.slot &&
-      !(worker.epoch < state.epoch && state.activeAgentId === ownerId && state.activeSteer === role.slot)) return null;
-  return { role: identity.role, ownerId };
+  if (owner?.workspaceId !== agent.workspaceId || parentOf(owner)) return null;
+  let ownerSlot: string | null;
+  if (continuedFromId(owner)) {
+    const continued = await readToolAdmission(paseo, owner, config);
+    if (continued?.role !== "steer") return null;
+    ownerSlot = continued.slot;
+  } else {
+    const role = factoryIdentity(owner?.labels);
+    if (role?.role !== "steer" || !inScope(role.scopeId) || !verifiedSteer(owner, workspace, role, config)) return null;
+    ownerSlot = role.slot;
+  }
+  if (!ownerSlot || ownerSlot !== agent.labels[LABEL.owner]) return null;
+  if (worker && worker.startedBy !== ownerSlot &&
+      !(worker.epoch < state.epoch && state.activeAgentId === ownerId && state.activeSteer === ownerSlot)) return null;
+  return { role: "worker", ownerId };
 }
 
 export function guardFactoryTools(tools: AgentToolDefinition[], role: Role, loader: ConfigLoader) {
