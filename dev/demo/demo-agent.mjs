@@ -7,6 +7,12 @@ import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { providerFailures } from './provider-failures.mjs';
+
+if (process.argv[2] === 'agy' && process.argv.includes('--version')) {
+  console.log('1.5.30');
+  process.exit(0);
+}
 
 const { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } = await import(pathToFileURL(process.env.DEMO_ACP_SDK));
 const role = process.argv[2];
@@ -51,6 +57,12 @@ async function writeSerializer() {
 }
 const checkpoint = (fields) => `\n\n\`\`\`\nCHECKPOINT\n${Object.entries(fields).map(([k, v]) => `${k}: ${v}`).join('\n')}\n\`\`\``;
 const state = { turns: 0, stop: false };
+const geminiConfigOptions = [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini',
+    options: [{ value: 'gemini', name: 'Gemini fixture' }] },
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }] },
+];
 let calls = 0;
 
 class Demo {
@@ -61,13 +73,19 @@ class Demo {
   async initialize() { return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true, mcpCapabilities: { http: true } } }; }
   async authenticate() { return {}; }
   async newSession({ mcpServers }) {
-    this.servers = mcpServers;
-    return { sessionId: `demo-${role}-${process.pid}` };
+    this.servers = mcpServers ?? [];
+    const sessionId = `demo-${role}-${process.pid}`;
+    if (role !== 'agy') return { sessionId };
+    setImmediate(() => this.connection.sessionUpdate({
+      sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: [] },
+    }));
+    return { sessionId, configOptions: geminiConfigOptions };
   }
   async loadSession({ mcpServers }) {
-    this.servers = mcpServers;
-    return {};
+    this.servers = mcpServers ?? [];
+    return role === 'agy' ? { configOptions: geminiConfigOptions } : {};
   }
+  async setSessionConfigOption() { return { configOptions: geminiConfigOptions }; }
   async unstable_setSessionModel() { return {}; }
   async setSessionModel() { return {}; }
   async setSessionMode() { return {}; }
@@ -142,6 +160,21 @@ class Demo {
       return { stopReason: 'end_turn' };
     }
 
+    const replay = text.match(/^QA: provider-limit (claude|codex|antigravity|copilot)$/)?.[1];
+    if (replay) {
+      const { partial, error: { code, message } } = providerFailures[replay];
+      if (role === 'agy' && replay === 'antigravity') {
+        // agy reports the error in assistant text and still returns end_turn.
+        await say(`${partial}\n⚠️ ${message}\n`);
+        return { stopReason: 'end_turn' };
+      }
+      if (partial) await say(partial);
+      // ACP only carries numeric JSON-RPC codes. Preserve native string codes
+      // in the message for this transport; unit tests exercise the native field.
+      throw new RequestError(typeof code === 'number' ? code : -32000,
+        typeof code === 'string' ? `${code}: ${message}` : message);
+    }
+
     const scenario = text.match(/^(?:[Tt]ask: )?QA: (hold|done|checklist|no-checkpoint|limit|network|provider|steer-hold(?:-mixed)?|primer) ([a-z0-9-]+)/m);
     if (scenario) {
       const [, action, marker] = scenario;
@@ -201,7 +234,7 @@ class Demo {
       const task = text.match(/^task: (.+)$/m)?.[1] ?? 'Assigned work';
       await say('Assignment received.' + checkpoint({ task, tests: 'scripted', blockers: 'none', next: 'wait',
         ...(task === 'coordinator-assignment' ? { status: 'done' } : {}) }));
-    } else if (role === 'b') {
+    } else if (role === 'b' || text.includes('quota-checkpoint-')) {
       const fields = Object.fromEntries([...text.matchAll(/^(?:> )?(task|tests|blockers|next): (.+)$/gm)]
         .map(([, name, value]) => [name, value]));
       if (text.includes('Continue with the export.')) {

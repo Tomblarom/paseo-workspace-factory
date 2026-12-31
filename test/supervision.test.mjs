@@ -126,6 +126,8 @@ test('status follows CHECKPOINT and ADVISOR-REQUEST events only', () => {
 test('turnEndEvent maps outcomes, checkpoints and advisor requests', () => {
   assert.equal(turnEndEvent({ outcome: 'failed', hasCheckpoint: true, status: 'done' }), 'turn-failed');
   assert.equal(turnEndEvent({ outcome: 'canceled' }), 'turn-canceled');
+  assert.equal(turnEndEvent({ hasCheckpoint: true, status: 'done', hasBlockers: true }), 'checkpoint-done');
+  assert.equal(turnEndEvent({ hasCheckpoint: true, hasBlockers: true }), 'checkpoint-blocked');
   assert.equal(turnEndEvent({ hasCheckpoint: true, status: 'done', advisorRequest: true }), 'advisor-request');
   assert.equal(turnEndEvent({ hasCheckpoint: false }), 'turn-no-checkpoint');
   assert.equal(turnEndEvent({ hasCheckpoint: true, status: 'done' }), 'checkpoint-done');
@@ -363,7 +365,6 @@ test('watchdog marks only idle running entries stale', () => {
 test('cleanup protection covers running, blocked, interrupted and missing checkpoints', () => {
   assert.equal(isCleanupProtected('running'), true);
   assert.equal(isCleanupProtected('blocked'), true);
-  assert.equal(isCleanupProtected('waiting-user'), true);
   assert.equal(isCleanupProtected('interrupted'), true);
   assert.equal(isCleanupProtected('done'), false);
   assert.equal(isCleanupProtected('partial'), false);

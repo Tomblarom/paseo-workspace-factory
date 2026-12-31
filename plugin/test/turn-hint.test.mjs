@@ -1,4 +1,5 @@
 // Turn, continuation and delivery tests with a fake Paseo client.
+import { providerFailures } from "../../dev/demo/provider-failures.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -15,6 +16,7 @@ import { ASSIGNMENT_KEY } from "../server/core/assign.mjs";
 import { guardScope } from "../server/core/scope-guard.mjs";
 import { resolveScopeMembers } from "../server/core/discovery.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
+import { actionFact } from "../server/core/action-facts.mjs";
 import { normalizeZerosubState } from "../server/core/zerosub.mjs";
 import { newSteerAction } from "../server/core/steer-action.mjs";
 import { WORKERS_KEY } from "../server/core/supervision.mjs";
@@ -1158,6 +1160,114 @@ test("a standby provider limit belongs to its runtime account and leaves the act
   }
 });
 
+test("the five-hour usage limit uses the short window even when a weekly window is present", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  a.provider = "codex";
+  const now = "2026-12-31T12:00:00Z";
+  const shortReset = "2026-12-31T16:30:00Z";
+  const zerosub = normalizeZerosubState({
+    accounts: [{ id: "codex-main", family: "codex", usage: { fetchedAt: now, windows: [
+      { id: "secondary", minutes: 10080, usedPercent: 15, resetsAt: "2027-01-03T12:00:00Z" },
+      { id: "primary", minutes: 300, usedPercent: 99, resetsAt: shortReset },
+    ] } }],
+    agents: [{ agentId: a.id, accountId: "codex-main" }],
+  }, { now: Date.parse(now) });
+  await handleTurnAfter({
+    agent: { id: a.id }, turnId: "five-hour-limit",
+    outcome: { kind: "failed", error: { code: "usageLimitExceeded", message: "You've hit your 5-hour usage limit." } },
+  }, { paseo: fakeClient(world) }, { ...turnDeps(world), now: () => now, zerosub });
+
+  assert.equal(ws.metadata[AGENTS_KEY][a.id].quotaLimit?.resetAt, shortReset);
+});
+
+test("Claude's native rate_limit code blocks a steer with no usage report", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const paseo = fakeClient(world);
+  await handleTurnAfter({
+    agent: { id: steers.A.id },
+    turnId: "claude-limit",
+    outcome: { kind: "failed", error: providerFailures.claude.error },
+  }, { paseo }, turnDeps(world));
+
+  const entry = ws.metadata[AGENTS_KEY][steers.A.id];
+  assert.equal(entry.needsResume?.reason, "limit");
+  assert.equal(entry.quotaLimit?.model, steers.A.model);
+  assert.equal(entry.quotaLimit?.resetAt, null);
+});
+
+test("a native quota failure during cleanup still blocks the steer", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  ws.metadata[AGENTS_KEY] = {
+    [a.id]: { action: { kind: "cleanup", phase: "cleaning", cleanup: { kind: "compact", at: "2026-12-31T12:00:00Z", messageId: "compact" } } },
+  };
+  world.timelines[a.id] = [
+    { turnId: "t1", item: { type: "user_message", text: "/compact Keep the checkpoint.", clientMessageId: "compact" } },
+  ];
+  await handleTurnAfter({
+    agent: { id: a.id }, turnId: "t1",
+    outcome: { kind: "failed", error: providerFailures.claude.error },
+  }, { paseo: fakeClient(world) }, turnDeps(world));
+
+  const entry = ws.metadata[AGENTS_KEY][a.id];
+  assert.equal(entry.needsResume, undefined, "cleanup must not replace the ordinary resume state");
+  assert.equal(entry.routeFailure?.kind, "limit");
+  assert.equal(entry.quotaLimit?.provider, a.provider, "cleanup failure must be visible to delivery admission");
+  assert.equal(sendsTo(world, a.id).length, 0);
+});
+
+test("Claude's native clear does not prove that a quota limit recovered", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  a.persistence = { sessionId: "after" };
+  a.lastUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, contextWindowUsedTokens: 32_864 };
+  const failed = { at: "2026-12-31T12:00:00Z", provider: a.provider, model: a.model, accountId: null, resetAt: null };
+  ws.metadata[AGENTS_KEY] = {
+    [a.id]: {
+      quotaLimit: failed, needsResume: { at: failed.at, reason: "limit" },
+      settingsBaseline: { sessionId: "before", provider: a.provider, model: a.model },
+    },
+  };
+  world.timelines[a.id] = [
+    { turnId: "t1", item: { type: "user_message", text: "/clear" } },
+    { turnId: "t1", item: { type: "assistant_message", text: "Claude switched to a new session: before -> after" } },
+  ];
+  await finish(world, a);
+
+  const entry = ws.metadata[AGENTS_KEY][a.id];
+  assert.deepEqual(entry.quotaLimit, failed);
+  assert.equal(entry.needsResume?.reason, "limit");
+  assert.equal(sendsTo(world, a.id).length, 0);
+});
+
+test("Claude's native clear records the changed session even when context usage is stale", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  a.persistence = { sessionId: "after" };
+  a.lastUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, contextWindowUsedTokens: 32_864 };
+  ws.metadata[AGENTS_KEY] = {
+    [a.id]: { settingsBaseline: { sessionId: "before", provider: a.provider, model: a.model } },
+  };
+  ws.metadata[CHECKPOINT_KEY] = { task: "Keep the work checkpoint" };
+  world.timelines[a.id] = [
+    { turnId: "t1", item: { type: "user_message", text: "/clear" } },
+    { turnId: "t1", item: { type: "assistant_message", text: "Claude switched to a new session: before -> after" } },
+  ];
+  await finish(world, a);
+
+  const entry = ws.metadata[AGENTS_KEY][a.id];
+  assert.equal(actionFact(entry, "cleared")?.sessionId, "after");
+  assert.deepEqual(entry.previousSessions, ["before"]);
+  assert.equal(ws.metadata[CHECKPOINT_KEY].task, "Keep the work checkpoint");
+  assert.equal(sendsTo(world, a.id).length, 0);
+});
+
 test("a turn.before that arrives after its turn.after leaves the steer free", async () => {
   const { hasActiveAgentWork } = await import("../server/agent-context.ts");
   const { steerWakeResponse } = await import("../shared/supervise.ts");
@@ -1363,6 +1473,18 @@ test("move recovery waits for fresh account quota and replans on changed effecti
   assert.equal(f.action().accountMove.resolution, "replan");
   assert.match((await deliverSteer(f.paseo, { ...f.input, actionId: "move-delivery" }, f.deps)).detail, /new route/);
   assert.equal(sendsTo(f.world, f.agent.id).length, 0);
+});
+
+test("move recovery replans when the confirmed destination reports a limit without usage windows", async () => {
+  for (const status of ["limited", "disabled"]) {
+    const f = moveRecoveryFixture();
+    const target = f.zerosub.accounts.find((account) => account.id === "acc-b");
+    Object.assign(target, { status, windows: [], maxUsedPct: null });
+    await finishSteerDelivery(f.paseo, f.input, f.deps);
+    assert.equal(f.action().accountMove.phase, "settled", status);
+    assert.equal(f.action().accountMove.resolution, "replan", status);
+    assert.equal(sendsTo(f.world, f.agent.id).length, 0, status);
+  }
 });
 
 test("move recovery respects a newer account-specific limit recorded in another workspace", async () => {

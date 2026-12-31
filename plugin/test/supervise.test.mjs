@@ -33,6 +33,7 @@ const {
   steerWakeResponse,
 } = await import("../shared/supervise.ts");
 const { factorySupervisionSettings } = await import("../shared/settings.ts");
+const { LIMIT_POLICY_KEY } = await import("../shared/limit-policy.ts");
 import { LABEL, METADATA_KEY, PARENT_LABEL, readPaseoState } from "../server/core/paseo.mjs";
 import { WORKERS_KEY } from "../server/core/supervision.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
@@ -1342,23 +1343,36 @@ function managedFailoverWorld() {
   return { world, ws, steers, worker, scope, deps, paseo, check, config, requests, receipt, complete, native, addEscalations };
 }
 
-test("wait and offer are distinct and leave the holder, work and creation state untouched", async () => {
-  const { world, ws, check, config, requests, addEscalations } = managedFailoverWorld();
+test("the limit policy leaves the holder and work untouched while waiting", async () => {
+  const { ws, check, config, requests, addEscalations } = managedFailoverWorld();
   const before = structuredClone(ws.metadata);
   config.routing.noSuitableSteer = "wait";
   assert.deepEqual(await check(), { action: "wait", reason: "no-suitable-steer-wait" });
-  config.routing.noSuitableSteer = "offer";
-  assert.deepEqual(await check(), { action: "wait", reason: "offer-create-steer",
-    offer: { kind: "create-steer", scopeId: REPO, workspaceId: ws.id } });
   assert.deepEqual(ws.metadata, before);
-  const [domain] = addEscalations();
-  assert.equal((await check()).reason, "offer-create-steer");
-  assert.deepEqual(world.calls, []);
   assert.deepEqual(requests, []);
 
-  config.routing.noSuitableSteer = "wait";
+  const [domain] = addEscalations();
   assert.equal((await check()).to.steerId, domain.id);
   assert.equal(ws.metadata[METADATA_KEY].epoch, 3);
+});
+
+test("a workspace override can create a steer although the host waits", async () => {
+  const { ws, check, config, requests } = managedFailoverWorld();
+  config.routing.noSuitableSteer = "wait";
+  ws.metadata[LIMIT_POLICY_KEY] = "create";
+  await check();
+  assert.equal(requests.length, 1);
+});
+
+test("a limited steer stays in control when told to wait for its reset", async () => {
+  const { ws, steers, check, requests } = managedFailoverWorld();
+  steers.B.archivedAt = null;
+  ws.metadata[LIMIT_POLICY_KEY] = "stay";
+  const holder = ws.metadata[METADATA_KEY].activeAgentId ?? steers.A.id;
+  ws.metadata[AGENTS_KEY][holder] = { ...ws.metadata[AGENTS_KEY][holder], needsResume: { reason: "limit", at: at(NOW) } };
+  assert.deepEqual(await check(), { action: "wait", reason: "limit-stay" });
+  assert.equal(ws.metadata[METADATA_KEY].epoch, 3);
+  assert.deepEqual(requests, []);
 });
 
 test("an eligible local standby wins over creation and a cheaper domain or hub", async () => {
@@ -1559,7 +1573,8 @@ test("unanswered wake transfers local authority and sends one continuation", asy
   assert.equal(checkpoint.source, "failover");
   assert.deepEqual(checkpoint.failover, { kind: "local-switch", previousSteer: "A", reason: "no answer within 10m" });
   assert.equal(checkpoint.task, "ship it", "task preserved");
-  assert.equal(checkpoint.epoch, 3);
+  assert.equal(checkpoint.epoch, 4, "the new holder continues this work");
+  assert.deepEqual(checkpoint.carriedFrom, { epoch: 3, slot: "A" });
   assert.deepEqual(ws.metadata[WORKERS_KEY][worker.id], before);
   assert.equal(ws.metadata[AGENTS_KEY][steers.B.id].action.phase, "done");
   assert.equal((await supervise.runFailoverCheck(paseo, scope, deps)).reason, "no-wake");

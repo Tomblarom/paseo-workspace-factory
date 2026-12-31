@@ -10,7 +10,6 @@ import {
   effectiveMinContextTokens,
   groupForProviderModel,
   isCleanupProfile,
-  isCompactOnlyGroup,
   parseGptVersion,
 } from "../shared/cache-profiles.ts";
 
@@ -57,13 +56,6 @@ test("groupForProviderModel classifies provider and model", () => {
   assert.equal(groupForProviderModel("copilot", "some-model"), "other");
   assert.equal(groupForProviderModel("ghost", null), "other");
   assert.equal(groupForProviderModel(null, null), "other");
-});
-
-test("only the OpenAI groups are compact-only (no native /clear)", () => {
-  assert.equal(isCompactOnlyGroup("openai-new"), true);
-  assert.equal(isCompactOnlyGroup("openai-old"), true);
-  assert.equal(isCompactOnlyGroup("claude"), false);
-  assert.equal(isCompactOnlyGroup("other"), false);
 });
 
 test("isCleanupProfile accepts the three cost profiles", () => {

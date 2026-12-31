@@ -169,8 +169,9 @@ test('usage reports for distinct accounts leave shared pool evidence unknown in 
   const full = record('usage-1', 'codex', [{ id: '5h', usedPct: 99 }, { id: 'weekly', usedPct: 98 }]);
   const other = record('usage-2', 'codex', [{ id: '5h', usedPct: 16 }]);
   const noQuota = { ...other, report: { status: 'error', error: 'synthetic quota failure' } };
+  const noReport = { ...other, report: null };
   const claude = record('usage-3', 'claude', [{ id: '5h', usedPct: null, remainingPct: 22 }, { id: 'weekly', usedPct: 80 }]);
-  for (const pair of [[full, other], [other, full], [full, noQuota], [noQuota, full]]) {
+  for (const pair of [[full, other], [other, full], [full, noQuota], [noQuota, full], [full, noReport], [noReport, full]]) {
     const snapshot = parseUsageReports([...pair, claude]);
     assert.deepEqual(snapshot, { claude: { sessionPct: 78, sessionWindow: '5-hour', weeklyPct: 80 } });
     assert.equal(quotaEntry(snapshot, 'codex'), null);

@@ -76,7 +76,9 @@ test("the handover feed exposes only the live ZeroSub account alias while a move
   zerosub.pending = {};
   const [moved] = feed(state, { zerosub });
   assert.equal(moved.accountAlias, "Subscription 2");
-  assert.match(moved.handoverRoute, / private@example\.com$/);
+  assert.equal(moved.accountName, "private");
+  assert.match(moved.handoverRoute, / ZeroSub private$/);
+  assert.doesNotMatch(JSON.stringify(moved), /example\.com/);
 });
 
 test("title labels use Paseo agent.update and update only the selected snapshot agent", async () => {
@@ -369,6 +371,30 @@ test("a live tuple that differs from a comparable baseline is a prefix break", (
   assert.match(rows[0].detail, /Settings changed/);
 });
 
+test("native session replacement invalidates the previous session's warmth and token count", () => {
+  const priorSession = {
+    ...TURN,
+    settingsBaseline: { provider: "claude", model: "claude-haiku-5-5", sessionId: "before" },
+    contextTokens: 32_864,
+  };
+  // Paseo 0.23 preserves the last usage snapshot when Claude rewinds the chat.
+  const snapshot = agent("steer-a", {
+    provider: "claude", model: "claude-haiku-5-5",
+    persistence: { sessionId: "after" },
+    lastUsage: { inputTokens: 0, cachedInputTokens: 0, contextWindowUsedTokens: 32_864 },
+  });
+  const read = (entry) => feed(paseoState([snapshot], { entries: { "steer-a": entry } }))[0];
+  const replaced = read(priorSession);
+  assert.equal(replaced.warmth, "unknown");
+  assert.equal(replaced.tokens, null);
+  const resumed = read({
+    ...priorSession, lastTurnEndedAt: iso(NOW - MIN),
+    settingsBaseline: { ...priorSession.settingsBaseline, sessionId: "after" },
+  });
+  assert.equal(resumed.warmth, "warm");
+  assert.equal(resumed.tokens, 32_864);
+});
+
 test("rows sort by scope, slot and agent", () => {
   const rows = feed(
     paseoState(
@@ -401,17 +427,6 @@ test("replacement reset evidence survives composer transfer and expires after a 
   const state = (entry) => feed(paseoState([agent("replacement")], { entries: { replacement: entry } }))[0].state;
   assert.equal(state(entry), "resetted");
   assert.equal(state({ ...entry, lastTurnEndedAt: iso(NOW) }), "warm");
-});
-
-test("the steer event defaults worker attention and accepts only slotless rows", () => {
-  const snapshot = { steers: [], updatedAt: iso(NOW) };
-  assert.deepEqual(factorySteers.event.parse(snapshot).attention, []);
-  const row = {
-    workspaceId: MAIN, agentId: "worker", slot: null, idleMinutes: 2, warmth: "cooling",
-    hasHistory: true, reason: "limit", freshHint: "package boundary",
-  };
-  assert.deepEqual(factorySteers.event.parse({ ...snapshot, attention: [row] }).attention, [row]);
-  assert.equal(factorySteers.event.safeParse({ ...snapshot, attention: [{ ...row, slot: "A" }] }).success, false);
 });
 
 test("the first error snapshot of a usage-limited turn is limited before the hook writes metadata", () => {

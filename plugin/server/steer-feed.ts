@@ -22,7 +22,6 @@ import {
   isNeedsResumeReason,
   type CleanupSettings,
 } from "../shared/idle-cleanup.js";
-import { collectWorkerAttention } from "./cold-sweep.js";
 import { agentContextInputs } from "./agent-context.js";
 import { liveOpenTurnOf } from "../shared/auto-checkpoint.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
@@ -56,6 +55,8 @@ export interface SteerFeedRow {
   provider: string | null;
   model: string | null;
   accountAlias?: string;
+  /** The name the user gave the account in ZeroSub, without a mail domain. */
+  accountName?: string;
   handoverRoute: string;
   liveStatus: string | null;
   advisor: boolean;
@@ -226,7 +227,7 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
       const { accountId } = projection.quota;
       const accountAlias = accountId ? accountAliases.get(accountId) : undefined;
       const accountLabel = accountId ? accounts.get(accountId)?.label : undefined;
-      const accountName = typeof accountLabel === "string" ? accountLabel.trim().replace(/\s+/g, " ") : "";
+      const accountName = typeof accountLabel === "string" ? accountLabel.trim().replace(/\s+/g, " ").replace(/@.*$/, "") : "";
       const models = paseoState.providers?.find((entry: any) => entry.provider === provider)?.models;
       const route = steerRouteNames(model, liveThinking, models);
       // The daemon can publish the failed turn before the turn hook records its quota flag.
@@ -240,7 +241,8 @@ function collectSteerFeed(paseoState: any, deps: SteerFeedDeps) {
         provider,
         model,
         ...(accountAlias ? { accountAlias } : {}),
-        handoverRoute: [route.modelName, route.thinkingName, accountName || (accountAlias ? `ZeroSub ${accountAlias}` : null)].filter(Boolean).join(", "),
+        ...(accountName ? { accountName } : {}),
+        handoverRoute: [route.modelName, route.thinkingName, accountName || accountAlias ? `ZeroSub ${accountName || accountAlias}` : null].filter(Boolean).join(", "),
         liveStatus: status,
         advisor: slot !== null && isAdvisorSteer(deps.config, agent.labels, agent.metadata),
         active,
@@ -365,8 +367,7 @@ async function pushSteerFeed(): Promise<void> {
       poolSampledAtMs: getQuotaSampledAt(),
       quotaSampleMinutes,
     });
-    const attention = settings ? collectWorkerAttention(paseoState, settings, nowMs, zerosub) : [];
-    const event = { steers: rows, attention, warnings, updatedAt: new Date(nowMs).toISOString() };
+    const event = { steers: rows, warnings, updatedAt: new Date(nowMs).toISOString() };
     await Promise.allSettled([...steerPushes].map((push) => push(event)));
   } catch {
     // A failed push surfaces through the subscription lifecycle; retry next tick.

@@ -3,7 +3,7 @@ import type { PluginRpcContract, RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginButtonBehavior, PluginComposer } from "@getpaseo/plugin/client";
 import type { ToastApi } from "@getpaseo/plugin/client/ui";
 import type {
-  factoryFresh, factoryFreshPreview, factoryResume, factorySteerActivate, factorySteerBrief, factorySwitch, factorySwitchPreview, QuotaConfirmation,
+  factoryFresh, factoryFreshPreview, factoryResume, factorySteerActivate, factorySteerBrief, QuotaConfirmation,
 } from "../shared/factory.js";
 import type { SteerFaceState } from "../shared/steer-state.js";
 import { steerRouteNames } from "../shared/model-label.js";
@@ -124,7 +124,7 @@ function handoverReason(
   }
   if (opts.ambiguousSlot || unresolvedSteerStatus(row)) {
     const member = opts.ambiguousSlot ? { ...row, detail: "Membership ambiguous" } : row;
-    return { eligible: false, reason: steerMembershipProblem(member) ?? "Factory could not verify this steer. Select Open Factory, then Refresh.", needsRecovery: false };
+    return { eligible: false, reason: steerMembershipProblem(member) ?? "Factory could not verify this steer.", needsRecovery: false };
   }
   const live = (row.liveStatus ?? "").trim().toLowerCase();
   if (row.state === "running" || live === "running" || live === "initializing") {
@@ -211,8 +211,8 @@ export function resetSteerBlock(row: SteerPillRow): string | null {
   }
   if (row.permissionNeeded) return "A permission request is waiting. Answer it first.";
   if (row.state === "waiting") return `Busy (${row.detail}). Try again after it finishes.`;
-  if (unresolvedSteerStatus(row)) return steerMembershipProblem(row) ?? "Steer status is unavailable. Select Open Factory, then Refresh.";
-  if (!row.scopeId || !row.slot) return "Factory could not verify this steer. Select Open Factory, then Refresh.";
+  if (unresolvedSteerStatus(row)) return steerMembershipProblem(row) ?? "Steer status is unavailable.";
+  if (!row.scopeId || !row.slot) return "Factory could not verify this steer.";
   return null;
 }
 
@@ -248,6 +248,8 @@ type SteerMenuEntryDescriptor =
     activationEpoch: number;
     quotaConfirmation: QuotaConfirmation | null;
     activationAlternatives: { agentId: string; slot: string }[];
+    /** The steer currently in control. Taking over from it needs the handover confirmation. */
+    handoverFrom: string | null;
   }
   | {
     kind: "handover";
@@ -257,6 +259,7 @@ type SteerMenuEntryDescriptor =
     disabled: boolean;
     target: { slot: string; agentId: string };
   }
+  | { kind: "handover-new"; id: string; title: string; icon: string; disabled: boolean }
   | { kind: "reset" | "copy-brief" | "open-factory"; id: string; title: string; icon: string; disabled?: boolean };
 
 export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): SteerMenuEntryDescriptor[] {
@@ -266,11 +269,15 @@ export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): Ste
     const target = handoffTargets(rows, self.agentId, true).find((entry) => entry.agentId === self.agentId);
     const disabled = !self.activationMarkerOnly && target?.eligible !== true;
     const quotaConfirmation = self.activationMarkerOnly ? null : steerQuotaConfirmation(self);
+    const holder = self.active ? undefined : rows.find((row) => row.active && row.agentId !== self.agentId &&
+      row.workspaceId === self.workspaceId && row.scopeId === self.scopeId);
     const label = self.active && !self.activationMarkerOnly ? STEER_MENU_LABELS.retryActivation : STEER_MENU_LABELS.activate;
     items.push({
       kind: "activate", id: "activate", icon: "ArrowRight", disabled, activationEpoch: self.activationEpoch,
       title: disabled ? `${label} (${target?.reason ?? "unavailable"})` : label,
       quotaConfirmation,
+      // A depleted standby keeps its own quota confirmation.
+      handoverFrom: quotaConfirmation === "depleted" ? null : holder?.agentId ?? null,
       activationAlternatives: self.activationMarkerOnly ? [] : targets.filter((entry) => entry.eligible && entry.agentId !== self.agentId)
         .map(({ agentId, slot }) => ({ agentId, slot })),
     });
@@ -284,6 +291,8 @@ export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): Ste
       icon: "ArrowRight", disabled: !eligible, target: { slot, agentId },
     });
   }
+  if (self.active) items.push({ kind: "handover-new", id: "handover-new",
+    title: "Handover to new steer…", icon: "Plus", disabled: false });
   items.push({
     kind: "reset", id: "reset", title: STEER_MENU_LABELS.reset, icon: "ListRestart",
     disabled: resetSteerBlock(self) !== null,
@@ -306,20 +315,6 @@ export async function copyCurrentBrief(
   const { brief } = await resume({ workspaceId, agentId });
   await copyText(brief);
   toast?.show("Brief copied", { variant: "success" });
-}
-
-export async function handoverSteer(
-  source: Pick<SteerPillRow, "workspaceId" | "agentId">,
-  target: { slot: string; agentId: string },
-  preview: Call<typeof factorySwitchPreview>,
-  apply: Call<typeof factorySwitch>,
-): Promise<RpcOutput<typeof factorySwitch>> {
-  const input = { workspaceId: source.workspaceId, callerId: source.agentId, to: target.slot };
-  const plan = await preview(input);
-  if (plan.workspaceId !== source.workspaceId || plan.fromId !== source.agentId || plan.toId !== target.agentId) {
-    throw new Error("The controller or destination changed. Choose the handover again.");
-  }
-  return apply({ ...input, fingerprint: plan.fingerprint, deliver: "send" });
 }
 
 export async function resetSteer(

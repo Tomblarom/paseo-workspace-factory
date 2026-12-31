@@ -195,9 +195,9 @@ for (const [from, values, expected] of [
   }],
   [3, v3, v3],
 ]) {
-  test(`factory-config v${from} → v5 preserves host fields, profiles, priorities and rollback data`, (t) => {
+  test(`factory-config v${from} → v6 preserves host fields, profiles, priorities and rollback data`, (t) => {
     const { prepare, initialActive, ...migrated } = expected;
-    return verifyStoredSettings(t, factoryConfigSettings, from, 5, values, { ...migrated, noSuitableSteer: "wait" });
+    return verifyStoredSettings(t, factoryConfigSettings, from, 6, values, { ...migrated, noSuitableSteer: "wait" });
   });
 }
 
@@ -213,19 +213,17 @@ for (const [from, values, expected] of [
     verifyStoredSettings(t, factorySteerMenuSettings, from, 3, values, expected));
 }
 
-test("factory-cleanup v1 → v2 preserves the settings retained by the cost profile schema", (t) => {
+test("factory-cleanup v1 → v3 keeps the choices and drops per-provider switches", (t) => {
   const retained = {
     mode: "compact-warm",
     idleMinutes: 76,
     minContextTokens: 87000,
-    providers: ["codex", "claude"],
     roles: ["worker"],
-    clearAcknowledged: true,
     dailyCap: 7,
   };
-  return verifyStoredSettings(t, factoryCleanupSettings, 1, 2,
-    { ...retained, compactAtMinutes: 32, seedAfterClear: true },
-    { ...retained, profile: "balanced", rewindFresh: false });
+  return verifyStoredSettings(t, factoryCleanupSettings, 1, 3,
+    { ...retained, compactAtMinutes: 32, seedAfterClear: true, providers: ["codex"], clearAcknowledged: true, rewindFresh: true },
+    { ...retained, profile: "balanced" });
 });
 
 for (const [definition, values] of [

@@ -1,5 +1,6 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { LIMIT_POLICIES } from "./limit-policy.js";
 
 const steerSummary = z.looseObject({
   slot: z.string(),
@@ -40,6 +41,7 @@ export const factoryStatus = defineRpc({
     workers: z.array(workerSummary),
     pendingWorkerWakeCount: z.number().int().nonnegative().optional(),
     toolsUnavailable: z.array(z.string()).optional(),
+    limitPolicy: z.enum(["create", "wait", "stay"]).optional(),
     archiveSuggestions: z.array(z.string()).optional(),
     scope: z.unknown().optional(),
     deprecatedAlias: z.boolean().optional(),
@@ -92,7 +94,15 @@ export const factoryCleanup = defineRpc({
   output: z.looseObject({ candidates: z.array(cleanupCandidate) }),
 });
 
+const steerProfileChoice = z.object({
+  id: z.string(), name: z.string(),
+  provider: z.string(), icon: z.string().optional(), color: z.string().optional(),
+  model: z.string().optional(), thinking: z.string().optional(),
+  reason: z.string().nullable(),
+});
+
 const planReport = z.looseObject({
+  creation: z.object({ profileId: z.string().nullable() }).optional(),
   repo: z.string(),
   status: z.string(),
   ops: z.array(z.unknown()),
@@ -109,6 +119,7 @@ export const factoryPlan = defineRpc({
     repos: z.array(z.string().min(1)).max(1).optional(),
     workspaceId: z.string().min(1).optional(),
     registerWorkspace: z.boolean().optional(),
+    profileId: z.string().min(1).optional(),
     accountId: z.string().trim().min(1).optional(),
     slots: z.array(z.string()).optional(),
     adopt: z.record(z.string(), z.string()).optional(),
@@ -124,6 +135,7 @@ export const factoryPlan = defineRpc({
   output: z.looseObject({
     hash: z.string(),
     plans: z.array(planReport),
+    profiles: z.array(steerProfileChoice).optional(),
   }),
 });
 
@@ -197,6 +209,24 @@ export const factorySwitch = defineRpc({
 
 export const quotaConfirmation = z.enum(["unknown", "depleted"]);
 export type QuotaConfirmation = z.infer<typeof quotaConfirmation>;
+
+const handoverRule = z.enum(["keep", "choose", "reset"]);
+
+export const factoryHandover = defineRpc({
+  name: "factory.handover",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    callerId: z.string().min(1),
+    targetId: z.string().min(1),
+    confirmation: z.object({ rule: handoverRule, reset: z.boolean() }).optional(),
+  }),
+  output: z.object({
+    slot: z.string(),
+    rule: handoverRule,
+    detail: z.string().optional(),
+    needsAttention: z.boolean().optional(),
+  }),
+});
 
 export const factorySteerActivate = defineRpc({
   name: "factory.steer.activate",
@@ -282,6 +312,13 @@ export const factoryResume = defineRpc({
   }),
 });
 
+/** Overrides the host's limit behavior for one workspace; null returns to the default. */
+export const factoryLimitPolicy = defineRpc({
+  name: "factory.limit.policy",
+  input: z.object({ workspaceId: z.string().min(1), policy: z.enum(LIMIT_POLICIES).nullable() }),
+  output: z.object({ policy: z.enum(LIMIT_POLICIES).nullable() }),
+});
+
 export const factoryResumeApply = defineRpc({
   name: "factory.resume.apply",
   input: z.object({
@@ -327,6 +364,8 @@ export const factoryFreshPreview = defineRpc({
     model: z.unknown().optional(),
     routeEvidence: z.unknown().optional(),
     refreshMode: z.string().optional(),
+    workerCount: z.number().int().nonnegative().optional(),
+    keepsMessages: z.boolean().optional(),
     packet: z.string(),
     packetChars: z.number(),
     checkpoint: z.boolean(),
@@ -403,17 +442,6 @@ export const factorySteerBrief = defineRpc({
     packet: z.string().optional(),
     stageId: z.string().optional(),
     epoch: z.number().int().nonnegative().nullable().optional(),
-    detail: z.string(),
-  }),
-});
-
-export const factoryHistoryOpen = defineRpc({
-  name: "factory.history.open",
-  input: z.object({ agentId: z.string().min(1) }),
-  output: z.looseObject({
-    agentId: z.string(),
-    sessionId: z.string(),
-    imported: z.boolean(),
     detail: z.string(),
   }),
 });
@@ -640,89 +668,10 @@ export const factoryQuota = defineRpc({
   }),
 });
 
-const resourceWindow = z.object({
-  alias: z.string(),
-  label: z.string().optional(),
-  minutes: z.number().optional(),
-  state: z.enum(["available", "unavailable", "stale"]),
-  usedPct: z.number().nullable(),
-  sampledAt: z.string().nullable(),
-  resetsAt: z.string().nullable(),
-});
-
-const resourceQuota = z.object({
-  provider: z.string(),
-  providerLabel: z.string(),
-  alias: z.string(),
-  limited: z.boolean(),
-  quotaConfirmation: quotaConfirmation.nullable().optional(),
-  limitedUntil: z.string().nullable(),
-  sampledAt: z.string().nullable(),
-  quotaKind: z.enum(["api", "subscription", "reported", "unknown"]),
-  windows: z.array(resourceWindow),
-});
-
-export const resourceWorkerExclusion = z.enum([
-  "unknown-profile", "recent-failure", "accounts-exhausted", "pool-exhausted",
-  "role-mismatch", "scope-requires-public", "profile-in-use", "catalog-rejected",
-]);
-
-export const resourceSteerRouting = z.object({
-  queuedAt: z.string().nullable(),
-  intent: z.enum(["automatic", "explicit"]),
-  strategy: z.enum(["efficiency", "balanced", "preference"]),
-  reason: z.enum([
-    "only eligible route", "equal evidence; retained candidate order",
-    "selected by uncachedInputTokens", "selected by preparationTurns",
-    "selected by latencyMs", "selected by preferenceRank",
-  ]).nullable(),
-  kind: z.enum(["continue", "move", "handover", "renewal", "create"]),
-  preparation: z.enum(["send", "clear", "rewind"]),
-  confidence: z.enum(["observed", "estimated", "unknown"]),
-  evidence: z.object({
-    uncachedInputTokens: z.number().nonnegative().nullable(),
-    preparationTurns: z.number().nonnegative().nullable(),
-    latencyMs: z.number().nonnegative().nullable(),
-    preferenceRank: z.number().nonnegative().nullable(),
-  }),
-  epoch: z.number().int().nonnegative().nullable(),
-  accountAlias: z.string().nullable(),
-});
-
-/** Read-only Resources snapshot for an exact enrolled workspace. */
-export const factoryWorkspaceResources = defineRpc({
-  name: "factory.workspace.resources",
-  input: z.strictObject({ workspaceId: z.string().min(1) }),
-  output: z.object({
-    workspaceId: z.string(),
-    warnPct: z.number(),
-    exhaustedPct: z.number(),
-    quotaSampleMinutes: z.number(),
-    pools: z.array(resourceQuota),
-    accounts: z.array(resourceQuota),
-    zeroSubState: z.enum(["available", "unavailable"]),
-    workerSelection: z.object({
-      scopeVisibility: z.enum(["public", "private", "unknown"]),
-      accountEvidence: resourceWindow.pick({ state: true, usedPct: true }).extend({
-        quotaKind: resourceQuota.shape.quotaKind,
-      }).nullable(),
-      poolEvidence: resourceWindow.pick({ state: true, usedPct: true, sampledAt: true, resetsAt: true }).nullable(),
-      candidates: z.array(z.object({
-        profile: z.string(),
-        provider: z.string().nullable(),
-        providerLabel: z.string().nullable(),
-        model: z.string().nullable(),
-        modelLabel: z.string().nullable(),
-        poolAlias: z.string().nullable(),
-        decision: z.discriminatedUnion("state", [
-          z.object({ state: z.literal("selected"), accountAlias: z.string().nullable() }),
-          z.object({ state: z.literal("excluded"), reason: resourceWorkerExclusion }),
-          z.object({ state: z.literal("unevaluated") }),
-        ]),
-      })),
-    }),
-    steerRouting: resourceSteerRouting.nullable(),
-  }),
+export const factoryZeroSubStatus = defineRpc({
+  name: "factory.zerosub.status",
+  input: z.object({}),
+  output: z.enum(["connected", "missing", "unreadable"]),
 });
 
 const steerAddArgs = {
@@ -742,7 +691,7 @@ const steerAddArgs = {
 // and the fingerprint the apply must quote. Writes nothing.
 export const factorySteerAddPreview = defineRpc({
   name: "factory.steer.add.preview",
-  input: z.object(steerAddArgs),
+  input: z.object({ ...steerAddArgs, pickProfile: z.boolean().optional() }),
   output: z.looseObject({
     scope: z.string(),
     repo: z.string(),
@@ -764,13 +713,14 @@ export const factorySteerAddPreview = defineRpc({
     revision: z.string(),
     creationId: z.uuid(),
     values: z.unknown(),
+    profiles: z.array(steerProfileChoice.extend({ fingerprint: z.string().nullable() })).optional(),
   }),
 });
 
 // Revalidate the confirmed selection against live membership under the workspace lock.
 export const factorySteerAdd = defineRpc({
   name: "factory.steer.add",
-  input: z.object({ ...steerAddArgs, fingerprint: z.string().min(1), revision: z.string().optional(), creationId: z.uuid().optional() }),
+  input: z.object({ ...steerAddArgs, callerId: z.string().min(1).optional(), fingerprint: z.string().min(1), revision: z.string().optional(), creationId: z.uuid().optional() }),
   output: z.looseObject({
     scope: z.string(),
     slot: z.string(),
@@ -815,6 +765,7 @@ const steerStateRow = z.looseObject({
   provider: z.unknown().optional(),
   model: z.unknown().optional(),
   accountAlias: z.string().optional(),
+  accountName: z.string().optional(),
   handoverRoute: z.string().optional(),
   liveStatus: z.unknown().optional(),
   advisor: z.boolean().optional(),
@@ -863,25 +814,11 @@ const steerStateRow = z.looseObject({
   nextBoundaryAt: z.string().nullable(),
 });
 
-const workerAttentionRow = z.object({
-  workspaceId: z.string(),
-  agentId: z.string(),
-  slot: z.null(),
-  idleMinutes: z.number(),
-  warmth: z.enum(["warm", "cooling", "cold", "unknown"]),
-  hasHistory: z.boolean(),
-  reason: z.enum(["daemon-restart", "limit", "auth", "failed", "cold"]),
-  freshHint: z.string().nullable(),
-});
-
-export type WorkerAttentionRow = z.infer<typeof workerAttentionRow>;
-
 export const factorySteers = defineSubscription({
   name: "factory.steers",
   input: z.object({}),
   event: z.looseObject({
     steers: z.array(steerStateRow),
-    attention: z.array(workerAttentionRow).default([]),
     warnings: z.array(z.object({ scopeId: z.string(), workspaceId: z.string(), detail: z.string() })).optional(),
     updatedAt: z.string(),
   }),

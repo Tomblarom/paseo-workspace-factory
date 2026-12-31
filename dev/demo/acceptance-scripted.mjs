@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { pathToFileURL } from 'node:url';
+import { providerFailures } from './provider-failures.mjs';
 import {
   add, agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
   nativeProfiles, paseo, patchMetadata, reports, restart, root, scope, send, setting, start, toolProbe,
@@ -271,15 +273,18 @@ async function simulateReset(workspace, agentId, resetAt) {
   await patchMetadata(workspace, { 'wsf.agents': { ...entries, [agentId]: updated } });
 }
 
-async function quota() {
+async function quota(provider) {
   await available('demo-a', 'demo-b');
   let current = await scope(repo);
   if (current.state.activeSteer !== 'A') await handoff(repo, 'A', { deliver: 'none' });
   current = await scope(repo);
   const oldBackupTurn = (await entry(b))?.lastTurnId;
-  await send(a, 'QA: done quota-checkpoint');
-  await eventually('Quota test checkpoint missing', async () => (await scope(repo)).checkpoint?.task === 'quota-checkpoint');
-  await send(a, 'QA: limit scripted-limit');
+  const checkpoint = provider ? `quota-checkpoint-${provider}` : 'quota-checkpoint';
+  await send(a, `QA: done ${checkpoint}`);
+  await eventually('Quota test checkpoint missing', async () => (await scope(repo)).checkpoint?.task === checkpoint);
+  const oldSourcePrompts = (await logs(a)).items.filter(({ type }) => type === 'user_message').length;
+  const oldTargetPrompts = (await logs(b)).items.filter(({ type }) => type === 'user_message').length;
+  await send(a, provider ? `QA: provider-limit ${provider}` : 'QA: limit scripted-limit');
   const limit = await eventually('Simulated ACP limit was not recorded', async () => (await entry(a))?.quotaLimit);
   const transferred = await eventually('Automatic quota handoff did not activate B', async () => {
     const status = await scope(repo);
@@ -291,6 +296,11 @@ async function quota() {
     const backup = await entry(b);
     return backup?.outcome === 'completed' && backup.lastTurnId !== oldBackupTurn && !busy(await agent(b));
   });
+  const sourceTurns = (await logs(a)).items.filter(({ type }) => type === 'user_message');
+  const targetTurns = (await logs(b)).items.filter(({ type }) => type === 'user_message');
+  assert.equal(sourceTurns.length, oldSourcePrompts + 1, 'No follow-up to the limited steer');
+  assert.equal(targetTurns.length, oldTargetPrompts + 1, 'Exactly one continuation to the successor');
+  assert.match(targetTurns.at(-1).text, new RegExp(checkpoint), 'The continuation carries the checkpoint');
   await simulateReset(ws, a, new Date(Date.parse(limit.at) + 1).toISOString());
   await eventually('Return to A stayed blocked after the elapsed reset', async () => {
     const active = await scope(repo);
@@ -310,28 +320,88 @@ async function quota() {
   return 'ACP limit triggered automatic A → B handoff; injected elapsed reset admitted a confirmed return to A, which completed';
 }
 
+async function replayProviderLimits() {
+  const cases = Object.keys(providerFailures);
+  for (const provider of cases) await quota(provider);
+  return `${cases.join(', ')} adapter-shaped failures each transferred once and returned after an injected reset`;
+}
+
+async function replayAntigravityAdapter() {
+  await available('demo-agy');
+  const created = await add(repo, 'C', 'replayGemini');
+  const gemini = created.agentId;
+  assert.ok(gemini, created.text);
+  await handoff(repo, 'C', { deliver: 'none' });
+  assert.equal((await scope(repo)).state.activeAgentId, gemini);
+  await send(gemini, 'QA: done native-acp-checkpoint');
+  await eventually('The derived Antigravity adapter did not complete its primer', async () =>
+    (await scope(repo)).checkpoint?.task === 'native-acp-checkpoint');
+  const before = await scope(repo);
+  const marker = 'native-acp-worker-report';
+  const id = await startWorker(marker, 'hold', repo, gemini);
+  await running(id);
+  await setting(supervision, (values) => ({ ...values, paused: true }));
+  try {
+    await send(gemini, 'QA: provider-limit antigravity');
+    await eventually('Antigravity warning + end_turn was not interpreted as a quota failure', async () => {
+      const saved = await entry(gemini);
+      return saved?.routeFailure?.kind === 'limit' && saved?.outcome === 'failed';
+    });
+    release(marker);
+    await eventually('The attached result was not queued behind the hard limit', async () =>
+      (await worker(id))?.pendingWake);
+    assert.equal((await scope(repo)).state.epoch, before.state.epoch);
+  } finally {
+    await setting(supervision, (values) => ({ ...values, paused: false }));
+  }
+  const result = await eventually('Antigravity replay did not hand off', async () => {
+    const current = await scope(repo);
+    return current.state.activeAgentId !== gemini && current;
+  });
+  assert.equal(result.state.epoch, before.state.epoch + 1);
+  const items = (await logs(gemini)).items;
+  assert.equal(items.filter(({ type }) => type === 'user_message').length, 2);
+  assert.ok(items.some(({ type, text }) => type === 'assistant_message' && text.includes('RESOURCE_EXHAUSTED')));
+  const successor = result.state.activeAgentId;
+  await done(successor);
+  const delivered = async () => (await logs(successor)).items.filter(({ type, text }) =>
+    type === 'user_message' && text.includes(marker));
+  await eventually('The successor did not receive the attached worker result', async () => (await delivered()).length > 0);
+  assert.equal((await delivered()).length, 1);
+  assert.equal((await worker(id))?.pendingWake ?? null, null);
+  return 'native Antigravity warning with end_turn transferred control once and delivered one queued worker result only to the successor';
+}
+
 async function resumeAfterQuotaReset() {
   await available('demo-a', 'demo-c');
-  // No backup in this scope and no managed steer should be created for this case.
-  await setting('factory-config', (values) => ({ ...values, noSuitableSteer: 'wait' }));
-  const before = await scope(other);
-  assert.equal(before.steers.filter(({ archivedAt }) => !archivedAt).length, 1);
-  const marker = 'quota-after-reset';
-  const id = await startWorker(marker, 'hold', other, second);
-  await running(id);
-  await send(second, 'QA: limit scripted-reset-limit');
-  await eventually('The only steer was not marked quota-limited', async () => (await entry(second, extra))?.quotaLimit);
-  release(marker);
-  await eventually('Report did not queue behind the hard limit', async () => (await worker(id, extra))?.pendingWake);
-  assert.equal((await reports(second, marker)).length, 0);
-  assert.equal((await scope(other)).state.epoch, before.state.epoch);
-  await simulateReset(extra, second, new Date(Date.now() + 5_000).toISOString());
-  await eventually('Queued report did not continue after the simulated reset', async () => (await reports(second, marker)).length === 1);
-  const after = await scope(other);
-  assert.equal(after.state.activeAgentId, second);
-  assert.equal(after.state.epoch, before.state.epoch);
-  assert.equal(after.steers.filter(({ archivedAt }) => !archivedAt).length, 1);
-  return 'only steer received no report while limited and received one queued report after reset at the same epoch';
+  // A workspace can stay on its current steer during a limit even when the host defaults to creation.
+  const beforeSettings = await setting('factory-config');
+  await setting('factory-config', (values) => ({ ...values, noSuitableSteer: 'create' }));
+  await call('factory.limit.policy', { workspaceId: extra, policy: 'stay' });
+  try {
+    const before = await scope(other);
+    assert.equal(before.limitPolicy, 'stay');
+    assert.equal(before.steers.filter(({ archivedAt }) => !archivedAt).length, 1);
+    const marker = 'quota-after-reset';
+    const id = await startWorker(marker, 'hold', other, second);
+    await running(id);
+    await send(second, 'QA: limit scripted-reset-limit');
+    await eventually('The only steer was not marked quota-limited', async () => (await entry(second, extra))?.quotaLimit);
+    release(marker);
+    await eventually('Report did not queue behind the hard limit', async () => (await worker(id, extra))?.pendingWake);
+    assert.equal((await reports(second, marker)).length, 0);
+    assert.equal((await scope(other)).state.epoch, before.state.epoch);
+    await simulateReset(extra, second, new Date(Date.now() + 5_000).toISOString());
+    await eventually('Queued report did not continue after the simulated reset', async () => (await reports(second, marker)).length === 1);
+    const after = await scope(other);
+    assert.equal(after.state.activeAgentId, second);
+    assert.equal(after.state.epoch, before.state.epoch);
+    assert.equal(after.steers.filter(({ archivedAt }) => !archivedAt).length, 1);
+    return 'workspace stay override kept the current steer and delivered one queued report after reset at the same epoch';
+  } finally {
+    await call('factory.limit.policy', { workspaceId: extra, policy: null });
+    await setting('factory-config', () => beforeSettings);
+  }
 }
 
 async function uninstall() {
@@ -442,6 +512,8 @@ async function agentToolRouting() {
   const workerCheck = await toolProbe(workerId, 'worker-tool-roundtrip', [['factory_resume', {}]]);
   assert.deepEqual(workerCheck.tools.map(({ name }) => name), ['factory_resume']);
   assert.equal(workerCheck.results[0].isError, false, workerCheck.results[0].text);
+  assert.equal((await agent(workerId)).labels['paseo.parent-agent-id'], a);
+  await paseo('archive', target);
   await available('no-tools');
   const disabled = await start(other, second, 'QA: done disabled-tools-worker', 'id:restricted', 'Disabled tools worker');
   await done(disabled);
@@ -590,6 +662,8 @@ const cases = {
   d: quota,
   'd/reset': resumeAfterQuotaReset,
   x: coordinatorRouting,
+  'd/provider-limits': replayProviderLimits,
+  'd/agy-adapter': replayAntigravityAdapter,
   j: uninstall,
 };
 const selected = process.argv.slice(2);

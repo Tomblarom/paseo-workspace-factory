@@ -1,15 +1,14 @@
 import type { RpcOutput } from "@getpaseo/plugin";
-import type { factoryPlan, factoryStatus, WorkerAttentionRow } from "../shared/factory.js";
+import type { factoryPlan, factoryStatus } from "../shared/factory.js";
 import { steerRouteNames, type SteerModel } from "../shared/model-label.js";
 import { steerQuotaConfirmation, resetSteerBlock } from "./steer-menu.js";
-import { steerMembershipProblem, type SteerPillRow } from "./steer-pill.js";
+import { type SteerPillRow } from "./steer-pill.js";
 
 export type WorkspaceStatus = RpcOutput<typeof factoryStatus>;
 
 export function createFactorySteerFeed() {
   let snapshot = {
     rows: null as readonly SteerPillRow[] | null,
-    attention: [] as readonly WorkerAttentionRow[],
     receivedAt: Date.now(),
     disconnected: false,
   };
@@ -24,8 +23,8 @@ export function createFactorySteerFeed() {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    update(rows: readonly SteerPillRow[], attention: readonly WorkerAttentionRow[] = []) {
-      publish({ rows, attention, receivedAt: Date.now(), disconnected: false });
+    update(rows: readonly SteerPillRow[]) {
+      publish({ rows, receivedAt: Date.now(), disconnected: false });
     },
     disconnect() {
       publish({ ...snapshot, disconnected: true });
@@ -53,12 +52,17 @@ export function steerModelName(model: string | null, catalog: readonly SteerMode
   return steerRouteNames(model, null, catalog).modelName;
 }
 
+export function steerAccount({ accountName, accountAlias }: Pick<SteerPillRow, "accountAlias" | "accountName">) {
+  const account = accountName ?? accountAlias;
+  return account ? `ZeroSub ${account}` : null;
+}
+
 export function handoverRouteLabel(
-  { model, thinking, accountAlias }: Pick<SteerPillRow, "model" | "thinking" | "accountAlias">,
+  { model, thinking, ...account }: Pick<SteerPillRow, "model" | "thinking" | "accountAlias" | "accountName">,
   catalog: readonly SteerModel[] = [],
 ) {
   const { modelName, thinkingName } = steerRouteNames(model, thinking, catalog);
-  return [modelName, thinkingName, accountAlias ? `ZeroSub ${accountAlias}` : null].filter(Boolean).join(" · ");
+  return [modelName, thinkingName, steerAccount(account)].filter(Boolean).join(" · ");
 }
 
 export function steerActionEligibility(row: SteerPillRow) {
@@ -93,7 +97,7 @@ export function planConflictMessage(conflict: unknown) {
     return `The tab named Steer ${slot} is not registered. Open Factory and select Register workspace to review it.`;
   }
   if (/live agents but no coordinating steer/.test(reason)) return UNREGISTERED_WORKSPACE;
-  return "Factory could not verify this plan for the workspace. Refresh workspace status in Factory.";
+  return "Factory could not verify this plan for the workspace. Open the workspace and try again.";
 }
 
 export function registrationNeedsSettings(error: unknown) {
@@ -123,7 +127,7 @@ export function registrationPreview(plan: RpcOutput<typeof factoryPlan>, workspa
   const blocked = (message: string) => ({ status: "blocked" as const, message });
   if (plan.plans.length !== 1 || !entry) return blocked(registrationFailure(null, "preview"));
   if (record(record(entry.observed)?.mainWorkspace)?.id !== workspaceId) {
-    return blocked("Setup did not find this workspace. Open the workspace in Paseo and select Refresh.");
+    return blocked("Setup did not find this workspace. Open the workspace in Paseo and try again.");
   }
   if (entry.status === "conflict") {
     return blocked([...new Set(entry.conflicts.map(planConflictMessage))].join(" ") || registrationFailure(null, "preview"));
@@ -174,23 +178,10 @@ export function workspaceSteers(rows: readonly SteerPillRow[] | null, workspaceI
   };
 }
 
-type SteerAttention = "permission" | "brief" | "waiting" | "recovery" | "membership";
-
-export function steerAttention(row: SteerPillRow): { kind: SteerAttention; detail: string }[] {
-  const items: ReturnType<typeof steerAttention> = [];
-  if (row.permissionNeeded) items.push({ kind: "permission", detail: "Permission requested" });
-  if (row.stagedBrief) items.push({ kind: "brief", detail: "Brief staged" });
-  if (steerIsStalled(row)) items.push({ kind: "waiting", detail: row.detail });
-  if (row.state === "needs-resume") items.push({ kind: "recovery", detail: row.detail || "Recovery pending" });
-  const membership = steerMembershipProblem(row);
-  if (membership) items.push({ kind: "membership", detail: membership });
-  return items;
-}
-
 const workerStates = {
   running: { label: "Working", icon: "Activity", tone: "statusSuccess" },
   blocked: { label: "Blocked", icon: "CircleAlert", tone: "statusWarning" },
-  "waiting-user": { label: "Waiting for you", icon: "MessageCircleQuestion", tone: "statusWarning" },
+  permission: { label: "Permission requested", icon: "ShieldAlert", tone: "statusWarning" },
   partial: { label: "Partial result", icon: "CircleDashed", tone: "statusWarning" },
   interrupted: { label: "Interrupted", icon: "CircleAlert", tone: "statusWarning" },
   stale: { label: "Taking longer", icon: "Clock", tone: "statusWarning" },
@@ -218,7 +209,7 @@ export function workspaceWorkers(status: WorkspaceStatus | undefined, permission
     const supervised = label(assignment?.state) ?? label(worker?.supervisedState);
     const runtime = label(worker?.status);
     const permissionNeeded = permissions.has(id);
-    const state = permissionNeeded ? "waiting-user" : runtime === "running" && supervised !== "stale"
+    const state = permissionNeeded ? "permission" : runtime === "running" && supervised !== "stale"
       ? "running" : supervised ?? runtime;
     return {
       id, title, task: title === task ? undefined : task, state, permissionNeeded,
@@ -233,6 +224,7 @@ function steerIsStalled(row: SteerPillRow) {
 }
 
 export function steerPresentation(row: SteerPillRow, paused: boolean, stale = false) {
+  if (row.permissionNeeded && !stale) return { state: "Permission needed", icon: "ShieldAlert", tone: "statusWarning", primary: "open" } as const;
   if (stale) return { state: "Status unavailable", icon: "CircleAlert", tone: "foregroundMuted", primary: "open" } as const;
   if (row.liveStatus === "running" || (row.state === "running" && row.liveStatus !== "error")) {
     return { state: "Working", icon: "Activity", tone: "statusSuccess", primary: "open" } as const;
@@ -255,15 +247,4 @@ export function steerPresentation(row: SteerPillRow, paused: boolean, stale = fa
     return { state: "Idle", icon: "Circle", tone: "foregroundMuted", primary: "open" } as const;
   }
   return { state: "Status unavailable", icon: "CircleAlert", tone: "foregroundMuted", primary: "open" } as const;
-}
-
-export function steerConditions(row: SteerPillRow) {
-  const context = row.tokens === null ? null : `${row.tokens.toLocaleString("en-US")} tokens`;
-  const cache = ({ warm: "Warm", cooling: "Cooling", cold: "Cold" } as Record<string, string>)[row.warmth] ?? null;
-  const usage = row.quotaRows.flatMap(({ usedPct, stale }) => !stale && usedPct !== null ? [usedPct] : []);
-  return {
-    context,
-    cache: cache && row.headerFacts.includes("Estimated") ? `${cache} (estimated)` : cache,
-    quota: usage.length ? `${Math.round(Math.max(...usage))}% used` : null,
-  };
 }

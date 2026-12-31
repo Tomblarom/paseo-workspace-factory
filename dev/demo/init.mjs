@@ -14,6 +14,7 @@ for (const dir of ['daemon/plugin-settings/workspace-factory', 'home', 'agent', 
   mkdirSync(join(root, dir), { recursive: true, mode: 0o700 });
 }
 cpSync(join(here, 'demo-agent.mjs'), join(root, 'agent/demo-agent.mjs'));
+cpSync(join(here, 'provider-failures.mjs'), join(root, 'agent/provider-failures.mjs'));
 cpSync(join(here, 'codex-demo'), join(root, 'agent/codex-demo'));
 const claude = agentTools && real;
 if (claude) {
@@ -82,6 +83,7 @@ const profiles = {
   nested: profile('demo-local', 'demo-local/some-model', 'Nested model'),
   recoverable: profile('demo-c', 'gpt-6-fixture', 'Recoverable sample'),
   review: profile('muse', 'review', 'Review'),
+  replayGemini: { provider: 'demo-agy', model: 'gemini', name: 'Replay Gemini' },
   notes: profile('demo-a', 'large', 'Notes'),
   tasks: profile('demo-c', 'fast', 'Tasks'),
   checks: profile('demo-b', 'max', 'Checks'),
@@ -142,6 +144,14 @@ json(join(root, 'daemon/config.json'), {
         paseoTools: { enabled: true },
         models: [{ id: 'sonnet', label: 'Sonnet', isDefault: true }],
       } } : {}),
+      ...(!real ? {
+        'demo-agy': {
+          ...provider('agy', 'Demo Antigravity adapter', 'gemini', 'Gemini fixture'),
+          extends: 'antigravity',
+          models: [{ id: 'gemini', label: 'Gemini fixture', isDefault: true }],
+          command: ['node', join(root, 'agent/demo-agent.mjs'), 'agy', 'acp'],
+        },
+      } : {}),
       ...(real ? {
         'demo-sub7': codex(7, loginHome('DEMO_CODEX_HOME_7')),
         'demo-sub5': codex(5, loginHome('DEMO_CODEX_HOME_5')),

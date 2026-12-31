@@ -10,7 +10,6 @@ import {
   effectiveMinContextTokens,
   groupForProviderModel,
   isCleanupProfile,
-  isCompactOnlyGroup,
   resolveCacheTtl,
   resolveWarmth,
   type CacheTtl,
@@ -109,6 +108,23 @@ export function needsResumeForFailedTurn(args: {
   return { reason, at: args.at };
 }
 
+/** Automatic continuation of a limited steer, kept across repeated limits so retries back off. */
+export interface SteerLimitResume {
+  turnId: string;
+  notBefore: number;
+  attempts: number;
+}
+
+const LIMIT_RESUME_MAX_ATTEMPTS = 8;
+
+/** Next continuation after a limited turn; null once repeated attempts all hit the limit. */
+export function nextLimitResume(turnId: string | null, previous: unknown, nowMs: number): SteerLimitResume | null {
+  if (!turnId) return null;
+  const attempts = Number((previous as SteerLimitResume | null)?.attempts ?? 0) + 1;
+  if (attempts > LIMIT_RESUME_MAX_ATTEMPTS) return null;
+  return { turnId, attempts, notBefore: nowMs + Math.min(60, attempts === 1 ? 1 : 5 * 2 ** (attempts - 2)) * 60_000 };
+}
+
 /** Providers allowed to receive /clear during `/factory resume`. */
 export interface ResumeClearSettings {
   providers: string[];
@@ -125,6 +141,17 @@ export const RESUME_CLEAR_DEFAULTS: ResumeClearSettings = {
 export function isClaudeProvider(provider: unknown): provider is "claude" | "claude-api" {
   // The claude-api provider extends Claude Code with different authentication.
   return provider === "claude" || provider === "claude-api";
+}
+
+/**
+ * What an automatic delivery must preserve: true keeps the whole context,
+ * "messages" allows a reset that leaves the messages visible, false allows any reset.
+ */
+export type KeepChat = boolean | "messages";
+
+/** Claude's /clear starts a new session and leaves the messages in the Paseo tab. Other resets remove them. */
+export function keepsContext(keep: KeepChat | undefined, provider: unknown): boolean {
+  return keep === true || (keep === "messages" && !isClaudeProvider(provider));
 }
 
 type BootResumeReason = "open-turn" | "active-recent" | "recent";
@@ -189,29 +216,18 @@ export interface CleanupSettings {
   profile: CleanupProfile;
   idleMinutes: number;
   minContextTokens: number;
-  providers: string[];
   roles: string[];
-  clearAcknowledged: boolean;
   dailyCap: number;
-  /**
-   * Execute `fresh-recommended` as a same-tab Paseo rewind for providers
-   * without native /clear (Codex) instead of only recording the hint.
-   * Default off; Claude always keeps its native /clear path.
-   */
-  rewindFresh: boolean;
 }
 
 /** Mirrors the defaults of the host-scope cleanup settings document. */
 export const CLEANUP_DEFAULTS: CleanupSettings = {
-  mode: "clear",
+  mode: "off",
   profile: "balanced",
   idleMinutes: 60,
   minContextTokens: 100000,
-  providers: ["claude"],
   roles: ["steer", "worker"],
-  clearAcknowledged: false,
   dailyCap: 20,
-  rewindFresh: false,
 };
 
 export interface FactoryIdentity {
@@ -284,12 +300,12 @@ interface CleanupInput {
 
 /**
  * Idle cleanup (C5) skips agents whose register state is running, blocked,
- * waiting-user or interrupted, so an unfinished worker is not cleared before its steer has
+ * or interrupted, so an unfinished worker is not cleared before its steer has
  * seen it. Mirrors isCleanupProtected in core supervision.mjs (shared/ must
  * not import server/).
  */
 export function isSupervisionProtectedState(state: unknown): boolean {
-  return state === "running" || state === "blocked" || state === "waiting-user" || state === "interrupted";
+  return state === "running" || state === "blocked" || state === "interrupted";
 }
 
 interface CleanupDecision {
@@ -406,23 +422,16 @@ export function decideCleanupAction(input: CleanupInput): CleanupDecision {
   const deny = (reason: string): CleanupDecision => ({ action: null, command: null, reason });
   const ttl = input.cacheTtl ?? resolveCacheTtl(input);
   const { group, ttlMinutes } = ttl;
-  const compactOnly = isCompactOnlyGroup(group);
-  const compacting = settings.mode === "compact-warm" || (settings.mode === "clear" && compactOnly);
+  const compacting = settings.mode === "compact-warm";
   const profile: CleanupProfile = isCleanupProfile(settings.profile) ? settings.profile : "balanced";
   if (input.effectBlocked) {
     return deny("automatic cleanup is disabled after a command without effect");
   }
   if (settings.mode === "off") return deny("mode is off");
-  if (settings.mode === "clear" && !compactOnly && !settings.clearAcknowledged) {
-    return deny("mode clear needs the clearAcknowledged setting (the old timeline is only kept via import)");
-  }
   const identity = cleanupIdentity(input.labels);
   if (!identity) return deny("not a factory steer or worker");
   if (!settings.roles.includes(identity.role)) {
     return deny(`role ${identity.role} is not in roles`);
-  }
-  if (!settings.providers.includes(input.provider)) {
-    return deny(`provider ${input.provider} is not in providers`);
   }
   if (input.archivedAt) return deny("agent is archived");
   if (isSupervisionProtectedState(input.workerState ?? null)) {
@@ -521,33 +530,23 @@ export function decideCleanupAction(input: CleanupInput): CleanupDecision {
   }
   if (input.actionsToday >= settings.dailyCap) return deny("the daily cap is reached");
   if (compacting) {
-    const mapped =
-      settings.mode === "clear" ? ` (mode clear maps to compact: no native /clear for ${group})` : "";
     return {
       action: "compact-warm",
       command: COMPACT_COMMAND,
-      reason: `compact-warm ${input.agentId}${mapped}`,
+      reason: `compact-warm ${input.agentId}`,
     };
   }
-  return { action: "clear", command: CLEAR_COMMAND, reason: `clear ${input.agentId}` };
+  if (isClaudeProvider(input.provider)) return { action: "clear", command: CLEAR_COMMAND, reason: `clear ${input.agentId}` };
+  // Other providers have no native /clear. A same-tab rewind has the same effect.
+  // A recorded hint means this idle period already tried.
+  const hintedAt = stampMs((cleanupFact(input.entry, "freshHint") as Record<string, unknown> | null)?.at);
+  if (hintedAt !== null && hintedAt >= lastEnd) return deny("fresh already recommended after the last turn");
+  return { action: "fresh-recommended", command: null, reason: `fresh ${input.agentId}` };
 }
 
-/**
- * True when a `fresh-recommended` decision may be executed as a same-tab
- * Paseo rewind: only for providers without native /clear (the compact-only
- * groups, Codex) and only when the `rewindFresh` cleanup setting allows it
- * (default off). Claude keeps its native /clear path and every other group
- * keeps the recorded hint.
- */
-export function shouldRewindFresh(args: {
-  action: string | null;
-  provider: string;
-  model: string | null;
-  settings: CleanupSettings;
-}): boolean {
-  if (args.action !== "fresh-recommended") return false;
-  if (args.settings?.rewindFresh !== true) return false;
-  return isCompactOnlyGroup(groupForProviderModel(args.provider, args.model ?? null));
+/** Starting fresh without a native /clear rewinds the same tab. Compacting only records the hint. */
+export function shouldRewindFresh(args: { action: string | null; provider: string; settings: CleanupSettings }): boolean {
+  return args.action === "fresh-recommended" && args.settings?.mode === "clear" && !isClaudeProvider(args.provider);
 }
 
 /** Cold for C6: idle past the threshold with a context worth cleaning. */

@@ -10,12 +10,10 @@ const { createFactoryResultStores } = await import('../client/factory-store.ts')
 const {
   createFactorySteerFeed,
   handoverRouteLabel,
-  steerAttention,
   registrationFailure,
   registrationNeedsSettings,
   registrationPreview,
   steerActionEligibility,
-  steerConditions,
   steerPresentation,
   steerCreateAction,
   steerModelName,
@@ -69,24 +67,13 @@ test('steer state chooses one action and distinguishes a stalled move from in-pr
     [{ state: 'waiting', detail: 'Factory operation in progress' }, false, 'Waiting', 'open'],
   ];
   for (const [row, paused, state, primary] of cases) {
-    const display = steerPresentation(steer('a', { liveStatus: 'idle', limited: false, ...row }), paused);
+    const display = steerPresentation(steer('a', { liveStatus: 'idle', limited: false, permissionNeeded: false, ...row }), paused);
     assert.equal(display.state, state);
     assert.equal(display.primary, primary);
     assert.ok(display.icon && display.tone);
   }
   assert.equal(steerPresentation(steer('a'), false, true).state, 'Status unavailable');
-});
-
-test('context, cache, and quota only show observed or estimated values', () => {
-  assert.deepEqual(steerConditions(steer('a', { warmth: 'warm' })), {
-    context: '128,000 tokens', cache: 'Warm (estimated)', quota: null,
-  });
-  assert.deepEqual(steerConditions(steer('b', {
-    state: 'unknown', liveStatus: null, tokens: null, warmth: 'unknown', headerFacts: [], large: false, limited: false,
-  })), { context: null, cache: null, quota: null });
-  const quotaRows = [{ usedPct: 0, stale: false }, { usedPct: 99, stale: true }];
-  assert.equal(steerConditions(steer('a', { quotaRows, awaitingUpdate: true })).quota, '0% used');
-  assert.equal(steerConditions(steer('a', { quotaRows: quotaRows.slice(1) })).quota, null);
+  assert.equal(steerPresentation(steer('a'), false).state, 'Permission needed');
 });
 
 test('a namespaced steer model takes its display name from the provider catalog', () => {
@@ -111,7 +98,7 @@ test('workers merge live titles and runtime with registered tasks and requests',
   const workers = workspaceWorkers({
     openWorkers: [
       { id: 'named', task: 'Write CSV tests', state: 'running' },
-      { id: 'waiting', task: 'Choose a format', state: 'waiting-user' },
+      { id: 'waiting', task: 'Choose a format', state: 'blocked' },
     ],
     workers: [
       { id: 'named', title: 'CSV tests', status: 'running' },
@@ -121,18 +108,9 @@ test('workers merge live titles and runtime with registered tasks and requests',
   }, new Set(['permission']));
   assert.deepEqual(workers.map(({ id, title, task, signal, permissionNeeded }) => [id, title, task, signal?.label, permissionNeeded]), [
     ['named', 'CSV tests', 'Write CSV tests', 'Working', false],
-    ['permission', 'Download endpoint', undefined, 'Waiting for you', true],
+    ['permission', 'Download endpoint', undefined, 'Permission requested', true],
     ['done', 'Permissions', undefined, 'Done', false],
-    ['waiting', 'Choose a format', undefined, 'Waiting for you', false],
-  ]);
-});
-
-test('steer attention includes requests and recovery while work in progress stays out', () => {
-  assert.deepEqual(steerAttention(steer('a')).map(({ kind }) => kind), ['permission', 'brief']);
-  const waiting = steer('b', { state: 'waiting', permissionNeeded: false, stagedBrief: false });
-  assert.deepEqual(steerAttention({ ...waiting, detail: 'Factory operation in progress' }), []);
-  assert.deepEqual(steerAttention({ ...waiting, state: 'needs-resume', detail: 'Last reply failed' }), [
-    { kind: 'recovery', detail: 'Last reply failed' },
+    ['waiting', 'Choose a format', undefined, 'Blocked', false],
   ]);
 });
 
@@ -149,18 +127,13 @@ test('reset and recovery can both be available while preserving the menu guards'
   });
 });
 
-test('the shared feed updates steer rows and worker attention together', () => {
+test('the shared feed updates steer rows', () => {
   const feed = createFactorySteerFeed();
   let updates = 0;
   const unsubscribe = feed.subscribe(() => { updates += 1; });
   assert.equal(feed.getSnapshot().rows, null);
   const rows = [steer('a')];
-  const attention = [{
-    agentId: 'worker', workspaceId: 'wks_main', slot: null, reason: 'cold',
-    idleMinutes: 120, warmth: 'cold', hasHistory: true, freshHint: null,
-  }];
-  feed.update(rows, attention);
-  assert.equal(feed.getSnapshot().attention, attention);
+  feed.update(rows);
   feed.disconnect();
   assert.equal(feed.getSnapshot().rows, rows);
   assert.equal(feed.getSnapshot().disconnected, true);
@@ -168,7 +141,6 @@ test('the shared feed updates steer rows and worker attention together', () => {
   feed.update([]);
   assert.equal(feed.getSnapshot().disconnected, false);
   assert.deepEqual(feed.getSnapshot().rows, []);
-  assert.deepEqual(feed.getSnapshot().attention, []);
   assert.equal(updates, 2);
 });
 
@@ -203,15 +175,13 @@ test('registration review describes the confirmed steps and confines failures to
   assert.match(registrationFailure(new Error('State changed since the dry-run (fresh plan hash differs); run a new dry-run'), 'apply'), /Select Register workspace in Factory/);
   assert.doesNotMatch(registrationFailure(new Error('Cannot adopt internal-id --adopt'), 'apply'), /--adopt|internal-id/);
   const source = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
-  assert.match(source, /<Modal open title=\{REGISTER_WORKSPACE\}[\s\S]*?onPress=\{\(\) => confirmRegistration\.mutate\(registrationReview\.hash\)\}/);
+  assert.match(source, /<Modal open title=\{REGISTER_WORKSPACE\}[\s\S]*?if \(registrationReview\.status === \"ready\"\) confirmRegistration\.mutate\(registrationReview\.hash\)/);
 });
 
 test('the Factory panel and the pill explain a steer title conflict and how to resolve it', () => {
   const row = steer('internal-id', { state: 'unknown', slot: 'B', detail: 'Membership ambiguous' });
-  const detail = steerAttention(row).find(({ kind }) => kind === 'membership').detail;
-  assert.equal(faceFor(row).title, detail);
+  const detail = faceFor(row).title;
   assert.match(detail, /More than one tab may hold Steer B\. Rename or archive/);
-  assert.match(detail, /select Refresh in Factory/);
   assert.doesNotMatch(detail, /--|internal-id/);
 });
 
@@ -221,23 +191,30 @@ test('a result goes to its originating workspace and host registration', () => {
   let notifications = 0;
   firstHost('one').subscribe(() => { notifications += 1; });
   const preview = { kind: 'resumePreview', at: 'now', workspaceId: 'target', agentId: 'steer' };
-  firstHost('one').setResult(preview);
+  firstHost('one').setResult(preview, true);
+  assert.equal(firstHost('one').getShownResult(), preview);
   assert.equal(firstHost('one').getResult(), preview);
   assert.equal(firstHost('two').getResult(), null);
   assert.equal(secondHost('one').getResult(), null);
   assert.equal(notifications, 1);
+  firstHost('one').closeResult();
+  firstHost('one').setResult({ kind: 'info', text: 'Steer reset.' });
+  assert.equal(firstHost('one').getShownResult(), null);
 });
 
 
-test('Factory shows checkpoint work and requests before the worker and standby lists', () => {
+test('Factory shows requests, the active steer with its work, then the worker and standby lists', () => {
   const status = readFileSync(new URL('../client/factory-workspace-status.tsx', import.meta.url), 'utf8');
-  assert.match(status, />Current work<[\s\S]*?tests\.map[\s\S]*?>Needs you<[\s\S]*?blockers\.map[\s\S]*?>Workers<[\s\S]*?>Other steers</);
+  assert.match(status, />Needs you<[\s\S]*?blockers\.map[\s\S]*?steerRow\(controller, true\)[\s\S]*?\{work\}[\s\S]*?>Workers<[\s\S]*?>Other steers</);
+  for (const title of ['Open chat', 'Hand over', 'Reset', 'Copy brief', 'Activate']) assert.ok(status.includes(`title: "${title}"`) || status.includes(`title="${title}"`), `${title} is a visible button`);
+  assert.doesNotMatch(status, /Ellipsis|More actions/);
   const panel = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(panel, /tablist/);
-  assert.match(panel, /<FactoryWorkspaceStatus[\s\S]*?<PanelRow[^>]*title="Usage"[\s\S]*?<PanelRow[^>]*title="Activity"[\s\S]*?<PanelRow[^>]*title="Diagnostics"[\s\S]*?<PanelRow[^>]*title="Open settings"/);
+  assert.doesNotMatch(panel, /Diagnostics|FactoryWorkspaceActivity|FactoryWorkspaceResources|Refresh workspace status/);
+  assert.match(panel, /Open settings[\s\S]*?<FactoryWorkspaceStatus[\s\S]*?<Modal open title=\{resultCard.title\}/);
 });
 
-test('the command card presents formatted output, structured details and errors', () => {
+test('the command card presents readable text and errors', () => {
   assert.deepEqual(describeFactoryResult({ kind: 'info', text: 'first\nsecond' }, {}), {
     title: 'Command output', output: 'first\nsecond',
   });
@@ -248,15 +225,15 @@ test('the command card presents formatted output, structured details and errors'
   assert.equal(describeFactoryResult(reply, {}).output, 'Resume packet');
 
   const rows = [{ id: 'o/r', kind: 'github', workspaceId: 'wks_main' }];
-  assert.equal(describeFactoryResult({ kind: 'scopes', scopes: { rows } }, {}).details, rows);
+  assert.equal(describeFactoryResult({ kind: 'scopes', scopes: { rows } }, {}).output, 'o/r');
 });
 
-test('the quota command omits unavailable states and retains measured states', () => {
-  const pools = [{ pool: 'one', state: 'unknown' }, { pool: 'two', state: 'warn' }];
-  const accounts = [{ account: 'one', state: 'unknown' }, { account: 'two', state: 'ok' }];
+test('the quota command renders measurements without raw JSON or timestamps', () => {
+  const pools = [{ pool: 'one', state: 'unknown' }, { pool: 'two', state: 'warn', sessionPct: 93 }];
+  const accounts = [{ account: 'one', family: 'First', state: 'unknown' }, { account: 'two', label: 'Second', state: 'exhausted' }];
   const card = describeFactoryResult({ kind: 'quota', quota: { pools, accounts } }, {});
-  assert.deepEqual(card.details.pools, [{ pool: 'one' }, pools[1]]);
-  assert.deepEqual(card.details.accounts, [{ account: 'one' }, accounts[1]]);
+  assert.equal(card.output, 'one\ntwo · 93% used\nFirst\nSecond · Limit reached');
+  assert.equal(card.details, undefined);
 });
 
 test('plan and command previews keep their confirmation behavior in the command card', () => {
@@ -266,8 +243,7 @@ test('plan and command previews keep their confirmation behavior in the command 
   const entry = { repo: 'o/r', status: 'pending', ops: [{ summary: 'Create a steer' }], conflicts: [], notes: [] };
   const plan = { kind: 'plan', plan: { hash, plans: [entry] } };
   const card = describeFactoryResult(plan, actions);
-  assert.match(card.summary, /1 write operation\(s\) · dry run/);
-  assert.deepEqual(card.details[0].operations, ['Create a steer']);
+  assert.equal(card.output, 'o/r\nCreate a steer');
   card.confirmation.press();
   assert.deepEqual(called, [hash]);
   entry.ops = [];
@@ -291,18 +267,18 @@ test('plan and command previews keep their confirmation behavior in the command 
     const card = describeFactoryResult({ kind, preview }, { [action]: press });
     assert.equal(card.confirmation.press, press);
     if (preview?.packet) assert.equal(card.output, preview.packet);
-    if (preview?.fields) assert.deepEqual(card.details, fields);
-    if (kind === 'freshPreview') assert.match(card.confirmation.label, /archive previous agent/);
+    if (preview?.fields) assert.equal(card.output, fields.task);
+    if (kind === 'freshPreview') assert.equal(card.confirmation.label, 'Replace steer');
   }
   assert.equal(describeFactoryResult({ kind: 'steerAddPreview', preview: { fingerprint: null } }, {}).confirmation, undefined);
 });
 
-test('the client uses one subscription for steer controls and attention popovers', () => {
+test('the client uses one subscription for steer controls', () => {
   const entry = readFileSync(new URL('../index.client.tsx', import.meta.url), 'utf8');
   assert.equal(entry.match(/client\.subscribe\(/g)?.length, 1);
   assert.match(entry, /client\.subscribe\(\s*factorySteers,/);
   assert.doesNotMatch(entry, /factoryCold|addAgentPanel/);
-  for (const file of ['cold-panel.tsx', 'factory-steer-operation.tsx']) {
+  for (const file of ['steer-menu-content.tsx']) {
     const source = readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8');
     assert.match(source, /useSyncExternalStore\(feed\.subscribe, feed\.getSnapshot/);
     assert.doesNotMatch(source, /useSubscription/);

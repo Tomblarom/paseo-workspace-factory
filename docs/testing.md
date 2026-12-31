@@ -15,11 +15,12 @@ repeat passed.
 
 | Case | Result |
 | --- | --- |
-| a) New project | **Pass.** In Chromium, create the `warehouse` project workspace with a scripted Demo B chat. Open **Factory: open panel** in the Command Center, then choose **Register workspace → Confirm registration**. A read-only status RPC verified the same workspace and Steer A at epoch 1. The demo supplies the host settings in advance. |
+| a) New project | **Pass.** In Chromium, create the `warehouse` project workspace with a scripted Demo B chat. Open **Factory: open panel** in the Command Center, then choose **Register workspace → Register**. A read-only status RPC verified the same workspace and Steer A at epoch 1. The demo supplies the host settings in advance. |
 | b) Worker report | **Pass.** A real worker on the second subscription wrote `qa-result.txt` and recorded a checkpoint. The receiving steer got one report and the outgoing steer got zero. The counts held across another supervision scan. |
 | c) Handover | **Pass.** A real handover from the first to the second subscription advanced epoch 1 → 2 with the same worker still running. B acknowledged the handoff and received the worker's result. The driver verified model, thinking, and mode on both steers and the worker. Claude was outside this run. |
 | c/mixed-checkpoint | **Pass.** A final checkpoint with an inline passing test and a colon-prefixed failure bullet released a queued handoff. The new steer received both outcomes. |
 | d) Simulated limit | **Pass.** A scripted five-hour usage limit triggered an automatic A → B handover. An injected elapsed reset admitted a confirmed return to A. In a separate scope with one steer, its worker report stayed queued under the limit and arrived once after the reset at the same epoch. |
+| d/provider-limits, d/agy-adapter | **Pass.** Limit errors shaped like those of Claude, Codex, Antigravity and Copilot each transferred control once and returned after an injected reset. A quota warning in a successful Antigravity turn did the same, and its queued worker report reached only the successor. The errors are scripted; no live limit was captured. |
 | e) Restart | **Pass.** A held worker was marked interrupted after native restart, with the same active holder and epoch. An in-flight switch request expired when the source turn ended without a checkpoint. A confirmed retry advanced the epoch once and produced a German handoff. |
 | f) Worker failures | **Pass.** A user abort marked the worker interrupted without arming a retry. A plain completion without a checkpoint became partial and sent one reminder. A held foreground turn stayed running and sent one overdue warning across two watchdog scans. |
 | f/retry | **Pass.** The worker title differed from its task. The first network retry carried the original assignment and completed after restart. A repeated provider fault received one retry across restarts. A hard quota limit waited for an injected elapsed reset before retrying once. |
@@ -28,7 +29,7 @@ repeat passed.
 | h) Pause | **Pass.** Pause kept a completed worker's pending report across a supervision tick. Unpause delivered it once. |
 | i) Upgrade and rollback | **Pass with a known baseline limitation.** Upgrading from `3dd12f9` and `b41c3c7` preserved workspace and holder IDs, epoch, checkpoint, pause setting, a running worker, and a pending report. The candidate reparsed the checkpoint on manual resume and preserved both lists. Rollback retained the checkpoint lists and settings and delivered the pending report once. The baseline-only control and the post-rollback resume both reproduced the older parser's list loss. Re-saving the latest reply on the candidate protected that checkpoint through rollback and resume. |
 | j) Uninstall | **Pass.** Plugin registration, Factory RPC, and settings were removed. The native workspace, its metadata, and the scripted chat survived. |
-| k) UI variants | **Pass for the tested browser layouts.** Usage, Activity, and Diagnostics opened and closed at 1400 px and 390 px in light and dark without horizontal overflow. A 390 px `de-DE` browser worked with English Factory labels. Paseo 0.23.0 offered no German app-language option. |
+| k) UI variants | Check the dashboard and settings at 1400 px and 390 px in light and dark. Factory labels stay in English. |
 
 ## Review regression checks
 
@@ -122,7 +123,7 @@ for the single worker tool. Advisors receive no Factory tools. These counts
 measure the schemas and descriptions sent by MCP. Provider tokenization,
 tool selection, role prompts, and tool replies have separate costs.
 
-The upgrade from `7127ebf` covered three scopes. The busy steer and worker
+The upgrades from `7127ebf` and `83c0a6c` each covered three scopes. The busy steer and worker
 listed the updated tools on their existing ACP MCP connections, then both
 provider processes reopened on their next prompt. The reload retained the
 workspace, holder, epoch, checkpoint, and pending worker report. Rollback
@@ -143,6 +144,15 @@ The isolated Claude run used the native `bypassPermissions` mode after a run
 in the default mode stalled on its first Factory tool. The test uses read-only
 login mounts, disposable provider homes, and synthetic prompts.
 
+An offline Claude Agent SDK probe reproduced the permission gate with one
+synthetic `mcp__paseo__factory_status` call. In `default` mode the SDK
+requested permission and called the tool only after approval. In
+`bypassPermissions` it called the tool without a request. Paseo 0.23.0
+publishes the request and waits for a decision. A productive Claude tab in
+default mode can therefore wait at its first Factory call unless a matching
+allow rule already applies. Verify the prompt in the tab's intended mode
+during cutover.
+
 The separate Codex loopback fixture exercised the app-server with
 `gpt-5.3-codex`. In an upgrade from `9e24b3c`, both in-flight Codex turns
 finished and called a Factory tool after reopening their saved threads. That
@@ -153,7 +163,7 @@ Muse delivery has been checked at the adapter and remains unverified live.
 ```bash
 clear
 dev/demo/acceptance scripted t p x
-DEMO_PLUGIN_REF="$(git rev-parse 7127ebf)" DEMO_SCOPE_COUNT=3 dev/demo/acceptance upgrade "$PWD/plugin"
+DEMO_PLUGIN_REF="$(git rev-parse 83c0a6c)" DEMO_SCOPE_COUNT=3 dev/demo/acceptance upgrade "$PWD/plugin"
 DEMO_CODEX_HOME_7=/path/to/codex-demo-home \
   DEMO_CLAUDE_CREDENTIALS=/path/to/claude-demo/.credentials.json \
   dev/demo/acceptance tools-real

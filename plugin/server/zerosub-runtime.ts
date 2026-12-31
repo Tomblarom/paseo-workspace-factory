@@ -13,6 +13,7 @@
 // `stayed` and no `continuedIn` means no account is free (the factory may
 // proceed, waking at `resetsAt`). Only erasable TypeScript: node --test
 // imports this file with type stripping (see plugin/test/ts-resolve-hooks.mjs).
+import { createPaseoCli } from "./core/paseo.mjs";
 import * as zerosubCore from "./core/zerosub.mjs";
 
 // The synced core is unchecked (@ts-nocheck): talk to it as any.
@@ -145,6 +146,21 @@ export async function readZerosubStateSafe(): Promise<ZerosubState> {
     return await Z.readZerosubState();
   } catch {
     return null;
+  }
+}
+
+export async function readZeroSubStatus(
+  readState = readZerosubStateSafe,
+  listPlugins = () => createPaseoCli()(["plugin", "ls"]),
+): Promise<"connected" | "missing" | "unreadable"> {
+  try {
+    const plugins = await listPlugins();
+    if (!Array.isArray(plugins)) return "unreadable";
+    const zeroSub = plugins.find(({ id }) => id === "zerosub");
+    if (!zeroSub || zeroSub.status === "disabled" || zeroSub.enabled === false) return "missing";
+    return zeroSub.status === "running" && await readState() ? "connected" : "unreadable";
+  } catch {
+    return "unreadable";
   }
 }
 

@@ -35,13 +35,21 @@ export function planWorkerHandover({ agents, scopeId, workspaceId, fromId, fromS
 export async function finishWorkerHandover({ client, workspaceId, state, held, paseoCli }) {
   const pending = state?.workerHandover;
   if (!pending || pending.epoch !== state.epoch || pending.toId !== state.activeAgentId) return;
+  await moveHandoverWorkers({ client, workspaceId, held, paseoCli, owner: state.activeSteer, ...pending });
+  const workspace = client.workspaces.ref(workspaceId);
+  const { workerHandover, ...settled } = (await workspace.refresh())?.metadata?.[METADATA_KEY] ?? {};
+  if (settled.epoch !== pending.epoch || settled.activeAgentId !== pending.toId) throw new Error('Authority changed during worker handover');
+  held.verify();
+  await workspace.setMetadata({ [METADATA_KEY]: settled });
+}
+
+export async function moveHandoverWorkers({ client, workspaceId, held, paseoCli, owner, toId, scopeId, workers }) {
   const applyLabels = paseoCli ?? createPaseoCli();
-  const { toId, scopeId } = pending;
   const target = (await client.agents.ref(toId).refresh())?.agent;
   if (!target || target.archivedAt || parentOf(target) || target.workspaceId !== workspaceId) {
     throw new Error('The new steer is no longer available for worker handover');
   }
-  for (const { id, parent, workspaceId: workerWorkspaceId, unlabelledChild = false, expectedScope = scopeId } of pending.workers) {
+  for (const { id, parent, workspaceId: workerWorkspaceId, unlabelledChild = false, expectedScope = scopeId } of workers) {
     const handle = client.agents.ref(id);
     const current = (await handle.refresh())?.agent;
     if (!current || current.archivedAt) continue;
@@ -52,7 +60,7 @@ export async function finishWorkerHandover({ client, workspaceId, state, held, p
     if (!unlabelledChild && (current.labels?.[LABEL.role] !== 'worker' ||
         !sameScopeId(current.labels?.[LABEL.scope] ?? current.labels?.[LABEL.repo], expectedScope))) continue;
     const labels = unlabelledChild ? { [PARENT_LABEL]: toId } : {
-      [PARENT_LABEL]: toId, [LABEL.scope]: scopeId, [LABEL.role]: 'worker', [LABEL.owner]: state.activeSteer,
+      [PARENT_LABEL]: toId, [LABEL.scope]: scopeId, [LABEL.role]: 'worker', [LABEL.owner]: owner,
     };
     const matches = (agent) => agent && Object.entries(labels).every(([key, value]) => agent.labels?.[key] === value);
     if (matches(current)) continue;
@@ -60,11 +68,6 @@ export async function finishWorkerHandover({ client, workspaceId, state, held, p
     applyLabels(['agent', 'update', id, '--label', Object.entries(labels).map(([key, value]) => `${key}=${value}`).join(',')]);
     if (!matches((await handle.refresh())?.agent)) throw new Error('Paseo did not confirm the worker handover');
   }
-  const workspace = client.workspaces.ref(workspaceId);
-  const { workerHandover, ...settled } = (await workspace.refresh())?.metadata?.[METADATA_KEY] ?? {};
-  if (settled.epoch !== pending.epoch || settled.activeAgentId !== toId) throw new Error('Authority changed during worker handover');
-  held.verify();
-  await workspace.setMetadata({ [METADATA_KEY]: settled });
 }
 
 export async function retryWorkerHandover(client, workspaceId, lock, paseoCli) {

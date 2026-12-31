@@ -9,20 +9,19 @@ Values save through Paseo's settings store.
 | --- | --- |
 | **Host** | GitHub owner for fork discovery and visibility checks, and an absolute checkout root on the Paseo host |
 | **Steer, worker and advisor priorities** | Ordered Paseo profile references and the optional sensitive marker |
-| **Routing** | Routing strategy and the action to take when no steer is suitable |
-| **Quota** | Window thresholds for warning and exhaustion, defaulting to 93% and 95% |
-| **Idle agents** | Eligible providers and roles, cleanup mode, cost profile, idle and context thresholds, confirmation and daily cap |
-| **Resume** | How long a steer counts as recently active for restart recovery |
-| **Steer menu** | **Keep chat history** and the action after reset |
-| **Chat and prompts** | Compact checkpoint display and the optional findings prompt for installations from a source checkout |
+| **Routing** | Routing strategy and what happens **When a steer hits its limit** |
+| **Chats** | Long idle chats, **Keep chat history**, the action after a reset and full checkpoints |
+| **Automation** | Pause automatic handovers and brief delivery |
+
+These are the defaults for every workspace on the host. The Factory panel can
+override **When a steer hits its limit** for one workspace.
 
 ## Agent profiles
 
-Choose **Open settings** in the Factory panel to reach the priority lists.
-Create and edit profiles in **Paseo Settings → Agent profiles**. Add them
-under the appropriate role and use the arrows to change their order. The
-row menu lets you mark profiles **Sensitive** or remove them from a list.
-Choose **Replace profile** on an unavailable row to keep its priority position.
+Choose **Settings** at the top of the Factory panel to reach the priority lists.
+Edit profiles in **Agent Profiles** in your host's Paseo settings. In Factory, **Add** appends a profile to a priority list.
+Use the arrows to reorder the list and **×** to remove an entry. Use
+**Profile safety** to mark or clear a sensitive profile.
 A profile can serve both steers and workers. Advisor profiles are reserved for
 that role. Muse profiles are sensitive by default. Provider-level safety checks
 also apply when another profile of that provider is sensitive.
@@ -126,11 +125,13 @@ worker progress. [Context and recovery](saving-context.md)
 A steer pill shows its context state and opens its actions. The active steer
 offers individual **Handover** destinations with context and routing facts.
 **Activate Steer** restores the active title marker on the coordinator or
-requests control from a standby. **Copy current brief** copies the saved work,
+requests control from a standby. Taking over from an active steer opens the same
+confirmation as a handover. **Copy current brief** copies the saved work,
 and **Open Factory** opens the panel alongside the chat.
 
-**Reset Steer** previews the effect and may rewind the live tab when a usable
-user message exists and **Keep chat history** is off. A replacement needs
+**Reset Steer** previews the effect. Claude steers reset in their tab with the
+messages kept. Codex steers rewind their tab only when **Keep chat history** is
+off. Every other reset uses a new tab. A replacement needs
 confirmation to archive the outgoing tab and is blocked while agents remain
 attached to it. The reset setting `afterReset` chooses between continuing,
 staging the brief in the composer, and waiting. If the composer is unavailable,
@@ -146,21 +147,16 @@ public repository visibility and delivery checks also evaluate the brief.
 
 ## Quota pools
 
-Open **Usage** for current account and context information. Use `/factory quota`
-or **Diagnostics → Quota** for the quota report. `status` and `resume --brief`
+Use Paseo’s **Usage** for account usage or `/factory quota` for the text report. `status` and `resume --brief`
 show available quota facts for their steers. When ZeroSub is enabled, Factory
 reads its account windows where available. Unbound routes can use an
 unambiguous provider pool. Stale or missing reports are shown as such.
 [Routing and usage](architecture.md#routing-and-usage)
 
-## Diagnostics and maintenance
+## Maintenance
 
-The `factory-supervision` host settings document holds the automation switch,
-wake cadence, watchdog and stale thresholds. The workspace panel exposes its
-pause control.
-
-- **Pause Factory** defers automation. Select **Resume Factory** to allow it to
-  continue with the queued work.
+- Use **Pause Factory** in settings to defer automation. Select **Resume** in
+  the Factory panel to continue queued work.
 - `/factory cleanup` shows candidate scratch agents or workspaces, missing
   directories and redundant or empty projects, with an inventory of what
   archiving or deletion would affect. Review the report and use Paseo's native

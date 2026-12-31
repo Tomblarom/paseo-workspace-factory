@@ -110,6 +110,43 @@ async function useRewindClient({ url = null, cliPath = null, createClient = defa
   }
 }
 
+/** Rewind point of a provider whose own /clear starts a new session. */
+const NATIVE_CLEAR = 'native-clear';
+const NATIVE_CLEAR_MESSAGE = 'wsf-clear-';
+const CLEAR_TIMEOUT_MS = 90_000;
+const CLEAR_POLL_MS = 500;
+
+/** Claude's /clear empties the model context and leaves the messages in the Paseo tab. */
+export function hasNativeClear(provider) {
+  return provider === 'claude' || provider === 'claude-api';
+}
+
+export function isNativeClearMessage(id) {
+  return typeof id === 'string' && id.startsWith(NATIVE_CLEAR_MESSAGE);
+}
+
+async function clearOnClient(client, agentId, { beforeRewind = null } = {}) {
+  const send = client.sendMessage ?? client.sendAgentMessage;
+  if (typeof client.fetchAgent !== 'function' || typeof send !== 'function') return { status: 'unsupported', error: 'daemon cannot clear this chat' };
+  const read = async () => (await client.fetchAgent(agentId))?.agent;
+  const session = (await read())?.persistence?.sessionId;
+  if (!session) return { status: 'no-point' };
+  try {
+    if (beforeRewind && !await beforeRewind(NATIVE_CLEAR)) return { status: 'deferred' };
+    await send.call(client, agentId, '/clear', { messageId: `${NATIVE_CLEAR_MESSAGE}${randomUUID()}` });
+    for (const deadline = Date.now() + CLEAR_TIMEOUT_MS; Date.now() < deadline;) {
+      const agent = await read();
+      if (agent?.persistence?.sessionId && agent.persistence.sessionId !== session && !agent.activeTurn && agent.status === 'idle') {
+        return { status: 'rewound', messageId: NATIVE_CLEAR };
+      }
+      await new Promise((resolve) => setTimeout(resolve, CLEAR_POLL_MS));
+    }
+    return { status: 'failed', error: 'the provider did not confirm a new session' };
+  } catch (error) {
+    return { status: 'failed', error: error?.message ?? String(error) };
+  }
+}
+
 /**
  * Anchor lookup plus the rewind RPC on an open client. Returns the fail-soft
  * outcome ({ status: 'rewound' | 'no-point' | 'no-op' | 'unsupported' |
@@ -141,9 +178,11 @@ async function rewindOnClient(client, agentId, { previousBriefId = null, keepBri
  * null on any failure (no daemon, no timeline, no user message). Never throws
  * for daemon failures; production callers treat null as "new agent".
  */
-export async function readRewindPoint(agentId, { url = null, cliPath = null, createClient = defaultCreateRewindClient, previousBriefId = null, requireSupport = false } = {}) {
+export async function readRewindPoint(agentId, { url = null, cliPath = null, createClient = defaultCreateRewindClient, previousBriefId = null, requireSupport = false, nativeClear = false } = {}) {
   if (typeof agentId !== 'string' || !agentId) return null;
   try {
+    if (nativeClear) return await useRewindClient({ url, cliPath, createClient }, async (client) =>
+      typeof client.fetchAgent === 'function' && (await client.fetchAgent(agentId))?.agent?.persistence?.sessionId ? NATIVE_CLEAR : null);
     return (await useRewindClient({ url, cliPath, createClient },
       (client) => requireSupport && typeof client.rewindAgent !== 'function' ? null :
         findRewindPoint(client, agentId, previousBriefId)))?.messageId ?? null;
@@ -198,12 +237,13 @@ export async function rewindSameTab(agentId, { url = null, cliPath = null, creat
  *   failed; nothing was sent, and the caller must abort without side effects
  *   (no record, no new agent).
  */
-export async function rewindAndBrief(agentId, briefText, { url = null, cliPath = null, createClient = defaultCreateRewindClient, messageId: briefId = null, previousBriefId = null, skipBrief = false, beforeRewind = null, beforeBrief = null } = {}) {
+export async function rewindAndBrief(agentId, briefText, { url = null, cliPath = null, createClient = defaultCreateRewindClient, messageId: briefId = null, previousBriefId = null, skipBrief = false, nativeClear = false, beforeRewind = null, beforeBrief = null } = {}) {
   if (typeof agentId !== 'string' || !agentId) return { status: 'failed', error: 'missing agent id' };
   if (skipBrief !== true && (typeof briefText !== 'string' || !briefText.trim())) return { status: 'failed', error: 'missing brief text' };
   try {
     return await useRewindClient({ url, cliPath, createClient }, async (client) => {
-      const outcome = await rewindOnClient(client, agentId, { previousBriefId, beforeRewind });
+      const outcome = nativeClear ? await clearOnClient(client, agentId, { beforeRewind })
+        : await rewindOnClient(client, agentId, { previousBriefId, beforeRewind });
       if (outcome.status !== 'rewound') return outcome;
       const { messageId } = outcome;
       if (skipBrief === true) return { status: 'rewound', messageId, briefMessageId: null };

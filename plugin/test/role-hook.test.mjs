@@ -221,10 +221,14 @@ test('interactive Factory agents receive only their role’s available tools', a
   const worker = { ...request, agentId: 'worker-id', title: 'Sample worker', labels: { 'wsf.scope': 'example/repo',
     'wsf.role': 'worker', 'wsf.owner': 'A', 'paseo.parent-agent-id': 'registered' } };
   enrolled(paseo, worker).metadata['wsf.workers'] = { 'worker-id': { startedBy: 'A' } };
-  assert.deepEqual((await open({ request: worker }, { paseo })).tools.map(({ name }) => name), ['factory_resume']);
+  const available = await open({ request: worker }, { paseo });
+  assert.deepEqual(available.tools.map(({ name }) => name), ['factory_resume']);
+  assert.match(available.appendSystemPrompt[0], /Never address the user or use question tools/);
   worker.capabilities = { ...request.capabilities, tools: false };
   const restricted = await open({ request: worker }, { paseo });
   assert.deepEqual(restricted.tools, []);
+  assert.match(restricted.appendSystemPrompt[0], /ask your steer to recover your assignment/);
+  assert.match(restricted.appendSystemPrompt[0], /Never address the user or use question tools/);
   assert.match(restricted.appendSystemPrompt[0], /supersedes older Factory terminal instructions/);
   assert.equal(await open({ request: { ...request, labels: { 'wsf.role': 'unrelated' } } }, { paseo }), undefined);
   assert.equal(await open({ request: { ...request, purpose: 'history' } }, { paseo }), undefined);

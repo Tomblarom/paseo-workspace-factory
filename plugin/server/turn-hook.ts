@@ -1,3 +1,4 @@
+import { isNativeClearMessage } from "./core/rewind.mjs";
 import { modelMatches, providerFamily, routeTuple } from "../shared/quota-engine.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { dispatchAssignmentReport, finishSteerDelivery, pendingSteerDelivery, type SteerDeliveryDeps } from "./steer-delivery.js";
@@ -28,6 +29,7 @@ import { noteEffectFailure } from "./cold-sweep.js";
 import {
   RESUME_PENDING_REASON,
   needsResumeForFailedTurn,
+  nextLimitResume,
   scanCleanupEvidence,
 } from "../shared/idle-cleanup.js";
 import { firstUserText } from "../shared/supervise.js";
@@ -164,6 +166,8 @@ async function runTurnBefore(payload: TurnBeforePayload, paseo: any, deps: TurnH
     if (!metadata[METADATA_KEY]) return;
     const entries = asRecord(metadata[AGENTS_KEY]) ?? {};
     const previous = asRecord(entries[agentId]);
+    const resetting = readSteerAction(previous) as any;
+    if (resetting?.kind === "rewind" && resetting.phase === "rewinding" && resetting.nativeClear === true) return;
     const workers = readWorkers(metadata);
     const worker = workers[agentId];
     if ((payload.turnId && [previous?.lastTurnId, previous?.openTurnId, worker?.lastFinishedTurnId].includes(payload.turnId)) ||
@@ -376,6 +380,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const previous = asRecord(agents[agentId]);
   const config = deps.getConfig ? await deps.getConfig().catch(() => false) : null;
 
+  // The reset that sent this /clear records its own outcome.
+  const resetting = readSteerAction(previous) as any;
+  if (resetting?.kind === "rewind" && resetting.phase === "rewinding" && resetting.nativeClear === true) return;
   let entries: any[] = [];
   let exactTurn: any[] = [];
   let tailTurnIds: string[] = [];
@@ -399,6 +406,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     entries = [];
     timelineUnavailable = true;
   }
+  if (exactTurn.some(({ item }) => item?.type === "user_message" && isNativeClearMessage(item.clientMessageId ?? item.messageId))) return;
   const lastAnswer = lastAssistantText({ entries });
   const block = kind === "completed" && lastAnswer ? parseCheckpointBlock(lastAnswer) : null;
   let turnError = failureText(payload.outcome);
@@ -437,6 +445,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   // authoritative for /clear, the timeline scan for /compact.
   let effect: CleanupEffect | null = null;
   const isCleanupTurn = Boolean(pending && pending.kind === cleanupCommandKind(turnUserText));
+  // The provider can complete a native command without attempting inference.
+  const completedModelTurn = kind === "completed" && !isCleanupTurn && !cleanupCommandKind(observedUserText);
   if (isCleanupTurn) {
     const scan = scanCleanupEvidence(pending?.kind === "compact" ? exactTurn : entries);
     effect = {
@@ -462,7 +472,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const failedAccountId = failureRoute?.pending?.[agentId] ?? failureRoute?.agentAccount?.[agentId] ??
     agent.metadata?.[ACCOUNT_METADATA_KEY] ?? null;
   const failedAccount = failureRoute?.accounts.find((item) => item.id === failedAccountId);
-  const fiveHour = /5[- ]hour limit/i.test(failureTextObserved ?? "");
+  const fiveHour = /\b5[- ]hour (?:usage )?limit\b/i.test(failureTextObserved ?? "");
   const sessionWindows = fiveHour ? (failedAccount?.windows ?? []).filter((window: any) =>
     window.minutes === 300 || /five.?hour|5.?h/i.test(`${window.id} ${window.label ?? ""}`)) : [];
   const resetAt = earliestResetOf(sessionWindows.length ? [{ windows: sessionWindows }] : [],
@@ -470,6 +480,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const routeFailure = actionableFailure ? {
     at: failureAt, kind: failureClass, provider: agent.provider ?? null, model: agent.model ?? null, accountId: failedAccountId,
   } : null;
+  const quotaLimit = failureClass === "limit" || failureClass === "quota"
+    ? { at: failureAt, provider: agent.provider ?? null, model: agent.model ?? null, accountId: failedAccountId, resetAt }
+    : null;
   if (routeFailure && (!payload.turnId || previous?.lastTurnId !== payload.turnId)) {
     const tuple = routeTuple(agent.provider, agent.model, failedAccountId);
     turnError = `${tuple} ${failureTextObserved}`;
@@ -485,10 +498,11 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const userMessage = exactTurn.find(({ item }) => item?.type === "user_message")?.item;
   const workerTurn = workerDeps && !isCleanupTurn && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
     ? await prepareWorkerTurn({
-      agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block,
+      agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer,
+      checkpoint: block ?? (kind !== "completed" && lastAnswer && lastAssistantText({ entries: exactTurn }) === lastAnswer
+        ? parseFinalCheckpointBlock(lastAnswer) : null),
       error: turnError, timelineUnavailable, promptMessageId: userMessage?.clientMessageId ?? userMessage?.messageId,
-      quotaLimit: kind === "failed" && (failureClass === "limit" || failureClass === "quota")
-        ? { at: failureAt, provider: agent.provider, model: agent.model ?? null, accountId: failedAccountId, resetAt } : null,
+      quotaLimit,
     }, workerDeps, paseo)
     : null;
   let workerUpdate: ReturnType<typeof recordWorkerTurn> | undefined;
@@ -519,9 +533,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   // handled after the write, once the brief is sent): a failed steer turn
   // flags, a completed turn clears. Cleanup turns of our own never flag.
   let needsResumePatch: Record<string, unknown> | null = null;
-  let limitRoute: Awaited<ReturnType<typeof resolveZerosub>> = null;
-  if (!isCleanupTurn && kind === "completed" && (previous?.needsResume || previous?.quotaLimit)) {
-    needsResumePatch = { needsResume: null, quotaLimit: null };
+  if (completedModelTurn && (previous?.needsResume || previous?.quotaLimit || previous?.limitResume)) {
+    needsResumePatch = { needsResume: null, quotaLimit: null, limitResume: null };
   } else if (!isCleanupTurn && kind === "failed") {
     const flagged = needsResumeForFailedTurn({
       role: identity.role,
@@ -531,16 +544,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     });
     if (flagged) {
       if (failureClass === "auth") flagged.reason = "auth";
-      if (failureClass === "limit" || failureClass === "quota") flagged.reason = "limit";
-      needsResumePatch = { needsResume: flagged };
-      if (flagged.reason === "limit") {
-        limitRoute = failureRoute ?? await resolveZerosub(deps);
-        needsResumePatch.quotaLimit = {
-          at: flagged.at, provider: agent.provider ?? null, model: agent.model ?? null,
-          accountId: failedAccountId,
-          resetAt,
-        };
-      }
+      if (quotaLimit) flagged.reason = "limit";
+      needsResumePatch = { needsResume: flagged, limitResume: flagged.reason === "limit"
+        ? nextLimitResume(payload.turnId ?? null, previous?.limitResume, Date.parse(flagged.at)) : null };
     }
   }
 
@@ -555,7 +561,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const liveSpeed = speedOfLiveOptions(liveProvider, liveModel, agent.options ?? null);
   const liveSessionId = typeof agent?.persistence?.sessionId === "string" ? agent.persistence.sessionId : null;
   const completedAt = decision.entryUpdate?.lastTurnEndedAt;
-  const successRoute = !isCleanupTurn && !cleanupCommandKind(turnUserText) && kind === "completed" &&
+  const successRoute = completedModelTurn &&
     identity.role === "steer" && liveProvider && liveModel ? await resolveZerosub(deps) : null;
   const successAccount = successRoute?.agentAccount?.[agentId];
   const quotaSuccess = successAccount && !successRoute?.pending?.[agentId] && typeof completedAt === "string"
@@ -628,7 +634,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       ...prev,
       ...(decision.entryUpdate ?? {}),
       ...(needsResumePatch ?? {}),
-      ...(routeFailure ? { routeFailure } : kind === "completed" && !isCleanupTurn ? { routeFailure: null } : {}),
+      ...(identity.role === "steer" && quotaLimit ? { quotaLimit } : {}),
+      ...(routeFailure ? { routeFailure } : completedModelTurn ? { routeFailure: null } : {}),
       ...(quotaSuccess && !(Date.parse(prev.quotaSuccess?.at ?? "") > Date.parse(quotaSuccess.at)) ? { quotaSuccess } : {}),
       ...(turnUsage ? { usage: mergeTurnUsage(prev.usage, turnUsage) } : {}),
       ...(settingsBaseline ? { settingsBaseline } : {}),
@@ -651,6 +658,18 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     if (decision.resolvePending && pending?.kind === "clear" && decision.entryUpdate?.actionVerified === true) {
       merged.cleared = { ...asRecord(merged.cleared), sessionId: sessionNow };
       merged.previousSessions = pushPreviousSession(Array.isArray(prev.previousSessions) ? prev.previousSessions : null, typeof sessionBefore === "string" ? sessionBefore : null);
+    }
+    const previousSession = asRecord(prev.settingsBaseline)?.sessionId;
+    if (identity.role === "steer" && !newerTurnOpen && !pending && kind === "completed" &&
+        providerFamily(liveProvider) === "claude" && liveSessionId &&
+        typeof previousSession === "string" && previousSession !== liveSessionId &&
+        (!observedUserText || cleanupCommandKind(observedUserText) === "clear") &&
+        exactTurn.some(({ item }) => item?.text === `Claude switched to a new session: ${previousSession} -> ${liveSessionId}`)) {
+      // The native command can keep the old usage snapshot even after the
+      // provider session was replaced. Its transition is the reset evidence.
+      merged.contextTokens = null;
+      merged.cleared = { at: turnNow, mode: "clear", sessionId: liveSessionId };
+      merged.previousSessions = pushPreviousSession(Array.isArray(prev.previousSessions) ? prev.previousSessions : null, previousSession);
     }
     if (decision.resolvePending && pending?.reason === RESUME_PENDING_REASON &&
         currentCleanup?.at === pending.at && currentCleanup?.reason === pending.reason) {
@@ -741,7 +760,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   await reportAssignment({ paseo, mainId, scopeId: scope.id, agentId, identity, kind, block, lastAnswer,
     epoch: wsf.epoch, config, deps });
 
-  const failoverReason = needsResumePatch?.needsResume ? (needsResumePatch.needsResume as any).reason : null;
+  const failoverReason = identity.role === "steer" && quotaLimit
+    ? "limit" : (needsResumePatch?.needsResume as { reason?: string } | undefined)?.reason;
   if (failoverReason === "limit" || failoverReason === "auth" ||
       (identity.role === "steer" && (failureClass === "model" || failureClass === "auth"))) {
     try {
@@ -796,7 +816,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     try {
       await observeEfficiencyTurn(deps.getMetricsEnabled, () => {
         const open = openTurnOf(previous);
-        const quotaState = successRoute ?? limitRoute ?? deps.zerosub;
+        const quotaState = successRoute ?? (quotaLimit ? failureRoute : null) ?? deps.zerosub;
         return {
           provider: liveProvider, usage: agent.lastUsage, agentId, sessionId: liveSessionId,
           accountId: quotaState?.agentAccount?.[agentId], scopeId: identity.scopeId, turnId: payload.turnId,

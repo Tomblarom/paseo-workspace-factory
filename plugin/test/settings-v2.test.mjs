@@ -36,7 +36,7 @@ test("migration v1 to v2: workerDefault becomes workerPriority, sensitive from p
   // The migrated document satisfies the v2 schema and validation.
   const parsed = factoryConfigSettings.schema.parse(migrated);
   assert.deepEqual(validateFactorySettings(parsed), []);
-  assert.equal(factoryConfigSettings.version, 5);
+  assert.equal(factoryConfigSettings.version, 6);
 });
 
 test("migration retains a v2 snapshot, leaves v5 and non-objects alone; defaults parse", () => {
@@ -44,7 +44,7 @@ test("migration retains a v2 snapshot, leaves v5 and non-objects alone; defaults
   const v4 = migrateFactoryConfig(v2, 2);
   assert.deepEqual(v4.legacySnapshot, { version: 2, values: v2 });
   assert.equal(v4.noSuitableSteer, "wait");
-  assert.equal(migrateFactoryConfig(v4, 5), v4);
+  assert.equal(migrateFactoryConfig(v4, 6), v4);
   assert.equal(migrateFactoryConfig(null, 1), null);
   const defaults = factoryConfigSettings.schema.parse({});
   assert.deepEqual(defaults.workerPriority, []);

@@ -1,3 +1,4 @@
+import { LIMIT_POLICIES } from "./limit-policy.js";
 import { defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 import { QUOTA_DEFAULTS } from "./defaults.mjs";
@@ -8,8 +9,10 @@ import { prioritiesFromSlots } from "./settings-validate.js";
  * Existing installations keep new automatic effects inactive during migration.
  */
 export function migrateFactoryConfig(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 5 || !values || typeof values !== "object" || Array.isArray(values)) return values;
+  if (fromVersion >= 6 || !values || typeof values !== "object" || Array.isArray(values)) return values;
   const old = values as Record<string, any>;
+  // v6: "offer" never had an offer in the UI and behaved like waiting.
+  if (fromVersion === 5) return old.noSuitableSteer === "offer" ? { ...old, noSuitableSteer: "wait" } : old;
   let next: Record<string, any> = { ...old };
   if (fromVersion < 3) {
     if (fromVersion < 2) {
@@ -51,6 +54,7 @@ export function migrateFactoryConfig(values: unknown, fromVersion: number): unkn
     }
   }
   if (fromVersion < 4 && next.noSuitableSteer === undefined) next.noSuitableSteer = "wait";
+  if (next.noSuitableSteer === "offer") next.noSuitableSteer = "wait";
   next.profiles ??= { "factory-default": defaultProfile };
   next.slots ??= { A: "factory-default" };
   delete next.prepare;
@@ -113,7 +117,7 @@ const profileRef = z.union([z.object({ id: z.string().min(1) }), z.object({ lega
 export const factoryConfigSettings = defineSettings({
   id: "factory-config",
   scope: "host",
-  version: 5,
+  version: 6,
   migrate: (values, fromVersion) => migrateFactoryConfig(values, fromVersion),
   schema: z.object({
     agentProfilePriority: z.object({
@@ -128,7 +132,7 @@ export const factoryConfigSettings = defineSettings({
     steerPriority: z.array(z.string().min(1)).optional(),
     advisorPriority: z.array(z.string().min(1)).optional(),
     routingStrategy: z.enum(["efficiency", "balanced", "preference"]).default("efficiency"),
-    noSuitableSteer: z.enum(["create", "offer", "wait"]).default("create"),
+    noSuitableSteer: z.enum(LIMIT_POLICIES).default("create"),
     legacySnapshot: legacySnapshotSchema.nullable().default(null),
     quota: z.object({
       exhaustedPct: z.number().min(0).max(100).default(QUOTA_DEFAULTS.exhaustedPct),
@@ -176,32 +180,32 @@ export const factoryMetricsSettings = defineSettings({
  * the profile defaults to balanced.
  */
 export function migrateFactoryCleanup(values: unknown, fromVersion: number): unknown {
-  if (fromVersion >= 2 || !values || typeof values !== "object") return values;
+  if (fromVersion >= 3 || !values || typeof values !== "object") return values;
   const next = { ...(values as Record<string, unknown>) };
   delete next.compactAtMinutes;
+  // v3: choosing "clear" is the consent. An unconfirmed clear never ran, so it stays off.
+  if (next.mode === undefined || (next.mode === "clear" && next.clearAcknowledged !== true)) next.mode = "off";
+  for (const key of ["providers", "clearAcknowledged", "rewindFresh"]) delete next[key];
   return next;
 }
 
 // Idle cleanup (C5): how the plugin server shrinks cold factory agents.
 // Defaults mirror CLEANUP_DEFAULTS in shared/idle-cleanup.ts; {} parses into
 // a complete document. `fresh` is deliberately not a mode: creating agents
-// stays behind plan → confirm and manual C6 only. `rewindFresh` (default
-// off) needs no migration: stored v2 documents parse with the default.
+// stays behind plan → confirm and manual C6 only. The mode also decides whether
+// automatic briefs may reset a cold chat (only clear does).
 export const factoryCleanupSettings = defineSettings({
   id: "factory-cleanup",
   scope: "host",
-  version: 2,
+  version: 3,
   migrate: (values, fromVersion) => migrateFactoryCleanup(values, fromVersion),
   schema: z.object({
-    mode: z.enum(["off", "clear", "compact-warm"]).default("clear"),
+    mode: z.enum(["off", "clear", "compact-warm"]).default("off"),
     profile: z.enum(["efficiency", "balanced", "comfort"]).default("balanced"),
     idleMinutes: z.number().int().min(5).default(60),
     minContextTokens: z.number().int().min(1000).default(100000),
-    providers: z.array(z.string().min(1)).min(1).default(["claude"]),
     roles: z.array(z.enum(["steer", "worker"])).min(1).default(["steer", "worker"]),
-    clearAcknowledged: z.boolean().default(false),
     dailyCap: z.number().int().min(1).default(20),
-    rewindFresh: z.boolean().default(false),
   }),
 });
 

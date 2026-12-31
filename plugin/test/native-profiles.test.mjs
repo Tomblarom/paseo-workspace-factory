@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
@@ -125,4 +126,10 @@ test("a profile catalog outage does not waive configured sensitivity while provi
   const result = resolveWorkerPick(config, catalog, { repoPublic: false });
   assert.equal(result.profile, null);
   assert.match(result.skipped[0].reason, /sensitive profile/);
+});
+
+test("profile settings offer retry after an error without linking to host settings", () => {
+  const source = readFileSync(new URL("../client/settings-profiles.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /ExternalLink|Choose your host/);
+  assert.match(source, /catalog.isError \|\| providers.isError[^]*?Retry loading profiles/);
 });

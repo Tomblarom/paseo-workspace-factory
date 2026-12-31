@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { join } from 'node:path';
-import { firstRewindPoint, readRewindPoint, rewindAndBrief, rewindSameTab } from '../plugin/server/core/rewind.mjs';
+import { firstRewindPoint, readRewindPoint, isNativeClearMessage, rewindAndBrief, rewindSameTab } from '../plugin/server/core/rewind.mjs';
 import { buildRewindRecord, buildRefreshPacket, freshRewindIdempotent, freshSteer, steerStatus } from '../plugin/server/core/steer.mjs';
 import { withLock } from '../plugin/server/core/lock.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
@@ -674,4 +674,33 @@ test('a pending cleanup action makes the rewind apply idempotent without daemon 
   assert.equal(result.idempotent, true);
   assert.match(result.idempotentReason, /already pending/);
   assert.deepEqual(daemon.calls, [], 'no daemon contact while an action is pending');
+});
+
+test('a native clear keeps the messages, waits for the new session and then sends the brief', async () => {
+  const sent = [];
+  let session = 'old', polls = 0;
+  const createClient = async () => ({
+    fetchAgent: async () => {
+      if (session === 'new') polls += 1;
+      return { agent: { status: polls === 1 ? 'running' : 'idle', persistence: { sessionId: session } } };
+    },
+    sendMessage: async (id, text, options) => { sent.push([text, options?.messageId]); if (text === '/clear') session = 'new'; },
+    rewindAgent: async () => assert.fail('messages must stay in the tab'),
+    close: async () => {},
+  });
+  const out = await rewindAndBrief('agent', 'brief', { createClient, nativeClear: true, messageId: 'brief-1' });
+  assert.equal(out.status, 'rewound');
+  assert.equal(polls, 2, 'the brief waits until the cleared chat is idle');
+  assert.deepEqual(sent.map(([text]) => text), ['/clear', 'brief']);
+  assert.equal(isNativeClearMessage(sent[0][1]), true);
+  assert.equal(isNativeClearMessage(sent[1][1]), false);
+});
+
+test('a native clear sends nothing without a session or after a refused check', async () => {
+  const createClient = (sessionId) => async () => ({
+    fetchAgent: async () => ({ agent: { status: 'idle', persistence: { sessionId } } }),
+    sendMessage: async () => assert.fail('nothing may be sent'), close: async () => {},
+  });
+  assert.equal((await rewindAndBrief('agent', 'brief', { createClient: createClient(null), nativeClear: true })).status, 'no-point');
+  assert.equal((await rewindAndBrief('agent', 'brief', { createClient: createClient('s'), nativeClear: true, beforeRewind: async () => false })).status, 'deferred');
 });

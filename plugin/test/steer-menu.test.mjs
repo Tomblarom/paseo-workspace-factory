@@ -190,7 +190,7 @@ test("reset blocks busy tabs and incomplete membership", () => {
     [{ state: "waiting", detail: "Factory operation in progress" }, /Factory operation in progress/],
     [{ permissionNeeded: true }, /permission/],
     [{ state: "unknown", detail: "Membership ambiguous" }, /Rename or archive/],
-    [{ scopeId: null }, /Select Open Factory, then Refresh/],
+    [{ scopeId: null }, /could not verify/],
   ]) {
     assert.match(menu.resetSteerBlock(row("a", state)), reason);
   }
@@ -280,9 +280,10 @@ test("the active steer menu lists direct handover targets in slot order with con
   const items = menu.describeSteerMenu(active, [active, recovery, warmup]);
   assert.deepEqual(items.map((entry) => entry.title ?? entry.kind), [
     "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking (Busy (turn running))",
-    "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Reset Steer", "separator", "Copy current brief", "Open Factory",
+    "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Handover to new steer…", "Reset Steer", "separator", "Copy current brief", "Open Factory",
   ]);
-  const [busy, eligible, reset] = items;
+  const [busy, eligible, newSteer, reset] = items;
+  assert.equal(newSteer.kind, "handover-new");
   assert.deepEqual(busy, {
     kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking (Busy (turn running))",
     icon: "ArrowRight", disabled: true, target: { slot: "B", agentId: "steer-b" },
@@ -292,6 +293,13 @@ test("the active steer menu lists direct handover targets in slot order with con
     icon: "ArrowRight", disabled: false, target: { slot: "C", agentId: "steer-c" },
   });
   assert.deepEqual(reset, { kind: "reset", id: "reset", title: "Reset Steer", disabled: false, icon: "ListRestart" });
+});
+
+test("active steer can start a new destination with no standby", () => {
+  const active = self();
+  const entries = menu.describeSteerMenu(active, [active]);
+  assert.equal(entries[0].kind, "handover-new");
+  assert.equal(entries[0].disabled, false);
 });
 
 test("handover omits unavailable context, model and account from its menu title", () => {
@@ -324,7 +332,9 @@ test("activation offers the own standby at its observed epoch, and an active rec
   const activation = (own, others = []) => menu.describeSteerMenu(own, [own, ...others]).find((entry) => entry.kind === "activate");
   assert.deepEqual(activation(standby, [self()]), {
     kind: "activate", id: "activate", title: "Activate Steer", icon: "ArrowRight", disabled: false, activationEpoch: 3, quotaConfirmation: null, activationAlternatives: [],
+    handoverFrom: self().agentId,
   });
+  assert.equal(activation(standby).handoverFrom, null, "a workspace without an active steer is activated directly");
   assert.equal(activation(self(), [standby]), undefined);
   assert.equal(activation({ ...standby, advisor: true }), undefined);
   assert.equal(activation({ ...standby, scopeId: null }), undefined);
@@ -344,6 +354,7 @@ test("depleted and unknown quota both leave Reset and Activate reachable with th
     const activate = entries.find(({ kind }) => kind === "activate");
     assert.equal(activate.disabled, false);
     assert.equal(activate.quotaConfirmation, quotaConfirmation);
+    assert.equal(activate.handoverFrom, quotaConfirmation === "depleted" ? null : self().agentId);
     assert.equal(entries.find(({ kind }) => kind === "reset").disabled, false);
     assert.equal(menu.quotaConfirmationText(quotaConfirmation, own),
       quotaConfirmation === "unknown" ? "The provider may reject a new turn." : "Quota is depleted.");
@@ -364,22 +375,18 @@ test("unrelated target state changes do not rebuild the open menu", () => {
   assert.notEqual(key("warm"), key("running"));
 });
 
-test("a Handover target previews and applies in one press with direct continuation and identity checks", async () => {
-  const active = self();
-  const target = { agentId: "steer-b", slot: "B" };
-  const calls = [];
-  const plan = { workspaceId: active.workspaceId, fromId: active.agentId, toId: target.agentId, fingerprint: "switch-fingerprint" };
-  const preview = async (input) => { calls.push(["preview", input]); return plan; };
-  const apply = async (input) => { calls.push(["apply", input]); return { applied: true }; };
-  assert.deepEqual(await menu.handoverSteer(active, target, preview, apply), { applied: true });
-  const expected = { workspaceId: active.workspaceId, callerId: active.agentId, to: "B" };
-  assert.deepEqual(calls, [
-    ["preview", expected],
-    ["apply", { ...expected, fingerprint: "switch-fingerprint", deliver: "send" }],
-  ]);
-  for (const change of [{ fromId: "other" }, { toId: "replacement" }, { workspaceId: "other" }]) {
-    await assert.rejects(menu.handoverSteer(active, target,
-      async () => ({ ...plan, ...change }), async () => assert.fail("stale handover applied")), /changed/);
+test("handover choices come from the target's visible context", async () => {
+  const { handoverResetRule } = await import("../shared/steer-state.ts");
+  for (const [state, large, warmth, empty, rule] of [
+    ["warm", false, "warm", false, "keep"],
+    ["cooling", false, "cooling", false, "choose"],
+    ["cold", false, "cold", false, "reset"],
+    ["warm", true, "warm", false, "reset"],
+    ["unknown", false, "unknown", false, "reset"],
+    ["resetted", false, "unknown", false, "keep"],
+    ["unknown", false, "unknown", true, "keep"],
+  ]) {
+    assert.equal(handoverResetRule({ state, large, warmth }, empty), rule);
   }
 });
 
@@ -422,6 +429,22 @@ const menuSource = readFileSync(new URL("../client/steer-menu-content.tsx", impo
 const entrySource = readFileSync(new URL("../index.client.tsx", import.meta.url), "utf8");
 const workspaceStatusSource = readFileSync(new URL("../client/factory-workspace-status.tsx", import.meta.url), "utf8");
 
+test("typed Factory results request the Factory panel", async () => {
+  const { submitFactoryCommand } = await import("../client/factory-submit.ts");
+  const results = [];
+  let status = "sent";
+  const ctx = { workspaceId: "workspace", agentId: "steer", setFactoryResult: (result) => results.push(result),
+    rpc: async () => ({ status, detail: "Continuation status" }) };
+  await submitFactoryCommand("help", ctx);
+  assert.match(results[0].text, /factory/);
+  await submitFactoryCommand("resume", ctx);
+  assert.equal(results.at(-1).applied.status, "sent");
+  status = "blocked";
+  await submitFactoryCommand("resume", ctx);
+  assert.equal(results.at(-1).applied.status, "blocked");
+  assert.match(entrySource, /openPanel\("factory"\);\s+if \(shown\) results\.setResult\(shown, true\);/, "the panel opens before its dialog");
+});
+
 test("the Reset dialog checks rewind availability and wires focusable Cancel and Reset buttons", () => {
   assert.match(menuSource, /queryFn:[\s\S]*?callPreview\(\{ workspaceId, slot: slot \?\? undefined, resetQuota \}\)/);
   assert.match(menuSource, /canReset = Boolean\(plan\)/);
@@ -429,18 +452,30 @@ test("the Reset dialog checks rewind availability and wires focusable Cancel and
   assert.match(menuSource, /<Pressable accessibilityRole="button"[^]*?disabled=\{!canReset\}\s+onPress=\{\(\) => void confirmReset\(\)\}[^]*?"Replace steer" : "Reset"/);
 });
 
+test("the reset text names what happens to the visible chat", async () => {
+  const { resetEffect } = await import("../client/reset-text.ts");
+  assert.match(resetEffect({ refreshMode: "rewind", keepsMessages: true }), /messages stay visible/);
+  assert.match(resetEffect({ refreshMode: "rewind" }), /messages are removed/);
+  assert.match(resetEffect({ refreshMode: "new-agent" }), /new tab.*archive/);
+});
+
 test("both reset dialogs show the confirmed effects and quota state", () => {
-  assert.match(menuSource, /preserves this conversation in the archive/);
+  assert.match(menuSource, /\{resetEffect\(plan\)\}/);
   assert.match(menuSource, /\{failure \? \([\s\S]*?\) : plan && settings\.status === "ready" \? \([\s\S]*?resetQuotaConfirmationText/);
-  assert.match(workspaceStatusSource, /preserves this conversation in the archive/);
+  assert.match(workspaceStatusSource, /\{resetEffect\(details\.details\)\}/);
   assert.match(workspaceStatusSource, /details\?\.kind === "reset" && ready && !blocked && !error && !preview\.isFetching \? \([\s\S]*?resetQuotaConfirmationText/);
 });
 
-test("Paseo receives direct Handover and Reset actions, with dismissal wired on the workspace dialog", () => {
+test("Paseo opens the shared handover confirmation before any apply", () => {
   const actions = entrySource.slice(entrySource.indexOf('case "handover":'), entrySource.indexOf('case "open-factory":'));
-  assert.match(actions, /case "handover":[^]*?kind: "action"[^]*?actions.handover\(row, target\)/);
+  const handover = readFileSync(new URL("../client/handover-form.tsx", import.meta.url), "utf8");
+  assert.match(actions, /case "handover":[^]*?kind: "popover"[^]*?<HandoverForm/);
+  assert.match(workspaceStatusSource, /<HandoverForm/);
+  assert.match(entrySource, /if \(handoverFrom\) return [^]*?<HandoverForm \{\.\.\.props\} callerId=\{handoverFrom\} targetId=\{row\.agentId\}/);
+  assert.match(workspaceStatusSource, /activation\.handoverFrom === controller\.agentId\s+\? \{ kind: "handover", steer: controller, target \}/);
+  assert.match(handover, /queryFn: \(\) => call\(address\)/);
+  assert.match(handover, /confirmation: \{ rule: plan.rule, reset \}/);
   assert.match(actions, /case "reset":[^]*?kind: "action", onPress: \(\) => actions.reset\(row\)/);
-  assert.doesNotMatch(actions, /kind: "(?:menu|popover)"/);
   assert.match(entrySource, /client.openPanel\("factory", \{ workspaceId, agentId \}\);\s*setResetRequest\(\{ workspaceId, agentId \}\);/);
   assert.match(entrySource, /request\?\.workspaceId === props.workspaceId[^]*?<Modal open title="Reset Steer" onOpenChange=\{\(open\) => \{ if \(!open\) close\(\); \}\}[^]*?<ResetSteerForm[^]*?close=\{close\}/);
 });

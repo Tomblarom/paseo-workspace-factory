@@ -26,7 +26,7 @@ Confirm a `factory_assign` preview to record the assignment. Hub and domain stee
 
 After losing task context, call `factory_resume` to restore the current work from the saved brief.
 
-After a restart, crash, or limit, the composer pill shows the reason and offers **Continue writing** or **Refresh chat** when available. Type `/factory resume` in the steer's own tab to save the checkpoint and deliver the brief. It can renew context on supported routes before sending the brief. A non-active steer can take over coordination by running `/factory resume` in its own tab. `factory_resume` gives the calling agent a read-only report. [Resume brief](configuration.md#resume-brief)
+After a restart, crash, or limit, the Factory panel offers **Resume work** for the interrupted steer. You can also type `/factory resume` in the steer's own tab to save the checkpoint and deliver the brief. It can renew context on supported routes before sending the brief. A non-active steer can take over coordination by running `/factory resume` in its own tab. `factory_resume` gives a read-only report. [Resume brief](configuration.md#resume-brief)
 
 ## Hub instructions
 
@@ -102,7 +102,7 @@ Facts / open questions: <known evidence and tentative assumptions>
 Answer: at most <n> lines, then the fenced CHECKPOINT block.
 ```
 
-Workers can challenge a premise with evidence and explain its impact in `blockers:`. Scope or write access changes remain a steer decision.
+Workers make sensible decisions within the assignment and carry on when they can. They send open questions to their steer as `steer:` blockers in the CHECKPOINT. Workers never address the user or use question tools. The steer answers worker questions and asks the user only when the decision is really theirs. Scope or write access changes remain a steer decision.
 
 ## Answer format
 
@@ -120,7 +120,7 @@ next: <the next step for whoever continues>
 ```
 ````
 
-Use English field names. Workers add `status: done|partial|blocked` on its own line. When the next action requires the user, use partial or blocked and prefix each blocker with `user:`. The checkpoint may include an informational `workers:` line.
+Use English field names. Workers add `status: done|partial|blocked` on its own line. Use partial or blocked when a worker needs a decision from the steer. The checkpoint may include an informational `workers:` line.
 
 `factory_checkpoint` stores the current task, tests, blockers and next step. Use `/factory checkpoint` to save a previous reply for handover.
 

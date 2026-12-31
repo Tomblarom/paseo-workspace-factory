@@ -1,3 +1,4 @@
+import { useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
 import type { PluginHostProps } from "@getpaseo/plugin/client";
 import { useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
@@ -6,6 +7,7 @@ import { Pressable, Text, View } from "react-native";
 import { factoryFresh, factoryFreshPreview } from "../shared/factory.js";
 import { factorySteerMenuSettings } from "../shared/settings.js";
 import type { FactorySteerFeed } from "./factory-workspace-state.js";
+import { resetEffect } from "./reset-text.js";
 import { isExpiredPreviewError, normalizeAfterReset, resetQuotaConfirmationText, resetSteer, resetSteerBlock, steerQuotaConfirmation } from "./steer-menu.js";
 
 interface ResetSteerFormProps extends Pick<PluginHostProps, "host" | "theme"> {
@@ -13,22 +15,22 @@ interface ResetSteerFormProps extends Pick<PluginHostProps, "host" | "theme"> {
   workspaceId: string;
   close(): void;
   feed: FactorySteerFeed;
-  onReset: (source: { workspaceId: string; agentId: string }, outcome: Awaited<ReturnType<typeof resetSteer>>) => Promise<void>;
+  onReset: (source: { workspaceId: string; agentId: string }, outcome: Awaited<ReturnType<typeof resetSteer>>, toast: ToastApi) => Promise<void>;
 }
 
 export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed, onReset }: ResetSteerFormProps) {
+  const toast = useToast();
   const settings = useSettings(factorySteerMenuSettings);
   const callPreview = useRpc(factoryFreshPreview);
   const apply = useRpc(factoryFresh);
   const { rows, disconnected } = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
   const row = disconnected ? undefined : rows?.find((entry) => entry.agentId === agentId && entry.workspaceId === workspaceId);
-  const keepHistory = settings.status === "ready" && settings.values.keepChatHistory;
   const blocked = row ? resetSteerBlock(row) : "This steer is no longer available.";
   const quota = row ? steerQuotaConfirmation(row) : null;
   const resetQuota = quota ?? "available";
   const slot = row?.slot;
   const preview = useQuery({
-    queryKey: ["workspace-factory", "reset-steer", host.id, workspaceId, agentId, slot, resetQuota, keepHistory],
+    queryKey: ["workspace-factory", "reset-steer", host.id, workspaceId, agentId, slot, resetQuota],
     queryFn: async () => {
       const plan = await callPreview({ workspaceId, slot: slot ?? undefined, resetQuota });
       if (plan.from !== agentId || plan.workspaceId !== workspaceId || plan.slot !== slot) {
@@ -68,14 +70,16 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
       if (!outcome.result.applied && !outcome.result.idempotent) {
         throw new Error(String(outcome.result.deliveryError ?? "Factory could not confirm the reset."));
       }
-      await onReset(source, outcome);
+      await onReset(source, outcome, toast);
       close();
     } catch (thrown) {
       if (isExpiredPreviewError(thrown)) {
         setRenewedPreview(true);
         void preview.refetch();
       } else {
-        setError(thrown instanceof Error ? thrown.message : String(thrown));
+        const message = thrown instanceof Error ? thrown.message : String(thrown);
+        setError(message);
+        toast.error(message);
       }
     } finally {
       running.current = false;
@@ -95,10 +99,11 @@ export function ResetSteerForm({ agentId, workspaceId, host, theme, close, feed,
           {renewedPreview ? <Text style={foreground}>The preview changed. Review the new preview.</Text> : null}
           {quota && plan.refreshMode !== "noop" ? <Text style={{ color: theme.colors.statusWarning }}>{resetQuotaConfirmationText(quota, row)}</Text> : null}
           <Text style={{ color: theme.colors.foregroundMuted }}>
-            {plan.refreshMode === "noop" ? "This standby steer is already empty." : plan.refreshMode === "rewind"
-              ? "This rewinds the conversation and removes later messages from this tab."
-              : "This starts a new steer tab and preserves this conversation in the archive."}
+            {resetEffect(plan)}
           </Text>
+          {(plan.workerCount ?? 0) > 0 ? (
+            <Text style={foreground}>{plan.workerCount === 1 ? "1 worker moves" : `${plan.workerCount} workers move`} to the new steer.</Text>
+          ) : null}
           {plan.refreshMode === "new-agent" && typeof plan.provider === "string" && typeof plan.model === "string" ? (
             <Text style={foreground}>{plan.provider}/{plan.model}. Paseo may use a different account.</Text>
           ) : null}

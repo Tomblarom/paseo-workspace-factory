@@ -10,8 +10,10 @@ import {
   applyFresh,
   applyPlan,
   applyResumeRpc,
+  setLimitPolicy,
   applySteerAddRpc,
   applySwitch,
+  handover,
   createResumeBriefBuilder,
   deliverSteerBriefRpc,
   finishQueuedSwitch,
@@ -24,8 +26,6 @@ import {
   getScopes,
   getStatus,
   getWorkers,
-  getWorkspaceResources,
-  openHistory,
   pickWorker,
   previewAssign,
   previewCheckpoint,
@@ -46,6 +46,8 @@ import { readResumeSettings } from "./server/resume-apply.js";
 import type { SteerDeliveryDeps } from "./server/steer-delivery.js";
 import { adoptContinuation, handleTurnAfter, handleTurnBefore, reportContinuationAssignment } from "./server/turn-hook.js";
 import { daemonBootProgress, ensureBootChecked } from "./server/boot-check.js";
+import { createWorkerPermissionHook } from "./server/worker-permissions.js";
+import { retryOnLockBusy, withLock } from "./server/core/lock.mjs";
 import { RESUME_CLEAR_DEFAULTS } from "./shared/idle-cleanup.js";
 import {
   handleArchiveAfter,
@@ -59,11 +61,9 @@ import {
 } from "./server/supervise.js";
 import { startQuotaTimer } from "./server/quota.js";
 import { getQuota } from "./server/quota-rpc.js";
-import { getWorkspaceActivity } from "./server/workspace-activity.js";
-import { factoryWorkspaceActivity } from "./shared/workspace-activity.js";
-import { readZerosubStateSafe } from "./server/zerosub-runtime.js";
+import { readZeroSubStatus, readZerosubStateSafe } from "./server/zerosub-runtime.js";
 import { isAdvisorSteer, providerIsSensitive } from "./server/core/config.mjs";
-import { ROLE_RULES_ID, isolatedSteerEnv, rolePromptForOpen, workerEnvAdditions } from "./server/core/role-prompts.mjs";
+import { ROLE_RULES_ID, isolatedSteerEnv, rolePromptForOpen, workerEnvAdditions, WORKER_TOOLS_UNAVAILABLE_PROMPT } from "./server/core/role-prompts.mjs";
 import { createPaseoCli, readPaseoAgents } from "./server/core/paseo.mjs";
 import { continuedFromId, resolveFactoryLabels } from "./server/core/zerosub.mjs";
 import { factoryIdentity } from "./shared/auto-checkpoint.js";
@@ -78,7 +78,7 @@ import {
   factoryDrain,
   factoryFresh,
   factoryFreshPreview,
-  factoryHistoryOpen,
+  factoryHandover,
   factoryModelsCatalog,
   factoryModelsList,
   factoryPlan,
@@ -89,6 +89,7 @@ import {
   factoryScopesCandidates,
   factoryStatus,
   factorySteerActivate,
+  factoryLimitPolicy,
   factorySteerAdd,
   factorySteerAddPreview,
   factorySteerBrief,
@@ -98,7 +99,7 @@ import {
   factoryWorkerPick,
   factoryWorkerStart,
   factoryWorkers,
-  factoryWorkspaceResources,
+  factoryZeroSubStatus,
 } from "./shared/factory.js";
 import {
   factoryCleanupSettings,
@@ -149,8 +150,9 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       await recordTakeoverDelivery(paseo, batch, agentId);
     },
     keepChatHistory: async () => {
+      if ((await readSettings())?.mode !== "clear") return true;
       const settings = await steerMenuSettings.read();
-      return settings.status === "ready" && settings.values?.keepChatHistory === true;
+      return settings.status === "ready" && !settings.values.keepChatHistory ? false : "messages";
     },
   };
   const factoryTools = createFactoryTools(loader, hostSettings, delivery);
@@ -193,7 +195,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     return { ...status, toolsUnavailable };
   });
   server.handle(factoryPlan, (input, ctx) => getPlan(input, ctx, loader));
-  server.handle(factoryWorkspaceActivity, getWorkspaceActivity);
   server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader, quotaDisplay));
   server.handle(factorySwitch, (input, ctx) => applySwitch(input, ctx, loader, delivery));
   server.handle(factoryCheckpointPreview, (input, ctx) => previewCheckpoint(input, ctx, loader));
@@ -211,6 +212,13 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       return settings.values.keepChatHistory;
     },
   };
+  server.handle(factoryHandover, async (input, ctx) => {
+    try {
+      return await handover(input, ctx, loader, freshDeps);
+    } finally {
+      if (input.confirmation) notifySteerFeed();
+    }
+  });
   server.handle(factoryFreshPreview, (input, ctx) => previewFresh(input, ctx, loader, freshDeps));
   server.handle(factoryFresh, async (input, ctx) => {
     try {
@@ -219,21 +227,19 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       notifySteerFeed();
     }
   });
-  server.handle(factoryHistoryOpen, openHistory);
   server.handle(factoryWorkers, (input, ctx) => getWorkers(input, ctx, loader));
   server.handle(factoryModelsCatalog, getModelsCatalog);
   server.handle(factoryWorkerPick, (input, ctx) => pickWorker(input, ctx, loader, quotaDisplay));
   server.handle(factoryWorkerStart, (input, ctx) => startWorkerRpc(input, ctx, loader, quotaDisplay));
   server.handle(factoryDrain, runDrain);
+  server.handle(factoryZeroSubStatus, () => readZeroSubStatus());
   server.handle(factoryQuota, (input, ctx) => getQuota(input, ctx, loader, quotaDisplay));
-  server.handle(factoryWorkspaceResources, (input, ctx) => getWorkspaceResources(input, ctx, loader, {
-    getZerosub, getQuotaSettings: readQuotaSettings,
-  }));
   server.handle(factoryAssignPreview, (input, ctx) => previewAssign(input, ctx, loader));
   server.handle(factoryAssign, (input, ctx) => applyAssign(input, ctx, loader));
   server.handle(factoryModelsList, (input, ctx) => listModels(input, ctx, loader, hostSettings));
   server.handle(factorySteerAddPreview, (input, ctx) => previewSteerAdd(input, ctx, loader, hostSettings));
   server.handle(factorySteerAdd, (input, ctx) => applySteerAddRpc(input, ctx, loader, hostSettings));
+  server.handle(factoryLimitPolicy, setLimitPolicy);
   server.handle(factorySteerBrief, (input, ctx) => deliverSteerBriefRpc(input, ctx, delivery));
   server.handle(factoryResumeApply, (input, ctx) => applyResumeRpc(input, ctx, loader, delivery));
   server.handle(factorySteers, (_input, ctx) => {
@@ -251,6 +257,9 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       notifySteerFeed();
     }
   });
+  const workerPermissions = createWorkerPermissionHook(paseo, { lock: (name, action) => retryOnLockBusy(() => withLock(name, action)) });
+  const removePermissionHook = server.addHook("agent.permission.before", (payload) => workerPermissions.before(payload));
+  const removePermissionAfter = server.addHook("agent.permission.after", (payload) => workerPermissions.after(payload));
   const removeTurnBefore = server.addHook("agent.turn.before", async (payload, context) => {
     await handleTurnBefore(payload, context, { getConfig: () => loader.loadEffectiveConfig() });
     notifySteerFeed();
@@ -283,12 +292,14 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   // Stop supervision on archive, retaining completed reports.
   const removeArchiveHook = server.addHook("agent.archive.after", async (payload, context) => {
     unavailableTools.delete(payload.agent.id);
+    workerPermissions.forget(payload.agent.id);
     await handleArchiveAfter(payload, context, { getSettings: readSupervision });
     notifySteerFeed();
   });
   const toolsUnavailablePrompt = "If a required Factory tool is unavailable, ask the user to use the Factory panel. This supersedes older Factory terminal instructions.";
   const removeRoleHook = server.addHook("agent.open.before", async ({ request }, context) => {
     if (request.purpose !== "interactive") return;
+    workerPermissions.observeOpen(request);
     let labels = request.labels;
     if (labels?.["zerosub.continued-from"] && (!factoryIdentity(labels) || (labels["wsf.role"] === "steer" && !labels["wsf.steer-role"]))) {
       // An established continuation without recoverable role evidence stays read-only.
@@ -303,6 +314,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
         console.error(`[factory] role identity lookup failed (${error instanceof Error ? error.message : String(error)})`);
       }
     }
+    if (labels !== request.labels && labels) workerPermissions.observeOpen({ ...request, labels });
     const identity = request.workspaceId && !request.background ? factoryIdentity(labels) : null;
     const config = identity || labels?.["wsf.role"] === "steer" ? await loader.loadEffectiveConfig().catch(() => null) : null;
     const admission = identity && await readToolAdmission(context.paseo, { ...request, id: request.agentId, labels },
@@ -319,7 +331,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       console.log(`[factory] worker env limits set: agent ${workerShortId}, reason ${request.reason}, env ${count}`);
       if (!identity && (!additions || count === 0)) return;
       const instruction = identity && unavailableTools.has(request.agentId)
-        ? toolsUnavailablePrompt : rolePromptForOpen({ labels, purpose: request.purpose });
+        ? WORKER_TOOLS_UNAVAILABLE_PROMPT : rolePromptForOpen({ labels, purpose: request.purpose });
       return { ...attached, ...(count ? { env: { ...request.env, ...additions } } : {}),
         ...(identity && instruction ? { appendSystemPrompt: [...(request.appendSystemPrompt ?? []), instruction] } : {}) };
     }
@@ -345,12 +357,14 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...guidance, text] };
   });
   const stopCleanupTimer = startCleanupTimer({ paseo, isFactoryPaused, readSettings, getZerosub, getQuotaSettings: async () => ({ ...await readQuotaSettings(), quota: (await loader.loadEffectiveConfig()).quota }), keepChatHistory: delivery.keepChatHistory });
-  const stopSupervisionTimer = startSupervisionTimer({ paseo, ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
+  const stopSupervisionTimer = startSupervisionTimer({ paseo, ensureBoot: bootOnce, retryPermissionWrites: workerPermissions.retry, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
     finishQueuedSwitch: (paseo, workspaceId) => finishQueuedSwitch(paseo, workspaceId, loader, delivery),
   });
   const stopQuotaTimer = startQuotaTimer({ usage: paseo.usage, getSettings: readQuotaSettings });
   bootOnce();
   return () => {
+    removePermissionHook();
+    removePermissionAfter();
     removeTurnBefore();
     removeTurnHook();
     removeCreateHook();

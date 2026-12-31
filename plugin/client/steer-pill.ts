@@ -11,25 +11,16 @@ import type {
 import {
   STEER_STATE_LABELS,
   type SteerFaceState,
+  steerContextState,
   type SteerPrimaryAction,
 } from "../shared/steer-state.js";
 import type { QuotaConfirmation } from "../shared/factory.js";
 
 /** Pill id prefixes; each family owns its prefix so pills coexist. */
 export const STEER_PILL_ID_PREFIX = "factory-steer-";
-export const ATTENTION_PILL_ID_PREFIX = "factory-attention-";
-export const RESULT_PILL_ID_PREFIX = "factory-result-";
 
 export function steerPillId(agentId: string): string {
   return `${STEER_PILL_ID_PREFIX}${agentId}`;
-}
-
-export function attentionPillId(agentId: string): string {
-  return `${ATTENTION_PILL_ID_PREFIX}${agentId}`;
-}
-
-export function resultPillId(agentId: string): string {
-  return `${RESULT_PILL_ID_PREFIX}${agentId}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -53,6 +44,7 @@ export interface SteerPillRow {
   provider: string | null;
   model: string | null;
   accountAlias?: string;
+  accountName?: string;
   handoverRoute?: string;
   liveStatus: string | null;
   advisor: boolean;
@@ -143,6 +135,7 @@ export function steerRowsOf(event: unknown): SteerPillRow[] {
       provider: textOrNull(row.provider),
       model: textOrNull(row.model),
       ...(typeof row.accountAlias === "string" && row.accountAlias ? { accountAlias: row.accountAlias } : {}),
+      ...(typeof row.accountName === "string" && row.accountName ? { accountName: row.accountName } : {}),
       ...(typeof row.handoverRoute === "string" && row.handoverRoute ? { handoverRoute: row.handoverRoute } : {}),
       liveStatus: textOrNull(row.liveStatus),
       advisor: row.advisor === true,
@@ -175,11 +168,6 @@ export function steerRowsOf(event: unknown): SteerPillRow[] {
     });
   }
   return rows;
-}
-
-/** Agent ids covered by the steer feed (to skip their attention pills). */
-export function steerAgentIds(rows: SteerPillRow[]): Set<string> {
-  return new Set(rows.map((row) => row.agentId));
 }
 
 // ---------------------------------------------------------------------------
@@ -254,15 +242,15 @@ function secondTitleLine(row: SteerPillRow): string {
 }
 
 export function steerContextFace(row: Pick<SteerPillRow, "large" | "warmth">) {
-  const state = row.large ? "large" : row.warmth === "warm" || row.warmth === "cooling" || row.warmth === "cold" ? row.warmth : "unknown";
+  const state = steerContextState(row);
   return { state: state === "unknown" ? null : state, icon: STEER_PILL_ICONS[state] };
 }
 
 export function steerMembershipProblem(row: Pick<SteerPillRow, "detail" | "slot">) {
   if (row.detail === "Membership ambiguous") {
-    return `More than one tab may hold ${row.slot ? `Steer ${row.slot}` : "this steer slot"}. Rename or archive the extra tab in Paseo, then select Refresh in Factory.`;
+    return `More than one tab may hold ${row.slot ? `Steer ${row.slot}` : "this steer slot"}. Rename or archive the extra tab in Paseo.`;
   }
-  if (row.detail === "Membership unknown") return "Factory could not verify this steer. Select Open Factory, then Refresh.";
+  if (row.detail === "Membership unknown") return "Factory could not verify this steer.";
   return null;
 }
 

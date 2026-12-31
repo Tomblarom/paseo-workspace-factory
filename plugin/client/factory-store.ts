@@ -118,7 +118,9 @@ export type FactoryPanelResult =
 
 export interface FactoryResultStore {
   getResult: () => FactoryPanelResult | null;
-  setResult: (next: FactoryPanelResult) => void;
+  getShownResult: () => FactoryPanelResult | null;
+  setResult: (next: FactoryPanelResult, show?: boolean) => void;
+  closeResult: () => void;
   subscribe: (listener: () => void) => () => void;
 }
 
@@ -128,11 +130,18 @@ export function createFactoryResultStores() {
     const existing = workspaces.get(workspaceId);
     if (existing) return existing;
     let current: FactoryPanelResult | null = null;
+    let shown: FactoryPanelResult | null = null;
     const listeners = new Set<() => void>();
     const store: FactoryResultStore = {
       getResult: () => current,
-      setResult(next) {
+      getShownResult: () => shown,
+      setResult(next, show = false) {
         current = next;
+        if (show) shown = next;
+        for (const listener of listeners) listener();
+      },
+      closeResult() {
+        shown = null;
         for (const listener of listeners) listener();
       },
       subscribe(listener) {

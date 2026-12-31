@@ -52,7 +52,7 @@ and reinstalling starts with defaults.
    **Cmd/Ctrl+K** and select **Factory: open panel**.
 2. Select **Register workspace**. If prompted, configure the GitHub owner and
    checkout root under **Host** and choose a Paseo profile under **Steer priority**.
-   Review the enrollment and select **Confirm registration**.
+   Choose the profile for the first steer and select **Register**.
 3. Open the coordinator's chat from the Factory page and give it the task.
    The page shows the current work, items that need you, workers and standby
    steers. Ask the coordinator to save a `CHECKPOINT` at the end of its turn.
@@ -65,14 +65,14 @@ For **Create Steer**, `steer add`, and `worker start`, an explicit mode wins,
 followed by the chosen Paseo profile’s mode. If the profile leaves the mode
 unset, Paseo uses its provider default.
 
-Open **Usage** for account and context information, **Activity** for recent
-work and **Diagnostics** for scope details, command results, refresh and pause
-controls. The steer pill in the composer opens actions for the current agent,
-including **Open Factory** and **Reset Steer**.
+The Factory page shows the current work, workers and available steers. Open
+Paseo's **Usage** for account usage, and **Settings** at the top of the panel for Factory controls.
+The steer pill in the composer opens actions for the current agent, including
+**Open Factory** and **Reset Steer**.
 
 ## Composer commands
 
-Use `/factory help` for the live command list and `/factory help <command>`
+Command results open in a dialog. Use `/factory help` for the live command list and `/factory help <command>`
 for options. Common entry points include the following.
 
 | To do this | Use |

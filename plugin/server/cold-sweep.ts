@@ -16,6 +16,9 @@ import {
   COMPACT_COMMAND,
   SWEEP_PENDING_REASON,
   cleanupIdentity,
+  isClaudeProvider,
+  keepsContext,
+  type KeepChat,
   cleanupInputOf,
   decideCleanupAction,
   isCold,
@@ -30,7 +33,6 @@ import { randomUUID } from "node:crypto";
 import { AgentBusyError, agentContextInputs, hasActiveAgentWork } from "./agent-context.js";
 import { CACHE_CHECK_INTERVAL_MS } from "../shared/cache-profiles.js";
 import { projectAgentContext } from "../shared/steer-state.js";
-import type { WorkerAttentionRow } from "../shared/factory.js";
 
 const CHECKPOINT_KEY = `${METADATA_KEY}.checkpoint`;
 
@@ -160,7 +162,7 @@ interface SweepDeps {
   zerosub?: ZerosubState;
   /** Fail-soft ZeroSub supplier for the per-account compact check. */
   getZerosub?: () => Promise<ZerosubState>;
-  keepChatHistory?: () => Promise<boolean>;
+  keepChatHistory?: () => Promise<KeepChat>;
   isFactoryPaused?: () => Promise<boolean>;
   /** Exhaustion threshold for the compact check; the quota default applies. */
   exhaustedPct?: number;
@@ -308,6 +310,12 @@ async function sweepAgent(
   const reads = scope ? scopeReads(scope) : null;
   if (!scope || !reads || isCleanupProtected(reads.workers[agent.id])) return null;
   const entry = asRecord(reads.entries[agent.id]);
+  const preserveChat = async () => {
+    const keep = await keepChatHistory?.();
+    return (keep === "messages" || cleanupIdentity(agent.labels)?.role === "steer") && keepsContext(keep, agent.provider);
+  };
+  // Without a reset that keeps the messages, a compacted chat is the closest to a fresh one.
+  if (settings.mode === "clear" && !isClaudeProvider(agent.provider) && await preserveChat()) settings = { ...settings, mode: "compact-warm" };
   const first = decideCleanupAction(
     cleanupInputOf({
       agent,
@@ -332,16 +340,12 @@ async function sweepAgent(
     if (first.reason === "provider quota is unknown") log(`[factory] idle cleanup: skipped compact for ${agent.id} (${first.reason})`);
     return null;
   }
-  const modelOf = (snapshot: any): string | null =>
-    typeof snapshot?.model === "string" ? snapshot.model : null;
-  const preserveChat = async () => cleanupIdentity(agent.labels)?.role === "steer" && !!await keepChatHistory?.();
   if (first.action === "clear" && await preserveChat()) return null;
   const wantRewind = shouldRewindFresh({
     action: first.action,
     provider: agent?.provider,
-    model: modelOf(agent),
     settings,
-  }) && !await preserveChat();
+  }) && agent?.capabilities?.supportsRewindConversation !== false && !await preserveChat();
   if (first.action === "fresh-recommended" && !wantRewind) {
     // Hint only: record it (once per idle period, via the decision's
     // cooldown) without sending, capping, or re-checking — the write is
@@ -400,7 +404,6 @@ async function sweepAgent(
       !shouldRewindFresh({
         action: recheck.action,
         provider: freshAgent?.provider,
-        model: modelOf(freshAgent),
         settings,
       })
     ) {
@@ -509,6 +512,10 @@ async function sweepAgent(
   }
   if (!recheck.action || !recheck.command) return null;
   const kind = recheck.action === "clear" ? "clear" : "compact";
+  if (kind === "compact" && !["claude", "claude-api", "codex"].includes(freshAgent.provider)) {
+    const available = await paseo.agents.ref(agent.id).commands?.().catch(() => null);
+    if (!available?.commands?.some((command: any) => command.name === "compact" && command.kind === "command")) return null;
+  }
   const sessionId =
     typeof freshAgent?.persistence?.sessionId === "string"
       ? (freshAgent.persistence.sessionId as string)
@@ -716,45 +723,4 @@ export function startCleanupTimer({
     stopped = true;
     clearInterval(timer);
   };
-}
-
-/** Project worker attention from the same daemon snapshot as the steer rows. */
-export function collectWorkerAttention(
-  state: Awaited<ReturnType<typeof readPaseoState>>,
-  settings: CleanupSettings,
-  nowMs: number,
-  zerosub: ZerosubState,
-): WorkerAttentionRow[] {
-  const lookup: ScopeLookup = { scopes: listScopes(state), byId: new Map() };
-  for (const scope of lookup.scopes) lookup.byId.set(scope.id, scope);
-  const attention: WorkerAttentionRow[] = [];
-  for (const agent of state.agents ?? []) {
-    const identity = cleanupIdentity(agent?.labels ?? null);
-    if (identity?.role !== "worker" || identity.slot !== null || agent.archivedAt) continue;
-    const scope = lookup.byId.get(identity.scopeId) ?? null;
-    const reads = scope ? scopeReads(scope) : null;
-    if (!scope || !reads) continue;
-    const entry = asRecord(reads.entries[agent.id]);
-    const reason = asRecord(entry?.needsResume)?.reason;
-    const needsReason = isNeedsResumeReason(reason) ? reason : null;
-    // Keep recovery hints visible while a cleanup is in flight.
-    if (!needsReason && readCleanupAction(entry)) continue;
-    const projected = projectAgentContext(agentContextInputs(agent, entry, settings, zerosub, nowMs, state.providers));
-    const coldNow = !hasActiveAgentWork(agent, entry) && isCold(projected.warmth.warmth, projected.large);
-    // A valid recommendation can surface an idle worker below the cold threshold.
-    const fresh = agent?.status === "idle" ? currentFreshHint(entry) : null;
-    if (!coldNow && !needsReason && !fresh) continue;
-    const previous = entry?.previousSessions;
-    attention.push({
-      workspaceId: reads.mainId,
-      agentId: agent.id,
-      idleMinutes: Math.floor((projected.ageMs ?? 0) / 60_000),
-      warmth: projected.warmth.warmth,
-      hasHistory: Array.isArray(previous) && previous.length > 0,
-      reason: needsReason ?? "cold",
-      freshHint: fresh,
-      slot: null,
-    });
-  }
-  return attention;
 }

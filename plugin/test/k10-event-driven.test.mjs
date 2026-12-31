@@ -240,7 +240,7 @@ test("steer subscribers share one timer and observe live state and title changes
   assert.equal(counts.cleared, 1, "last unsubscribe stops the timer");
 });
 
-test("steer and worker attention share one daemon snapshot on a lifecycle push", async () => {
+test("feed subscribers share one daemon snapshot on a lifecycle push", async () => {
   const { world, ws, steer, paseo } = scopeWorld();
   const worker = addAgent(world, { workspaceId: ws.id, labels: { [LABEL.scope]: SCOPE, [LABEL.role]: "worker" } });
   const needsResume = { reason: "daemon-restart", at: new Date(NOW - MIN).toISOString() };
@@ -253,17 +253,14 @@ test("steer and worker attention share one daemon snapshot on a lifecycle push",
   try {
     await flush();
     for (const { pushes } of [first, second]) {
-      const { steers, attention } = pushes.at(-1);
+      const { steers } = pushes.at(-1);
       assert.equal(steers[0].state, "needs-resume");
-      assert.deepEqual(attention.map(({ agentId, reason, slot }) => ({ agentId, reason, slot })),
-        [{ agentId: worker.id, reason: "daemon-restart", slot: null }]);
     }
     const before = reads;
     delete ws.metadata[AGENTS_KEY][worker.id].needsResume;
     feed.notifySteerFeed();
     await flush();
-    assert.equal(reads - before, 1, "both projections and subscribers share one read");
-    assert.deepEqual(first.pushes.at(-1).attention, []);
+    assert.equal(reads - before, 1, "subscribers share one read");
     assert.deepEqual(second.pushes.at(-1), first.pushes.at(-1));
   } finally {
     first.abort();

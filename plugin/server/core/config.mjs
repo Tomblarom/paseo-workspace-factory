@@ -259,8 +259,8 @@ export function validateConfig(config) {
       if (config.routing.strategy !== undefined && !['efficiency', 'balanced', 'preference'].includes(config.routing.strategy)) {
         errors.push('routing.strategy must be efficiency, balanced, or preference');
       }
-      if (config.routing.noSuitableSteer !== undefined && !['create', 'offer', 'wait'].includes(config.routing.noSuitableSteer)) {
-        errors.push('routing.noSuitableSteer must be create, offer, or wait');
+      if (config.routing.noSuitableSteer !== undefined && !['create', 'wait', 'stay'].includes(config.routing.noSuitableSteer)) {
+        errors.push('routing.noSuitableSteer must be create, wait, or stay');
       }
     }
   }

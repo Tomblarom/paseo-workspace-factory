@@ -26,7 +26,7 @@ import { hasSteerBrief, AGENTS_KEY, currentFreshHint, updateAgentEntry } from '.
 import { formatCheckpointBlock, parseCheckpointBlock } from '../../shared/checkpoint-block.mjs';
 import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, archiveSuggestions, checkpointIsStale, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
-import { readRewindPoint, rewindAndBrief } from './rewind.mjs';
+import { hasNativeClear, readRewindPoint, rewindAndBrief } from './rewind.mjs';
 import { STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
 import { findingsPassage } from './findings.mjs';
 import { readSteerAction, readStagedSteerBrief, readCleanupAction, readEffectReceipt, effectReceiptKey, actionEntry, newSteerAction, reconcileSteerSend, unsettledAccountMove } from './steer-action.mjs';
@@ -34,7 +34,7 @@ import { actionFact } from './action-facts.mjs';
 import { freshCreationRoute, freshLiveRoute } from './fresh-route.mjs';
 import { routeMatchesIntent } from './routing.mjs';
 import { ACCOUNT_METADATA_KEY } from './zerosub.mjs';
-import { finishWorkerHandover, planWorkerHandover } from './workers.mjs';
+import { finishWorkerHandover, moveHandoverWorkers, planWorkerHandover } from './workers.mjs';
 import { createGit, gitDirectoryKind, readCheckpointGit } from './local.mjs';
 
 export const STEER_INTERRUPTION_KEY = `${METADATA_KEY}.interruptedSteer`;
@@ -316,9 +316,9 @@ const TEXT = {
     hint: (slot) => `Unverifizierter Hinweis – letzte Antwort von Steer ${slot}, gekürzt, keine Auftragsquelle:`,
     notice: (to, e) => `Hinweis: Steer ${to.slot} (${to.id}) ist ab Epoch ${e} aktiv. Du koordinierst nicht mehr; nur auf ausdrückliche Anfrage antworten.`,
     refreshHead: (repo, slot, epoch, active) => `Steer-Auffrischung für ${repo}: Steer ${slot} bekommt einen neuen Agenten in Epoch ${epoch} (keine Übernahme; aktiv bleibt Steer ${active}).`,
-    rewindHead: (repo, slot, id, epoch, active) => `Steer-Auffrischung für ${repo}: Steer ${slot} behält Agent ${id} im selben Tab (Kontext per Rewind geleert, Epoch ${epoch}, keine Übernahme; aktiv bleibt Steer ${active}).`,
+    rewindHead: (repo, slot, id, epoch, active, nativeClear) => `Steer-Auffrischung für ${repo}: Steer ${slot} behält Agent ${id} im selben Tab (${nativeClear ? 'Kontext mit /clear geleert, Nachrichten bleiben sichtbar' : 'Kontext per Rewind geleert'}, Epoch ${epoch}, keine Übernahme; aktiv bleibt Steer ${active}).`,
     workerHead: (repo, title, from, to, owner) => `Worker-Auffrischung für ${repo}: „${title}“ ${from} → ${to} (Owner Steer ${owner}, Epoch unverändert).`,
-    workerRewindHead: (repo, title, id, owner) => `Worker-Auffrischung für ${repo}: „${title}“ ${id} behält seinen Tab (Kontext per Rewind geleert, Owner Steer ${owner}, Epoch unverändert).`,
+    workerRewindHead: (repo, title, id, owner, nativeClear) => `Worker-Auffrischung für ${repo}: „${title}“ ${id} behält seinen Tab (${nativeClear ? 'Kontext mit /clear geleert, Nachrichten bleiben sichtbar' : 'Kontext per Rewind geleert'}, Owner Steer ${owner}, Epoch unverändert).`,
     refreshRole: (slot) => `Du bist Steer ${slot} dieses Scopes (nicht aktiv: nur antworten, nicht koordinieren).`,
     refreshRoleActive: (slot) => `Du bist Steer ${slot} dieses Scopes und aktiv: koordiniere ab dem Checkpoint unten.`,
     workerRole: (title, owner) => `Du bist Worker „${title}“; dein Owner ist Steer ${owner} — mache mit dem Checkpoint unten weiter.`,
@@ -344,9 +344,9 @@ const TEXT = {
     hint: (slot) => `Unverified hint – last answer of Steer ${slot}, shortened, not a task source:`,
     notice: (to, e) => `Note: Steer ${to.slot} (${to.id}) is active as of epoch ${e}. You no longer coordinate; reply only when asked explicitly.`,
     refreshHead: (repo, slot, epoch, active) => `Steer refresh for ${repo}: Steer ${slot} gets a new agent at epoch ${epoch} (no takeover; active stays Steer ${active}).`,
-    rewindHead: (repo, slot, id, epoch, active) => `Steer refresh for ${repo}: Steer ${slot} keeps agent ${id} in the same tab (rewound context, epoch ${epoch}, no takeover; active stays Steer ${active}).`,
+    rewindHead: (repo, slot, id, epoch, active, nativeClear) => `Steer refresh for ${repo}: Steer ${slot} keeps agent ${id} in the same tab (${nativeClear ? 'context cleared with /clear, messages remain visible' : 'rewound context'}, epoch ${epoch}, no takeover; active stays Steer ${active}).`,
     workerHead: (repo, title, from, to, owner) => `Worker refresh for ${repo}: "${title}" ${from} → ${to} (owner Steer ${owner}, epoch unchanged).`,
-    workerRewindHead: (repo, title, id, owner) => `Worker refresh for ${repo}: "${title}" ${id} keeps its tab (rewound context, owner Steer ${owner}, epoch unchanged).`,
+    workerRewindHead: (repo, title, id, owner, nativeClear) => `Worker refresh for ${repo}: "${title}" ${id} keeps its tab (${nativeClear ? 'context cleared with /clear, messages remain visible' : 'rewound context'}, owner Steer ${owner}, epoch unchanged).`,
     refreshRole: (slot) => `You are Steer ${slot} of this scope (not active: answer only, do not coordinate).`,
     refreshRoleActive: (slot) => `You are Steer ${slot} of this scope and active: coordinate from the checkpoint below.`,
     workerRole: (title, owner) => `You are worker "${title}"; your owner is Steer ${owner} — continue from the checkpoint below.`,
@@ -409,7 +409,7 @@ export function composeBrief(status, {
   const stale = checkpointIsStale(checkpoint, epoch);
   if (!checkpoint?.task || stale) lines.push(worker ? 'Worker CHECKPOINT: none recorded.' : hasAssignments
     ? 'Task checkpoint: NONE RECORDED. Inspect the outgoing assignment records below and confirm the task if unclear.' : text.noCheckpoint);
-  if (requireCurrent && (!checkpoint?.task || stale || checkpoint.epoch !== epoch)) {
+  if (requireCurrent && (!checkpoint?.task || stale || checkpoint.carriedFrom || checkpoint.epoch !== epoch)) {
     lines.push(`! No checkpoint recorded for the current epoch ${epoch} before handoff.`);
   }
   if ((!checkpoint?.task || stale) && lastUserMessage && lastUserMessage !== interruption?.turnUserText) {
@@ -573,16 +573,16 @@ function previousSteerNotice(to, epoch, language = 'en') {
  * With `rewound: true` the packet heads the same tab after a Paseo rewind
  * (from.id is kept, same agent and no archival).
  */
-export function buildRefreshPacket(status, { kind, slot = null, owner = null, title = null, from, to, epoch, git, note = null, noteAt = null, interrupted = null, lastMessage = null, maxLastChars = 800, language = 'en', workerModel = null, rewound = false, promptOptions }) {
+export function buildRefreshPacket(status, { kind, slot = null, owner = null, title = null, from, to, epoch, git, note = null, noteAt = null, interrupted = null, lastMessage = null, maxLastChars = 800, language = 'en', workerModel = null, rewound = false, nativeClear = false, promptOptions }) {
   const t = TEXT[language] ?? TEXT.en;
   const active = status.state?.activeSteer ?? '?';
   const lines = [
     kind === 'worker'
       ? (rewound
-        ? t.workerRewindHead(status.repo, title ?? from.title ?? 'Worker', from.id, owner ?? '?')
+        ? t.workerRewindHead(status.repo, title ?? from.title ?? 'Worker', from.id, owner ?? '?', nativeClear)
         : t.workerHead(status.repo, title ?? from.title ?? 'Worker', from.id, to.id, owner ?? '?'))
       : (rewound
-        ? t.rewindHead(status.repo, slot, from.id, epoch, active)
+        ? t.rewindHead(status.repo, slot, from.id, epoch, active, nativeClear)
         : t.refreshHead(status.repo, slot, epoch, active)),
     kind === 'worker'
       ? t.workerRole(title ?? from.title ?? 'Worker', owner ?? '?')
@@ -1129,7 +1129,7 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
   const result = {
     repo: status.repo, workspaceId: status.workspace.id, from: fromInfo.slot, to: toSlot,
     fromId: from?.id ?? null, toId: to.id, epoch: expected.epoch + 1, packet,
-    packetChars: packet.length, checkpoint: Boolean(status.checkpoint?.task && !checkpointIsStale(status.checkpoint, expected.epoch) && status.checkpoint.epoch === expected.epoch), checkpointAt: checkpointStamp(status.checkpoint),
+    packetChars: packet.length, checkpoint: Boolean(status.checkpoint?.task && !checkpointIsStale(status.checkpoint, expected.epoch) && !status.checkpoint.carriedFrom && status.checkpoint.epoch === expected.epoch), checkpointAt: checkpointStamp(status.checkpoint),
     applied: false, delivered: false, deliveryError: null, deliveryPending: false, deliveryBlocked: false, reply: null, previousNotified: false, selfTakeover, renameError: null,
     ...(requestingTurn ? { requestingTurn, queued: false } : {}),
     ...(activation ? { deliveryDetail: null } : {}),
@@ -1255,9 +1255,14 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
       fromId: holder?.id ?? fresh.activeAgentId, fromSlot: fresh.activeSteer, aliases: discoveryScopeAliases(discovery) });
     if (workers.length) next.workerHandover = { toId: to.id, epoch: next.epoch, scopeId, workers };
     const checkpoint = metadata[CHECKPOINT_KEY];
-    const failoverCheckpoint = failover && typeof checkpoint?.task === 'string' && checkpoint.task.trim() ? {
-      ...checkpoint, source: 'failover', failover: { kind: 'local-switch', previousSteer: fresh.activeSteer, reason: failover.reason },
-      updatedAt: next.switchedAt,
+    const hasTask = typeof checkpoint?.task === 'string' && checkpoint.task.trim();
+    // The new holder continues exactly this work, so its brief must present it as current.
+    const carried = (activation || selfTakeover) && hasTask && !checkpointIsStale(checkpoint, fresh.epoch)
+      ? { epoch: next.epoch, carriedFrom: checkpoint.carriedFrom ?? { epoch: checkpoint.epoch ?? null, slot: fresh.activeSteer } } : null;
+    const nextCheckpoint = hasTask && (carried || failover) ? {
+      ...checkpoint, ...carried,
+      ...(failover ? { source: 'failover', failover: { kind: 'local-switch', previousSteer: fresh.activeSteer, reason: failover.reason },
+        updatedAt: next.switchedAt } : {}),
     } : null;
     if (queuedSwitch) {
       await checkSelfTakeover?.();
@@ -1277,11 +1282,12 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
     held.verify(); // commit authority and delivery intent together
     await workspace.setMetadata({ [METADATA_KEY]: next,
       ...(switchAction ? { [AGENTS_KEY]: { ...entries, [to.id]: actionEntry(targetEntry, switchAction) } } : {}),
-      ...(failoverCheckpoint ? { [CHECKPOINT_KEY]: failoverCheckpoint } : {}),
+      ...(nextCheckpoint ? { [CHECKPOINT_KEY]: nextCheckpoint } : {}),
     });
     const writtenMeta = (await workspace.refresh())?.metadata;
     const written = writtenMeta?.[METADATA_KEY];
     if (written?.epoch !== next.epoch || written?.activeSteer !== toSlot || written?.activeAgentId !== to.id || written?.activeBindingEpoch !== next.activeBindingEpoch) throw new Error('Steer switch not verifiable after write');
+    if (carried && !isDeepStrictEqual(writtenMeta?.[CHECKPOINT_KEY], nextCheckpoint)) throw new Error('Carried checkpoint not verifiable after write');
     if (activation && (written.activeAgentId !== to.id || readSteerAction(writtenMeta?.[AGENTS_KEY]?.[to.id])?.wakeId !== switchAction?.wakeId)) {
       throw new Error('Steer activation receipt not verifiable after write');
     }
@@ -1398,10 +1404,11 @@ function rewindRequired(slot, workerId = null) {
  * the previous resume brief or first user_message id, or null when the daemon is
  * unreachable, or the agent has no user message (send-only history).
  */
-async function previewRewindPoint(fromId, rewindClient, previousBriefId) {
+async function previewRewindPoint(from, rewindClient, previousBriefId) {
+  const fromId = from.id;
   if (typeof rewindClient !== 'function' || !fromId) return null;
   try {
-    return await readRewindPoint(fromId, { createClient: rewindClient, previousBriefId, requireSupport: true });
+    return await readRewindPoint(fromId, { createClient: rewindClient, previousBriefId, requireSupport: true, nativeClear: hasNativeClear(from.provider) });
   } catch {
     return null;
   }
@@ -1423,7 +1430,7 @@ function rewindFallbackWarning(fromId, outcomeStatus) {
  * the rewind lands without sending a brief. Stage-only RPCs save the packet
  * in the same write that settles the rewind.
  */
-async function runTabRewind({ client, workspaceId, agentId, packet, checkpoint, lock, now, rewindClient, previousBriefId, checkPrivacy, send = true, stageRewind = false, note = null, authority = null, confirmRewind = null }) {
+async function runTabRewind({ client, workspaceId, agentId, packet, checkpoint, lock, now, rewindClient, previousBriefId, checkPrivacy, send = true, stageRewind = false, note = null, authority = null, confirmRewind = null, nativeClear = false }) {
   const workspace = client.workspaces.ref(workspaceId);
   const actionId = crypto.randomUUID();
   const action = await lock(workspaceLockName(workspaceId), async (held) => {
@@ -1441,14 +1448,14 @@ async function runTabRewind({ client, workspaceId, agentId, packet, checkpoint, 
     const epoch = metadata[METADATA_KEY]?.epoch ?? null;
     const staged = readStagedSteerBrief(entry);
     if (stageRewind && staged?.epoch === epoch && staged.composerClaim) throw new SwitchRefused('A brief transfer to the composer is already pending');
-    const reserved = { kind: 'rewind', wakeId: actionId, phase: 'rewinding', queuedAt: now().toISOString(), epoch, packet, previousBriefId: previousBriefId ?? null, previousAction: previous };
+    const reserved = { kind: 'rewind', wakeId: actionId, phase: 'rewinding', ...(nativeClear ? { nativeClear } : {}), queuedAt: now().toISOString(), epoch, packet, previousBriefId: previousBriefId ?? null, previousAction: previous };
     held.verify();
     await workspace.setMetadata({ [AGENTS_KEY]: { ...agents, [agentId]: actionEntry(entry, reserved) } });
     return reserved;
   });
   let privacyError;
   const outcome = await rewindAndBrief(agentId, packet, {
-    createClient: rewindClient, previousBriefId, skipBrief: !send, messageId: actionId,
+    createClient: rewindClient, previousBriefId, skipBrief: !send, messageId: actionId, nativeClear,
     beforeRewind: async (point) => {
       try {
         await checkPrivacy(agentId);
@@ -1533,7 +1540,7 @@ async function tryActiveRewind({ client, discovery, status, expected, slot, from
     await confirmPreview?.(current);
   };
   if (!apply) {
-    const point = await previewRewindPoint(from.id, rewindClient, previousBriefId);
+    const point = await previewRewindPoint(from, rewindClient, previousBriefId);
     if (!point) return { fallback: 'unavailable' };
     const route = await identity(point);
     if (!route.rewindSupported) return { fallback: 'unsupported' };
@@ -1542,14 +1549,14 @@ async function tryActiveRewind({ client, discovery, status, expected, slot, from
     const packet = buildRefreshPacket(status, {
       kind: 'steer', slot, from, to: { id: from.id }, epoch: expected.epoch, git: gitSnapshot,
       note: entry?.note ?? null, noteAt: entry?.noteAt ?? null,
-      lastMessage: await hintOf(client, from.id), language, workerModel, rewound: true, promptOptions,
+      lastMessage: await hintOf(client, from.id), language, workerModel, rewound: true, nativeClear: hasNativeClear(from.provider), promptOptions,
     });
     return {
       repo: status.repo, workspaceId: status.workspace.id, slot, kind: 'steer', from: from.id, to: from.id, epoch: expected.epoch, epochBumped: false, profile: null,
       provider: from.provider, model: from.model, idempotencyKey: null, packet, packetChars: packet.length,
       checkpoint, checkpointAt: checkpointStamp(status.checkpoint),
       applied: false, delivered: false, deliveryError: null, previousNotified: false, reused: false, renameError: null,
-      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', rewindPoint: point, ...route,
+      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', keepsMessages: hasNativeClear(from.provider), rewindPoint: point, ...route,
     };
   }
   const idem = freshRewindIdempotent(entry);
@@ -1565,9 +1572,9 @@ async function tryActiveRewind({ client, discovery, status, expected, slot, from
   const packet = buildRefreshPacket(status, {
     kind: 'steer', slot, from, to: { id: from.id }, epoch: expected.epoch, git: gitSnapshot,
     note: entry?.note ?? null, noteAt: entry?.noteAt ?? null,
-    lastMessage: await hintOf(client, from.id), language, workerModel, rewound: true, promptOptions,
+    lastMessage: await hintOf(client, from.id), language, workerModel, rewound: true, nativeClear: hasNativeClear(from.provider), promptOptions,
   });
-  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, packet, checkpoint: status.checkpoint, lock, now, rewindClient, previousBriefId, send, stageRewind, checkPrivacy, confirmRewind,
+  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, nativeClear: hasNativeClear(from.provider), packet, checkpoint: status.checkpoint, lock, now, rewindClient, previousBriefId, send, stageRewind, checkPrivacy, confirmRewind,
     authority: { scopeId: expected.scope?.id ?? status.repo, epoch: expected.epoch, aliases: discoveryScopeAliases(discovery), callerId, config } });
   if (outcome.status !== 'rewound') {
     if (requireRefreshMode === 'rewind') {
@@ -1694,7 +1701,7 @@ function freshSourceChanged(before, current) {
 
 async function replacementFresh({ client, discovery, config, status, expected, kind, slot = null, active = false,
   single, sources, owner = null, apply, lookupReceipt, execute, lock, now, callerId = null, policy, intent,
-  confirmPreview, readPolicy, archivePrevious }) {
+  confirmPreview, readPolicy, archivePrevious, moveResetWorkers }) {
   const workspaceId = status.workspace.id;
   const workspace = client.workspaces.ref(workspaceId);
   const scopeId = discovery.scope?.id ?? status.repo;
@@ -1735,6 +1742,15 @@ async function replacementFresh({ client, discovery, config, status, expected, k
     profileSuggestion: null,
     applied: apply, delivered: false, deliveryError: null, previousNotified: false, reused: false, renameError: null,
   });
+  const planResetWorkers = (source, agents) => {
+    if (!moveResetWorkers) return undefined;
+    const children = agents.filter((agent) => !agent.archivedAt && parentOf(agent) === source.id);
+    const workers = planWorkerHandover({ agents: children, scopeId, workspaceId, fromId: source.id, fromSlot: slot,
+      aliases: discoveryScopeAliases(discovery) });
+    const blocked = children.filter((agent) => !workers.some((worker) => worker.id === agent.id));
+    if (blocked.length) throw new SwitchRefused(`${blocked.map((agent) => agent.title || agent.id).join(', ')} cannot move to the new steer.`);
+    return { scopeId, workers };
+  };
   const readSource = async (source) => (await client.agents.ref(source.id).refresh?.())?.agent;
   const possibleLegacyWorkers = kind === 'worker' ? status.workers.filter((agent) => single && agent.id !== single.id &&
     agent.title === single.title && agent.workspaceId === single.workspaceId &&
@@ -1752,6 +1768,7 @@ async function replacementFresh({ client, discovery, config, status, expected, k
     if (pending) validateIntent(pending.record);
     const record = pending?.record ?? resolve(from, await readSource(from) ?? from, policy, metadataAtPreview);
     const result = resultOf(from, record);
+    if (moveResetWorkers) result.workerCount = planResetWorkers(from, discovery.agents ?? []).workers.length;
     if (pending?.committed) Object.assign(result, { to: expected.activeAgentId, epochBumped: false });
     return { from, result };
   }
@@ -1792,6 +1809,7 @@ async function replacementFresh({ client, discovery, config, status, expected, k
       if (callerId && callerId !== receiptId && callerId !== from.id) throw new SwitchRefused('Only the active steer may request active Fresh');
       const result = resultOf(from, record);
       await confirmPreview?.(result);
+      if (moveResetWorkers) result.resetWorkers = planResetWorkers(from, await readPaseoAgents(client));
       return { from, result: { ...result, to: receiptId, reused: true, epochBumped: false } };
     }
     if (active && record?.op.params.steerRole === 'advisor') throw freshRecoveryFail('an advisor cannot become active');
@@ -1870,6 +1888,7 @@ async function replacementFresh({ client, discovery, config, status, expected, k
         throw freshRecoveryFail('the source changed while recording the request; reopen Fresh');
       }
     }
+    if (moveResetWorkers) result.resetWorkers = planResetWorkers(from, await readPaseoAgents(client));
     held.verify();
     const created = receiptId ? (await confirmCreationReceipt(run, record.op, observed.config, receiptId, freshRecoveryFail)).id
       : (await run(record.op, observed.config))?.agentId;
@@ -1894,14 +1913,20 @@ async function replacementFresh({ client, discovery, config, status, expected, k
   });
 }
 
-async function archiveFreshSource(client, agentId, beforeArchive) {
+async function archiveFreshSource(client, agentId, checkChildren, held) {
   const handle = client.agents.ref(agentId);
   const before = (await handle.refresh())?.agent;
   if (!before || before.archivedAt) return;
   if (BUSY.has(before.status) || before.activeTurn || before.pendingPermissions?.length) {
     throw new SwitchRefused('The previous agent is running. Wait for it to finish, then retry the confirmed Fresh.');
   }
-  await beforeArchive?.(agentId);
+  if (checkChildren) {
+    const children = (await readPaseoAgents(client)).filter((agent) => parentOf(agent) === agentId);
+    if (children.length) {
+      throw new SwitchRefused(`${children.map((agent) => agent.title || agent.id).join(', ')} still attached, so the previous steer was kept open.`);
+    }
+  }
+  held?.verify();
   try {
     const archived = await handle.archive();
     if (archived?.archivedAt) return;
@@ -1914,15 +1939,31 @@ async function archiveFreshSource(client, agentId, beforeArchive) {
   }
 }
 
-async function finishFreshReplacement({ client, workspaceId, sourceId, result, send, stageReplacement, lock, checkPrivacy, authority, messageId, beforeArchive }) {
+async function finishFreshReplacement({ client, workspaceId, sourceId, result, send, stageReplacement, lock, checkPrivacy, authority, messageId, paseoCli }) {
   const agentId = result.to;
+  const { resetWorkers, ...applied } = result;
+  result = applied;
+  if (resetWorkers) {
+    await lock(workspaceLockName(workspaceId), async (held) => {
+      const current = (await client.workspaces.ref(workspaceId).refresh())?.metadata?.[METADATA_KEY];
+      if (current?.epoch !== result.epoch || (authority && current.activeAgentId !== agentId)) {
+        throw new SwitchRefused('Control changed, so the previous steer was kept open.');
+      }
+      try {
+        await moveHandoverWorkers({ client, workspaceId, held, paseoCli, toId: agentId, owner: result.slot, ...resetWorkers });
+      } catch {
+        throw new SwitchRefused('The worker transfer could not be confirmed, so the previous steer was kept open.');
+      }
+      await archiveFreshSource(client, sourceId, true, held);
+    });
+  }
   const { packet, epoch } = result;
   const actionId = send ? await reserveFreshPacket({ client, workspaceId, agentId, packet, epoch, lock, authority, messageId }) : null;
   if (!send && stageReplacement) {
     const { stageId } = await stageReplacement({ workspaceId, agentId, packet, epoch });
     result.stageId = stageId;
   }
-  await archiveFreshSource(client, sourceId, beforeArchive);
+  if (!resetWorkers) await archiveFreshSource(client, sourceId);
   try {
     await retryOnLockBusy(() => updateAgentEntry({ client, workspaceId, agentId, lock, patch: (entry) =>
       entry?.lastTurnEndedAt || actionFact(entry, 'refreshed')?.mode === 'new-agent' ? null
@@ -1952,7 +1993,7 @@ async function finishFreshReplacement({ client, workspaceId, sourceId, result, s
  * key under the workspace lock. Only active replacement advances the epoch.
  * `send: false` leaves the brief for the caller to stage or deliver.
  */
-export async function freshSteer({ client, discovery, config, apply = false, send = true, stageRewind = false, stageReplacement = null, beforeArchive = null, archivePrevious = false, slot: slotArg = null, workerId = null, language = runtime().handoffLanguage, git, lock = withLock, lookupReceipt, execute, now = () => new Date(), workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, zerosub = null, rewindClient = null, requireRefreshMode = null, promptOptions, callerId = null, admitTarget = null, provider = null, model = null, confirmPreview = null, readPolicy = null, repoPublic = discoveredRepoPublic(discovery) }) {
+export async function freshSteer({ client, discovery, config, apply = false, send = true, stageRewind = false, stageReplacement = null, moveResetWorkers = false, paseoCli, archivePrevious = false, slot: slotArg = null, workerId = null, language = runtime().handoffLanguage, git, lock = withLock, lookupReceipt, execute, now = () => new Date(), workerModel = null, quotaSnapshot = null, quotaWarnPct = config?.quota?.warnPct ?? QUOTA_DEFAULTS.warnPct, quotaExhaustedPct = config?.quota?.exhaustedPct ?? QUOTA_DEFAULTS.exhaustedPct, zerosub = null, rewindClient = null, requireRefreshMode = null, promptOptions, callerId = null, admitTarget = null, provider = null, model = null, confirmPreview = null, readPolicy = null, repoPublic = discoveredRepoPublic(discovery) }) {
   const status = steerStatus(discovery, { config });
   if (!status.workspace || !status.state) throw new SwitchRefused('No factory main workspace with steer state; run the factory first');
   const expected = status.state;
@@ -1968,16 +2009,16 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
   const policy = { config, providers: discovery.providers, repoPublic,
     quotaSnapshot, quotaExhaustedPct, zerosub };
   const replacement = (options) => replacementFresh({ client, discovery, config, status, expected, apply,
-    lookupReceipt, execute, lock, now, callerId, policy, intent, confirmPreview, readPolicy, archivePrevious, ...options });
+    lookupReceipt, execute, lock, now, callerId, policy, intent, confirmPreview, readPolicy, archivePrevious, moveResetWorkers, ...options });
   const hasPending = (sources, kind, slot = null) =>
     !!freshSourceRecord(discovery.mainWorkspace?.metadata, sources, kind, expected, slot, slot === expected.activeSteer);
   const tryRewind = (source, sources, kind, slot = null) => typeof rewindClient === 'function' && source &&
-    requireRefreshMode !== 'new-agent' && !hasPending(sources, kind, slot);
+    (requireRefreshMode !== 'new-agent' || hasNativeClear(source.provider)) && !hasPending(sources, kind, slot);
   const rewindArgs = { client, discovery, status, expected, config, apply, send, stageRewind, language, git, lock, now,
     workerModel, rewindClient, checkPrivacy, requireRefreshMode, promptOptions, confirmPreview, intent };
   const target = wantSlot ? String(slotArg).trim().toUpperCase() : expected.activeSteer;
   if (!wantWorker && !/^[A-Z]$/.test(target ?? '')) throw new SwitchRefused(`Not a steer slot: ${JSON.stringify(slotArg)}`);
-  const shared = { client, discovery, status, expected, apply, send, stageReplacement, beforeArchive, language, git, workerModel,
+  const shared = { client, discovery, status, expected, apply, send, stageReplacement, paseoCli, language, git, workerModel,
     lock, now, checkPrivacy, requireRefreshMode, promptOptions, replacement, tryRewind, rewindArgs };
   if (wantWorker) return freshWorkerAgent({ ...shared, workerId: String(workerId).trim() });
   if (target !== expected.activeSteer) return freshNonActiveSteer({ ...shared, slot: target, intent, confirmPreview });
@@ -2015,7 +2056,7 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
       { userMessage: wantsScopeUserMessage(status, gitSnapshot) }), language }, { discovery, git, language, workerModel, quotaSnapshot, quotaWarnPct, zerosub, promptOptions });
   result.packetChars = result.packet.length;
   return finishFreshReplacement({
-    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, beforeArchive,
+    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, paseoCli,
     authority: { scopeId: expected.scope?.id ?? status.repo, agentId: freshId },
   });
 }
@@ -2048,11 +2089,11 @@ async function tryTabRewind({ client, discovery, status, expected, from, kind, p
   const packetOf = async () => buildRefreshPacket(status, {
     kind, from, to: { id: from.id }, epoch: expected.epoch, git: gitSnapshot,
     note: entry?.note ?? null, noteAt: entry?.noteAt ?? null, interrupted: entry?.interrupted ?? null,
-    lastMessage: await hintOf(client, from.id), language, workerModel, rewound: true, promptOptions,
+    lastMessage: await hintOf(client, from.id), language, workerModel, rewound: true, nativeClear: hasNativeClear(from.provider), promptOptions,
     ...packetArgs,
   });
   if (!apply) {
-    const point = await previewRewindPoint(from.id, rewindClient, previousBriefId);
+    const point = await previewRewindPoint(from, rewindClient, previousBriefId);
     if (!point) return { fallback: 'unavailable' };
     const route = await identity(point);
     if (!route.rewindSupported) return { fallback: 'unsupported' };
@@ -2064,7 +2105,7 @@ async function tryTabRewind({ client, discovery, status, expected, from, kind, p
       provider: from.provider, model: from.model, idempotencyKey: null, packet, packetChars: packet.length,
       checkpoint, checkpointAt: checkpointStamp(status.checkpoint),
       applied: false, delivered: false, deliveryError: null, previousNotified: false, reused: false, renameError: null,
-      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', rewindPoint: point, ...route,
+      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', keepsMessages: hasNativeClear(from.provider), rewindPoint: point, ...route,
     };
   }
   const idem = freshRewindIdempotent(entry);
@@ -2080,7 +2121,7 @@ async function tryTabRewind({ client, discovery, status, expected, from, kind, p
   const packet = await packetOf();
   const savedCheckpoint = kind === 'worker' ? { capturedAt: entry?.noteAt } : status.checkpoint;
   const block = kind === 'worker' ? parseCheckpointBlock(packet) : null;
-  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, packet, checkpoint: savedCheckpoint, lock, now, rewindClient, previousBriefId, send, stageRewind: stageRewind && kind === 'steer', checkPrivacy, confirmRewind, note: block ? formatCheckpointBlock(block) : null });
+  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, nativeClear: hasNativeClear(from.provider), packet, checkpoint: savedCheckpoint, lock, now, rewindClient, previousBriefId, send, stageRewind: stageRewind && kind === 'steer', checkPrivacy, confirmRewind, note: block ? formatCheckpointBlock(block) : null });
   if (outcome.status !== 'rewound') {
     if (requireRefreshMode === 'rewind') {
       const error = new SwitchRefused(`Bound rewind route failed (${outcome.status}${outcome.error ? `: ${outcome.error}` : ''}). ${rewindRequired(resultBase.slot, kind === 'worker' ? from.id : null).message} The brief is kept.`);
@@ -2109,7 +2150,7 @@ async function unusedStandby(client, agent, entry) {
       (usage?.contextWindowUsedTokens ?? usage?.ContextWindowUsedTokens ?? 0) !== 0 || (entry?.contextTokens ?? 0) !== 0 ||
       entry?.freshCreation || readStagedSteerBrief(entry) || readCleanupAction(entry) || (action && action.phase !== 'done')) return false;
   try {
-    const page = await client.agents.ref(agent.id).timeline.refetch({ direction: 'tail', projection: 'conversation', limit: 1 });
+    const page = await client.agents.ref(agent.id).timeline.refetch({ direction: 'tail', limit: 1 });
     return Array.isArray(page?.entries) && page.entries.length === 0 && !page.staleCursor && !page.hasOlder && !page.hasNewer;
   } catch {
     return false;
@@ -2117,7 +2158,7 @@ async function unusedStandby(client, agent, entry) {
 }
 
 /** A standby replacement keeps the slot and role without taking authority. */
-async function freshNonActiveSteer({ client, discovery, status, expected, slot, apply, send, stageReplacement, beforeArchive, language,
+async function freshNonActiveSteer({ client, discovery, status, expected, slot, apply, send, stageReplacement, paseoCli, language,
   git, workerModel, lock, checkPrivacy, requireRefreshMode, promptOptions, replacement, tryRewind, rewindArgs, intent, confirmPreview }) {
   const holders = status.steers.filter((s) => s.slot === slot);
   if (!holders.length) throw new SwitchRefused(`No live Steer ${slot} to refresh for ${status.repo}; plan and apply one first`);
@@ -2190,7 +2231,7 @@ async function freshNonActiveSteer({ client, discovery, status, expected, slot, 
   });
   result.packetChars = result.packet.length;
   return finishFreshReplacement({
-    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, beforeArchive,
+    client, workspaceId: status.workspace.id, sourceId: from.id, result, send, stageReplacement, lock, checkPrivacy, paseoCli,
   });
 }
 

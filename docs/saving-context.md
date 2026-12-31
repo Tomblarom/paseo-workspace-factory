@@ -8,24 +8,35 @@ and pass a short summary with the path. Set worker priorities under
 
 ## Seeing usage
 
-Open **Usage** in the Factory workspace panel for reported context and account
-usage. Open **Activity** for recent workspace work. `/factory status` includes
+Open Paseo’s **Usage** for account usage. `/factory status` includes
 context figures for individual agents when Paseo supplies them.
 [Quota pools](configuration.md#quota-pools)
 
 ## Idle chats
 
-Under **Idle agents**, `compact-warm` can compact an eligible idle chat while
-its prompt cache is expected to be warm. A cold or large chat can receive a
-refresh recommendation. **Rewind “fresh” Codex chats in place** allows a
-same-tab rewind for eligible Codex chats.
+**Chats → Long idle chats** keeps chats as they are by default. It can also
+compact a chat before its prompt cache expires, or start it fresh once its
+work is saved. The choice applies to every provider. Factory skips a step that
+a provider does not support.
 
 ## Refreshing a chat
 
-Use **Reset Steer** from the steer pill or preview `/factory fresh`. A rewind
-keeps the existing agent and uses a user message as the cut point. With
-**Keep chat history** enabled, or when rewind is unavailable, the preview can
-offer a replacement and request confirmation to archive the outgoing tab.
-The replacement of an active steer advances the epoch. For a worker, use its
-composer pill to continue writing or open its saved chat, when available.
-[Steer menu and resume settings](configuration.md#steer-menu)
+**Reset** clears what the model remembers and continues from the saved work.
+**Chats → Keep chat history** is on by default:
+
+| Provider | Reset with history kept | Reset with the switch off |
+| --- | --- | --- |
+| Claude | Same tab. Factory sends Claude's own `/clear`, and your messages stay visible. | Same tab, messages stay visible |
+| Codex | New tab. The old chat moves to the archive. | Same tab, rewound. The messages are removed. |
+| Antigravity, Copilot | New tab. The old chat moves to the archive. | New tab. The old chat moves to the archive. |
+
+The confirmation names the effect before anything happens. A replacement of the
+active steer advances the epoch.
+[Chat settings](configuration.md#steer-menu)
+
+## Picking up a project
+
+Open **Factory** in the workspace. The page shows the saved task and next step.
+**Open chat** continues with the active steer. **Resume work** appears when a
+limit, crash or restart interrupted it. If every steer was archived,
+**Continue with new steer** creates one and gives it the saved work.

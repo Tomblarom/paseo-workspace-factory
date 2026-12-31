@@ -646,3 +646,12 @@ export function projectSteer(input: SteerProjectionInput): SteerProjection {
   }
   return finish("unknown", "Not enough data", "reload-or-open");
 }
+
+export function steerContextState({ large, warmth }: { large: boolean; warmth: string }) {
+  return large ? "large" : warmth === "warm" || warmth === "cooling" || warmth === "cold" ? warmth : "unknown";
+}
+
+export function handoverResetRule(row: { state: string; large: boolean; warmth: string }, empty = false): "keep" | "choose" | "reset" {
+  const context = steerContextState(row);
+  return empty || row.state === "resetted" || context === "warm" ? "keep" : context === "cooling" ? "choose" : "reset";
+}

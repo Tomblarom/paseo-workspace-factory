@@ -72,7 +72,7 @@ async function setup(useExisting) {
     const register = dashboard(page).getByRole('button', { name: 'Register workspace', exact: true });
     if (!useExisting || await register.isVisible()) {
       await register.click();
-      await label(page, 'Confirm registration').click();
+      await label(page, 'Register').click();
       await register.waitFor({ state: 'hidden' });
     }
     const workspaceId = new URL(page.url()).pathname.split('/').at(-1);
@@ -105,12 +105,7 @@ async function inspect(locale, theme, width, workspaceUrl) {
     await openWorkspace(page, workspaceUrl);
     await showFactory(page);
     for (const name of ['Usage', 'Activity', 'Diagnostics']) {
-      const disclosure = dashboard(page).getByRole('button', { name, exact: true });
-      if (await disclosure.getAttribute('aria-expanded') === 'true') await disclosure.click();
-      await disclosure.click();
-      assert.equal(await disclosure.getAttribute('aria-expanded'), 'true');
-      await disclosure.click();
-      assert.equal(await disclosure.getAttribute('aria-expanded'), 'false');
+      assert.equal(await dashboard(page).getByRole('button', { name, exact: true }).count(), 0);
     }
     const layout = await dashboard(page).evaluate((panel) => {
       const bounds = panel.getBoundingClientRect();
@@ -125,7 +120,7 @@ async function inspect(locale, theme, width, workspaceUrl) {
       return { overflow: panel.scrollWidth - panel.clientWidth, right: bounds.right, background, width: innerWidth };
     });
     assert.ok(layout.right <= layout.width + 1 && layout.overflow <= 1, JSON.stringify(layout));
-    console.log(`k ${locale} ${theme} ${width}px: 3 disclosures, panel within viewport, background ${layout.background}`);
+    console.log(`k ${locale} ${theme} ${width}px: dashboard within viewport, background ${layout.background}`);
     return layout.background;
   } finally {
     await page.close();

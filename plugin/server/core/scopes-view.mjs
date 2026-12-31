@@ -161,6 +161,7 @@ export function formatStatus(status, warnContextTokens) {
   const domain = status.domain ? ` · domain ${status.domain}` : '';
   const children = (status.domainChildren ?? []).length ? ` · domain of ${status.domainChildren.length} (${status.domainChildren.join(', ')})` : '';
   const lines = [`${status.repo} · workspace ${status.workspace?.id ?? '(none)'}${status.worktree ? ' (worktree)' : ''} · active Steer ${status.state?.activeSteer ?? '-'} (epoch ${status.state?.epoch ?? '-'})${domain}${children}`];
+  if (status.limitPolicy) lines.push(`  Limit policy: ${status.limitPolicy}`);
   if (status.state?.queuedSwitch) {
     const { to, waitingFor } = status.state.queuedSwitch;
     lines.push(`  Handoff to Steer ${to} queued, waiting for ${waitingFor ?? 'the final CHECKPOINT'}.`);
@@ -169,6 +170,7 @@ export function formatStatus(status, warnContextTokens) {
   const cp = status.checkpoint;
   if (cp?.task) {
     const stale = cp.adoptedFrom ? ` · historical checkpoint from scope ${cp.adoptedFrom.scopeId}` :
+      cp.carriedFrom ? ` · carried from epoch ${cp.carriedFrom.epoch ?? "?"}` :
       cp.epoch !== status.state?.epoch ? ` · from epoch ${cp.epoch}, older than the current one` : '';
     lines.push(`  checkpoint ${cp.updatedAt}${stale}`, `    task: ${cp.task}`);
     if (cp.next) lines.push(`    next: ${cp.next}`);
