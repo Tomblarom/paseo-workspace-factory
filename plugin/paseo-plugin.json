@@ -1,7 +1,7 @@
 {
   "id": "workspace-factory",
   "name": "Workspace Factory",
-  "description": "Keep coding work moving when an agent hits its usage limit. Another steer takes over the saved task and receives running workers’ reports.",
+  "description": "Keep coding work moving when an agent hits its usage limit. Another steer takes over the saved task and receives running workers’ reports. Pairs with ZeroSub for multiple accounts.",
   "icon": "assets/icon.png",
   "media": [
     "assets/hero.png",
