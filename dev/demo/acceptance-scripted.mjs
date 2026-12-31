@@ -337,11 +337,23 @@ async function replayAntigravityAdapter() {
   await eventually('The derived Antigravity adapter did not complete its primer', async () =>
     (await scope(repo)).checkpoint?.task === 'native-acp-checkpoint');
   const before = await scope(repo);
-  await send(gemini, 'QA: provider-limit antigravity');
-  await eventually('Antigravity warning + end_turn was not interpreted as a quota failure', async () => {
-    const saved = await entry(gemini);
-    return saved?.routeFailure?.kind === 'limit' && saved?.outcome === 'failed';
-  });
+  const marker = 'native-acp-worker-report';
+  const id = await startWorker(marker, 'hold', repo, gemini);
+  await running(id);
+  await setting(supervision, (values) => ({ ...values, paused: true }));
+  try {
+    await send(gemini, 'QA: provider-limit antigravity');
+    await eventually('Antigravity warning + end_turn was not interpreted as a quota failure', async () => {
+      const saved = await entry(gemini);
+      return saved?.routeFailure?.kind === 'limit' && saved?.outcome === 'failed';
+    });
+    release(marker);
+    await eventually('The attached result was not queued behind the hard limit', async () =>
+      (await worker(id))?.pendingWake);
+    assert.equal((await scope(repo)).state.epoch, before.state.epoch);
+  } finally {
+    await setting(supervision, (values) => ({ ...values, paused: false }));
+  }
   const result = await eventually('Antigravity replay did not hand off', async () => {
     const current = await scope(repo);
     return current.state.activeAgentId !== gemini && current;
@@ -350,7 +362,14 @@ async function replayAntigravityAdapter() {
   const items = (await logs(gemini)).items;
   assert.equal(items.filter(({ type }) => type === 'user_message').length, 2);
   assert.ok(items.some(({ type, text }) => type === 'assistant_message' && text.includes('RESOURCE_EXHAUSTED')));
-  return 'Paseo Antigravity adapter interpreted assistant warning with success-shaped end_turn as one failed turn and transferred control';
+  const successor = result.state.activeAgentId;
+  await done(successor);
+  const delivered = async () => (await logs(successor)).items.filter(({ type, text }) =>
+    type === 'user_message' && text.includes(marker));
+  await eventually('The successor did not receive the attached worker result', async () => (await delivered()).length > 0);
+  assert.equal((await delivered()).length, 1);
+  assert.equal((await worker(id))?.pendingWake ?? null, null);
+  return 'native Antigravity warning with end_turn transferred control once and delivered one queued worker result only to the successor';
 }
 
 async function resumeAfterQuotaReset() {
