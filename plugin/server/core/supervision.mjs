@@ -51,12 +51,13 @@ export function statusForEvent(event) {
 
 /**
  * A checkpoint with blockers needs the steer, even if the turn was interrupted.
+ * An explicit `done` still reports a result; its wake carries the blocker text.
  * Otherwise failed/canceled turns report interruption and a status-less
  * checkpoint reports completion.
  */
 export function turnEndEvent({ outcome = 'completed', hasCheckpoint = false, status = null, advisorRequest = false, hasBlockers = false } = {}) {
   if (outcome === 'completed' && advisorRequest) return 'advisor-request';
-  if (hasCheckpoint && hasBlockers) return status === 'partial' ? 'checkpoint-partial' : 'checkpoint-blocked';
+  if (hasCheckpoint && hasBlockers && status !== 'done') return status === 'partial' ? 'checkpoint-partial' : 'checkpoint-blocked';
   if (outcome === 'failed') return 'turn-failed';
   if (outcome === 'canceled') return 'turn-canceled';
   if (!hasCheckpoint) return 'turn-no-checkpoint';
@@ -125,6 +126,15 @@ export function workersReport(register) {
 /** Open entries (all but `done`) with task and state for status/resume/handoff. */
 export function openWorkers(register) {
   return workersReport(register).filter((entry) => !entry.retired && isOpenWorkerState(entry.state));
+}
+
+/**
+ * Keeps only what recognizes a handled request again; the text is no longer needed.
+ * @param {{ kind: string, queuedAt: string, pending?: boolean }} alert
+ * @param {string} deliveredAt
+ */
+export function closedAlert({ kind, queuedAt, pending }, deliveredAt) {
+  return { kind, queuedAt, ...(pending === undefined ? {} : { pending }), deliveredAt };
 }
 
 function hasPendingAlerts(entry) {
@@ -268,7 +278,7 @@ export function markWakeSent(entry, { at, clearPending = true, report = null, ta
   if (report?.alertId) {
     const alert = entry.alerts?.[report.alertId];
     return alert && !alert.deliveredAt
-      ? { ...next, alerts: { ...entry.alerts, [report.alertId]: { ...alert, deliveredAt: at } } }
+      ? { ...next, alerts: { ...entry.alerts, [report.alertId]: closedAlert(alert, at) } }
       : entry;
   }
   if (latest && !takeover) {

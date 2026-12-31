@@ -241,6 +241,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   });
   const workerPermissions = createWorkerPermissionHook(paseo, { lock: (name, action) => retryOnLockBusy(() => withLock(name, action)) });
   const removePermissionHook = server.addHook("agent.permission.before", (payload) => workerPermissions.before(payload));
+  const removePermissionAfter = server.addHook("agent.permission.after", (payload) => workerPermissions.after(payload));
   const removeTurnBefore = server.addHook("agent.turn.before", async (payload, context) => {
     await handleTurnBefore(payload, context, { getConfig: () => loader.loadEffectiveConfig() });
     notifySteerFeed();
@@ -340,6 +341,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   bootOnce();
   return () => {
     removePermissionHook();
+    removePermissionAfter();
     removeTurnBefore();
     removeTurnHook();
     removeCreateHook();

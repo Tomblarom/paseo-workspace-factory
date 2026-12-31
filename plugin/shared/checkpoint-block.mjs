@@ -37,7 +37,7 @@ function readFields(lines, start, end, { requireAll = false, fenced = false, can
     const item = bullet && name !== 'workers' && !FIELD_NAMES.has(name) &&
       (!canonical || (!blank && indent >= fieldIndent && indent > fieldBulletIndent)) &&
       (indent > fieldBulletIndent || !field || !optionalValue(fields[current]) || list.length ||
-        (current === 'blockers' && /^(domain|hub|steer|review)$/.test(name)));
+        (current === 'blockers' && /^(user|domain|hub|steer|review)$/.test(name)));
     if (item) {
       list.push(bullet[1]);
       lastField = i;

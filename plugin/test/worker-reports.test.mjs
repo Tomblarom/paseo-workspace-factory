@@ -252,7 +252,7 @@ for (const status of [null, "blocked", "partial", "done"]) {
   test(`a legacy user blocker wakes the steer (status ${status ?? "missing"})`, async () => {
     const world = makeWorld();
     const result = await workerTurn(world, checkpoint({ blockers: "user: Which purpose first?", status }));
-    const expected = status === "partial" ? "partial" : "blocked";
+    const expected = status === "partial" || status === "done" ? status : "blocked";
     assert.equal(result.action, "sent");
     assert.equal(result.state, expected);
     await flush(world, NOW + 60 * SEC);
@@ -260,8 +260,8 @@ for (const status of [null, "blocked", "partial", "done"]) {
     assert.match(world.sends[0][1], /Which purpose first/);
     assert.equal(entryOf(world).pendingWake, null);
     const open = openWorkers(world.workspace.metadata[WORKERS_KEY]);
-    assert.deepEqual(open.map(({ id, state }) => [id, state]), [[WORKER, expected]]);
-    assert.equal(workspaceWorkers({ openWorkers: open, workers: [] })[0].signal.label,
+    assert.deepEqual(open.map(({ id, state }) => [id, state]), status === "done" ? [] : [[WORKER, expected]]);
+    if (open.length) assert.equal(workspaceWorkers({ openWorkers: open, workers: [] })[0].signal.label,
       status === "partial" ? "Partial result" : "Blocked");
 
     await handleTurnBefore({ agent: { id: WORKER }, turnId: "t2" }, { paseo: client(world) }, { lock: deps(NOW).lock, now: () => at(NOW + 70 * SEC) });
@@ -382,6 +382,26 @@ test("Codex async questions wake the current steer even if the worker has alread
   assert.equal(world.sends[0][0], next.id);
   assert.match(world.sends[0][1], /Which output format/);
   assert.equal(entryOf(world).state, "done");
+});
+
+test("an approval answered before the wake goes out does not wake the steer, a denied question still does", async () => {
+  const world = makeWorld();
+  world.worker.status = "running";
+  const hook = permissionHook(world);
+  const worker = hookAgent(world.worker);
+  await hook.before({ agent: worker, request: approval });
+  await hook.after({ agent: worker, requestId: approval.id, resolution: { behavior: "allow" } });
+  await flush(world, NOW + 60 * SEC);
+  assert.equal(world.sends.length, 0);
+  const closed = entryOf(world).alerts[`permission:${approval.id}`];
+  assert.ok(closed.deliveredAt);
+  assert.equal(closed.text, undefined);
+  await hook.before({ agent: worker, request: asyncQuestion });
+  await hook.after({ agent: worker, requestId: asyncQuestion.id, resolution: { behavior: "deny" } });
+  await flush(world, NOW + 120 * SEC);
+  assert.equal(world.sends.length, 1);
+  assert.match(world.sends[0][1], /Which output format/);
+  assert.doesNotMatch(world.sends[0][1], /touch sample/);
 });
 
 test("a blocking Claude question is denied and a separate tool approval stays pending", async () => {

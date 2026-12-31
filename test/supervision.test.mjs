@@ -127,6 +127,8 @@ test('status follows CHECKPOINT and ADVISOR-REQUEST events only', () => {
 test('turnEndEvent maps outcomes, checkpoints and advisor requests', () => {
   assert.equal(turnEndEvent({ outcome: 'failed', hasCheckpoint: true, status: 'done' }), 'turn-failed');
   assert.equal(turnEndEvent({ outcome: 'canceled' }), 'turn-canceled');
+  assert.equal(turnEndEvent({ hasCheckpoint: true, status: 'done', hasBlockers: true }), 'checkpoint-done');
+  assert.equal(turnEndEvent({ hasCheckpoint: true, hasBlockers: true }), 'checkpoint-blocked');
   assert.equal(turnEndEvent({ hasCheckpoint: true, status: 'done', advisorRequest: true }), 'advisor-request');
   assert.equal(turnEndEvent({ hasCheckpoint: false }), 'turn-no-checkpoint');
   assert.equal(turnEndEvent({ hasCheckpoint: true, status: 'done' }), 'checkpoint-done');

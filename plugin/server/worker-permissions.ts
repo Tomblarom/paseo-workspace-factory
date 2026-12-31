@@ -4,7 +4,7 @@ import { factoryIdentity } from "../shared/auto-checkpoint.js";
 import { METADATA_KEY, readPaseoAgents, readPaseoWorkspaces } from "./core/paseo.mjs";
 import { listScopes, sameScopeId } from "./core/scope.mjs";
 import { continuedFromId, resolveFactoryLabels } from "./core/zerosub.mjs";
-import { readWorkers, updateWorkerEntry } from "./core/supervision.mjs";
+import { closedAlert, readWorkers, updateWorkerEntry } from "./core/supervision.mjs";
 
 type Permission = PluginHookPayload<"agent.permission.before">;
 type Agent = {
@@ -22,7 +22,7 @@ type Worker = {
   retired?: boolean;
   reportExcerpt?: string;
   alerts?: Record<string, {
-    kind: string; queuedAt: string; text: string; pending?: boolean; deliveredAt?: string;
+    kind: string; queuedAt: string; text?: string; pending?: boolean; deliveredAt?: string;
   }>;
 };
 type Metadata = Record<string, { epoch?: number; scope?: { id?: string } } | undefined>;
@@ -124,6 +124,13 @@ export function createWorkerPermissionHook(paseo: any, options: {
   const log = options.log ?? console.warn;
   const now = options.now ?? (() => new Date().toISOString());
 
+  async function scopeWorkspace(agent: Agent, scopeId: string): Promise<string | undefined> {
+    const local = agent.workspaceId && (await paseo.workspaces.ref(agent.workspaceId).refresh())?.metadata?.[METADATA_KEY];
+    return local?.scope?.id && sameScopeId(local.scope.id, scopeId)
+      ? agent.workspaceId!
+      : listScopes({ agents: await readPaseoAgents(paseo), workspaces: await readPaseoWorkspaces(paseo) }).find((scope: any) => sameScopeId(scope.id, scopeId))?.workspaceId;
+  }
+
   function persist(key: string) {
     const current = writes.get(key);
     if (current) return current;
@@ -133,10 +140,7 @@ export function createWorkerPermissionHook(paseo: any, options: {
       const { agent, request } = item;
       const identity = workerIdentity(agent);
       if (!identity) return;
-      const local = agent.workspaceId && (await paseo.workspaces.ref(agent.workspaceId).refresh())?.metadata?.[METADATA_KEY];
-      const workspaceId = local?.scope?.id && sameScopeId(local.scope.id, identity.scopeId)
-        ? agent.workspaceId
-        : listScopes({ agents: await readPaseoAgents(paseo), workspaces: await readPaseoWorkspaces(paseo) }).find((scope: any) => sameScopeId(scope.id, identity.scopeId))?.workspaceId;
+      const workspaceId = await scopeWorkspace(agent, identity.scopeId);
       if (!workspaceId || !await storeRequest(paseo, workspaceId, agent, request, { lock: options.lock, nowIso: now(), log })) {
         throw new Error("worker scope register unavailable");
       }
@@ -157,6 +161,31 @@ export function createWorkerPermissionHook(paseo: any, options: {
       }
     },
     forget(agentId: string) { opened.delete(agentId); },
+    /** An approval answered before the wake went out needs no steer. Questions are always delivered. */
+    async after({ agent, requestId }: PluginHookPayload<"agent.permission.after">): Promise<void> {
+      const worker = opened.get(agent.id);
+      const identity = worker && workerIdentity(worker);
+      if (!worker || !identity) return;
+      const key = JSON.stringify([agent.id, requestId]);
+      if (queued.get(key)?.request.kind === "question") return;
+      await writes.get(key);
+      queued.delete(key);
+      try {
+        const workspaceId = await scopeWorkspace(worker, identity.scopeId);
+        if (!workspaceId) return;
+        await updateWorker({
+          client: paseo, workspaceId, workerId: agent.id, lock: options.lock,
+          patch: (entry) => {
+            const id = `permission:${requestId}`;
+            const alert = entry?.alerts?.[id];
+            if (!alert || alert.deliveredAt || alert.kind === "question") return null;
+            return { alerts: { ...entry!.alerts, [id]: closedAlert(alert, now()) } };
+          },
+        });
+      } catch {
+        log(`[factory] Could not close permission ${requestId} for ${agent.id}; the steer is still notified.`);
+      }
+    },
     async retry() { await Promise.all([...queued.keys()].map(persist)); },
     async before({ agent, request }: Permission): Promise<PluginHookResult<"agent.permission.before">> {
       const lookup = (async () => {
