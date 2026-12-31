@@ -129,14 +129,18 @@ function fakePaseo(world) {
         },
         send: async (text) => { world.sent.push([id, text]); },
         timeline: {
-          refetch: async () => world.timeline?.(id) ?? ({
-            entries: [{
-              item: {
-                type: "assistant_message",
-                text: "Done.\n\n```text\nCHECKPOINT\ntask: From steer A\ntests: npm test\nblockers: none\nnext: Merge\n```",
-              },
-            }],
-          }),
+          refetch: async ({ projection } = {}) => {
+            // Paseo rejects any other value with a validation error.
+            assert.ok([undefined, "projected", "canonical"].includes(projection), `Invalid projection: ${projection}`);
+            return world.timeline?.(id) ?? {
+              entries: [{
+                item: {
+                  type: "assistant_message",
+                  text: "Done.\n\n```text\nCHECKPOINT\ntask: From steer A\ntests: npm test\nblockers: none\nnext: Merge\n```",
+                },
+              }],
+            };
+          },
         },
         waitForFinish: async () => {},
       }),

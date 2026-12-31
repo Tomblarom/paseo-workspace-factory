@@ -2140,7 +2140,7 @@ async function unusedStandby(client, agent, entry) {
       (usage?.contextWindowUsedTokens ?? usage?.ContextWindowUsedTokens ?? 0) !== 0 || (entry?.contextTokens ?? 0) !== 0 ||
       entry?.freshCreation || readStagedSteerBrief(entry) || readCleanupAction(entry) || (action && action.phase !== 'done')) return false;
   try {
-    const page = await client.agents.ref(agent.id).timeline.refetch({ direction: 'tail', projection: 'conversation', limit: 1 });
+    const page = await client.agents.ref(agent.id).timeline.refetch({ direction: 'tail', limit: 1 });
     return Array.isArray(page?.entries) && page.entries.length === 0 && !page.staleCursor && !page.hasOlder && !page.hasNewer;
   } catch {
     return false;
