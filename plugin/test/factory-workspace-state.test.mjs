@@ -111,7 +111,7 @@ test('workers merge live titles and runtime with registered tasks and requests',
   const workers = workspaceWorkers({
     openWorkers: [
       { id: 'named', task: 'Write CSV tests', state: 'running' },
-      { id: 'waiting', task: 'Choose a format', state: 'waiting-user' },
+      { id: 'waiting', task: 'Choose a format', state: 'blocked' },
     ],
     workers: [
       { id: 'named', title: 'CSV tests', status: 'running' },
@@ -121,9 +121,9 @@ test('workers merge live titles and runtime with registered tasks and requests',
   }, new Set(['permission']));
   assert.deepEqual(workers.map(({ id, title, task, signal, permissionNeeded }) => [id, title, task, signal?.label, permissionNeeded]), [
     ['named', 'CSV tests', 'Write CSV tests', 'Working', false],
-    ['permission', 'Download endpoint', undefined, 'Waiting for you', true],
+    ['permission', 'Download endpoint', undefined, 'Permission requested', true],
     ['done', 'Permissions', undefined, 'Done', false],
-    ['waiting', 'Choose a format', undefined, 'Waiting for you', false],
+    ['waiting', 'Choose a format', undefined, 'Blocked', false],
   ]);
 });
 

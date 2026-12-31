@@ -190,7 +190,7 @@ export function steerAttention(row: SteerPillRow): { kind: SteerAttention; detai
 const workerStates = {
   running: { label: "Working", icon: "Activity", tone: "statusSuccess" },
   blocked: { label: "Blocked", icon: "CircleAlert", tone: "statusWarning" },
-  "waiting-user": { label: "Waiting for you", icon: "MessageCircleQuestion", tone: "statusWarning" },
+  permission: { label: "Permission requested", icon: "ShieldAlert", tone: "statusWarning" },
   partial: { label: "Partial result", icon: "CircleDashed", tone: "statusWarning" },
   interrupted: { label: "Interrupted", icon: "CircleAlert", tone: "statusWarning" },
   stale: { label: "Taking longer", icon: "Clock", tone: "statusWarning" },
@@ -218,7 +218,7 @@ export function workspaceWorkers(status: WorkspaceStatus | undefined, permission
     const supervised = label(assignment?.state) ?? label(worker?.supervisedState);
     const runtime = label(worker?.status);
     const permissionNeeded = permissions.has(id);
-    const state = permissionNeeded ? "waiting-user" : runtime === "running" && supervised !== "stale"
+    const state = permissionNeeded ? "permission" : runtime === "running" && supervised !== "stale"
       ? "running" : supervised ?? runtime;
     return {
       id, title, task: title === task ? undefined : task, state, permissionNeeded,

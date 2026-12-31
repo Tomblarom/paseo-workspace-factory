@@ -33,6 +33,15 @@ after a restart or a lost response. The boot check and supervision hooks recover
 interrupted turns and deferred reports. The drain marker and supervision pause
 defer automation while retaining the queued work.
 
+The permission hook denies worker questions before Paseo publishes them. The
+worker register keeps the question and its options by request ID until the
+active steer receives the wake. Other approvals stay pending in Paseo and wake
+the steer with the request details. At startup Factory also checks already
+pending requests. It uses Paseo's permission response API to deny pending worker
+questions and includes the pending state in the wake if denial is unavailable.
+If Factory cannot determine the role within the hook deadline, Paseo keeps the
+request and Factory checks it again during supervision.
+
 ## Routing and usage
 
 Factory host settings store profile references, steer, advisor and worker

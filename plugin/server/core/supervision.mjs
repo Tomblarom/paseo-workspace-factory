@@ -10,8 +10,8 @@ import { QUOTA_DEFAULTS, allAccountsExhausted, earliestFamilyReset, earliestRese
 import { withLock, workspaceLockName } from './lock.mjs';
 
 export const WORKERS_KEY = `${METADATA_KEY}.workers`;
-const WORKER_STATES = ['running', 'done', 'partial', 'blocked', 'waiting-user', 'interrupted', 'stale'];
-const WORKER_EVENTS = ['created', 'adopted', 'checkpoint-done', 'checkpoint-none', 'checkpoint-partial', 'checkpoint-blocked', 'checkpoint-user', 'advisor-request', 'turn-no-checkpoint', 'turn-failed', 'turn-canceled', 'restart-daemon', 'restart-planned', 'stale', 'reassigned', 'archived'];
+const WORKER_STATES = ['running', 'done', 'partial', 'blocked', 'interrupted', 'stale'];
+const WORKER_EVENTS = ['created', 'adopted', 'checkpoint-done', 'checkpoint-none', 'checkpoint-partial', 'checkpoint-blocked', 'advisor-request', 'turn-no-checkpoint', 'turn-failed', 'turn-canceled', 'restart-daemon', 'restart-planned', 'stale', 'reassigned', 'archived'];
 export const TASK_MAX = 300;
 export const REPORT_MAX = 2000;
 const WORKERS_MAX = 100;
@@ -25,7 +25,6 @@ const TRANSITIONS = {
   'checkpoint-none': 'done',
   'checkpoint-partial': 'partial',
   'checkpoint-blocked': 'blocked',
-  'checkpoint-user': 'waiting-user',
   'advisor-request': 'blocked',
   'turn-no-checkpoint': 'partial',
   'turn-failed': 'interrupted',
@@ -46,23 +45,21 @@ export function nextWorkerState(state, event) {
 export function statusForEvent(event) {
   if (event === 'checkpoint-done' || event === 'checkpoint-none') return 'done';
   if (event === 'checkpoint-partial') return 'partial';
-  if (event === 'checkpoint-blocked' || event === 'checkpoint-user' || event === 'advisor-request') return 'blocked';
+  if (event === 'checkpoint-blocked' || event === 'advisor-request') return 'blocked';
   return null;
 }
 
 /**
- * Maps a turn end to a register event. Failed/canceled turns are `interrupted`
- * even with a CHECKPOINT; an ADVISOR-REQUEST wins over the block; a CHECKPOINT
- * without a status line counts as done. `status` is the parsed `- status:` value or null.
- * `waitsForUser` (only `user:` blockers) is a pause in a conversation, not a
- * result; an explicit `status: done` still reports one.
+ * A checkpoint with blockers needs the steer, even if the turn was interrupted.
+ * Otherwise failed/canceled turns report interruption and a status-less
+ * checkpoint reports completion.
  */
-export function turnEndEvent({ outcome = 'completed', hasCheckpoint = false, status = null, advisorRequest = false, waitsForUser = false } = {}) {
+export function turnEndEvent({ outcome = 'completed', hasCheckpoint = false, status = null, advisorRequest = false, hasBlockers = false } = {}) {
+  if (outcome === 'completed' && advisorRequest) return 'advisor-request';
+  if (hasCheckpoint && hasBlockers) return status === 'partial' ? 'checkpoint-partial' : 'checkpoint-blocked';
   if (outcome === 'failed') return 'turn-failed';
   if (outcome === 'canceled') return 'turn-canceled';
-  if (advisorRequest) return 'advisor-request';
   if (!hasCheckpoint) return 'turn-no-checkpoint';
-  if (waitsForUser && status !== 'done') return 'checkpoint-user';
   if (status === 'partial') return 'checkpoint-partial';
   if (status === 'blocked') return 'checkpoint-blocked';
   return status === null || status === undefined ? 'checkpoint-none' : 'checkpoint-done';
@@ -130,14 +127,16 @@ export function openWorkers(register) {
   return workersReport(register).filter((entry) => !entry.retired && isOpenWorkerState(entry.state));
 }
 
-/**
- * Bounded register: oldest `done` entries go first, then the oldest entries
- * overall. Deterministic (startedAt, then id); returns a new map.
- */
+function hasPendingAlerts(entry) {
+  return Object.values(entry?.alerts ?? {}).some((alert) => !alert.deliveredAt);
+}
+
+/** Prunes the oldest completed entries first and keeps every undelivered alert. */
 export function pruneWorkers(register, max = WORKERS_MAX) {
   const ids = Object.keys(register ?? {});
   if (ids.length <= max) return { ...(register ?? {}) };
   const byAge = ids
+    .filter((id) => !hasPendingAlerts(register[id]))
     .map((id) => ({ id, at: register[id]?.startedAt ?? '' }))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)) || a.id.localeCompare(b.id));
   const drop = new Set();
@@ -164,7 +163,7 @@ export function applyWorkerEvent(register, workerId, event, details = {}) {
   const next = { ...(register ?? {}) };
   if (event === 'archived') {
     const current = next[workerId];
-    if (details.retainReport && current?.reportExcerpt) next[workerId] = { ...current, retired: true, pendingWake: null };
+    if ((details.retainReport && current?.reportExcerpt) || hasPendingAlerts(current)) next[workerId] = { ...current, retired: true, pendingWake: null };
     else delete next[workerId];
     return next;
   }
@@ -251,16 +250,27 @@ export function queuePendingWake(entry, { state, queuedAt, ...report }) {
 
 /** Pending batched wakes, sorted by worker id. */
 export function collectPendingWakes(register) {
-  return workersReport(register)
-    .filter((entry) => !entry.retired && entry.pendingWake && typeof entry.pendingWake === 'object')
-    .map((entry) => ({ ...entry.pendingWake, workerId: entry.id, state: entry.pendingWake.state ?? entry.state,
-      queuedAt: entry.pendingWake.queuedAt ?? null }));
+  return workersReport(register).flatMap((entry) => {
+    const wake = entry.pendingWake;
+    const alerts = Object.entries(entry.alerts ?? {}).flatMap(([alertId, alert]) => alert.deliveredAt ? [] :
+      [{ workerId: entry.id, state: 'blocked', queuedAt: alert.queuedAt, alertId }]);
+    if (!entry.retired && wake && typeof wake === 'object') {
+      alerts.push({ ...wake, workerId: entry.id, state: wake.state ?? entry.state, queuedAt: wake.queuedAt ?? null });
+    }
+    return alerts;
+  });
 }
 
 /** Marks a wake as sent (sets lastWakeAt, clears the pending event by default). */
 export function markWakeSent(entry, { at, clearPending = true, report = null, takeover = false } = {}) {
   const latest = !entry.lastWakeAt || entry.lastWakeAt <= at;
   const next = { ...entry, lastWakeAt: latest ? at : entry.lastWakeAt, pendingWake: clearPending ? null : entry.pendingWake };
+  if (report?.alertId) {
+    const alert = entry.alerts?.[report.alertId];
+    return alert && !alert.deliveredAt
+      ? { ...next, alerts: { ...entry.alerts, [report.alertId]: { ...alert, deliveredAt: at } } }
+      : entry;
+  }
   if (latest && !takeover) {
     next.wakeNeedsAnswer = report?.state !== 'overdue' && !report?.missingCheckpoint &&
       !(report?.turnId && entry.followUpAt && entry.lastFinishedTurnId !== report.turnId);
@@ -292,8 +302,9 @@ export function shouldMarkStale({ entry, nowMs, lastActiveMs, staleMinutes = SUP
 /** Protects workers whose result or checkpoint still needs attention. Accepts a state or a register entry. */
 export function isCleanupProtected(stateOrEntry) {
   if (stateOrEntry?.retired) return false;
+  if (hasPendingAlerts(stateOrEntry)) return true;
   const state = typeof stateOrEntry === 'string' ? stateOrEntry : stateOrEntry?.state;
-  return state === 'running' || state === 'blocked' || state === 'waiting-user' || state === 'interrupted' ||
+  return state === 'running' || state === 'blocked' || state === 'interrupted' ||
     (state === 'partial' && stateOrEntry?.status === null);
 }
 
@@ -440,7 +451,7 @@ export function archiveSuggestions(steers, workers, { activeSlot, checkpoint, ep
   const complete = !checkpointIsStale(checkpoint, epoch) && checkpointNextStep(checkpoint) === 'done';
   return [
     ...steers.filter((agent) => complete && agent.labels?.[LABEL.slot] !== activeSlot && oldClosed(agent)),
-    ...workers.filter((agent) => register[agent.id]?.state === 'done' && !register[agent.id]?.pendingWake && oldClosed(agent)),
+    ...workers.filter((agent) => register[agent.id]?.state === 'done' && !register[agent.id]?.pendingWake && !hasPendingAlerts(register[agent.id]) && oldClosed(agent)),
   ].map((agent) => agent.id).sort();
 }
 
@@ -460,8 +471,21 @@ export const CHECKPOINT_NEXT_TEXT = {
 /** Wake text from the design; null without events (nothing to say). */
 export function formatWakeMessage({ events, metadata = null, workerNames = {}, maxAutoResumes = 2 } = {}) {
   if (!events?.length) return null;
-  const lines = events.map(({ workerId, state, missingCheckpoint }) => {
+  const lines = events.map(({ workerId, state, missingCheckpoint, alertId, blockers }) => {
     const worker = metadata?.[WORKERS_KEY]?.[workerId];
+    if (alertId) {
+      const alert = worker?.alerts?.[alertId];
+      if (!alert) return '';
+      const subject = alert.kind === 'legacy-blocker' ? 'Unresolved worker blocker' :
+        alert.kind === 'question' ? (alert.pending ? 'Worker question still pending in Paseo' : 'Worker question redirected to the steer') :
+          'Worker approval pending in Paseo';
+      const request = alert.requestId ? `, request ${alert.requestId}` : '';
+      const questions = (alert.questions ?? []).flatMap(({ text, options }) => [
+        text, ...options.map(({ label, description }) => description ? `- ${label}: ${description}` : `- ${label}`),
+      ]);
+      const detail = [...(alert.text ? [alert.text] : []), ...questions].join('\n');
+      return `[factory] ${subject} (agent ${workerId}${request}).\n${detail.split('\n').map((line) => `> ${line}`).join('\n')}`;
+    }
     const name = clipTask(workerNames[workerId]).slice(0, 100) || 'Worker';
     const task = clipTask(worker?.task).slice(0, 120);
     const subject = task && task !== name ? `${name} (${task})` : name;
@@ -477,8 +501,9 @@ export function formatWakeMessage({ events, metadata = null, workerNames = {}, m
     else if (state === 'interrupted') followup = ' Check whether the worker can continue.';
     else if (state === 'blocked' || state === 'partial') followup = ' Review the checkpoint.';
     else if (state === 'stale') followup = ' Check worker progress.';
-    return `[factory] ${subject}: ${stateText}.${followup}${metadata && !task ? ' Assignment missing.' : ''}`;
-  });
+    const detail = blockers ? `\n> ${blockers}` : '';
+    return `[factory] ${subject}: ${stateText}.${followup}${metadata && !task ? ' Assignment missing.' : ''}${detail}`;
+  }).filter(Boolean);
   const checkpoint = metadata?.[CHECKPOINT_KEY];
   const step = checkpointIsStale(checkpoint, metadata?.[METADATA_KEY]?.epoch) ? null : checkpointNextStep(checkpoint);
   if (step === 'missing' || step === 'user') lines.push(`${CHECKPOINT_NEXT_TEXT.en[step]}.`);

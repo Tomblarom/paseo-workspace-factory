@@ -23,6 +23,7 @@ import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyAdm
 import { managedSteerRouteCandidate, noSuitableSteerPolicy, readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type ManagedCreation, type RoutingSnapshot } from "./steer-routing.js";
 import { hasActiveAgentWork } from "./agent-context.js";
 import { activeWorkerTurn, canMarkWorkerStale, filterStaleWorkerEvents, isExplicitScopeWorker, workerHasBackgroundWork, type WakeEvent } from "./worker-wakes.js";
+import { migrateWaitingWorkers, recoverWorkerPermissions } from "./worker-permissions.js";
 import { retryWorkerHandover } from "./core/workers.mjs";
 import * as paseoCore from "./core/paseo.mjs";
 import * as scopeCore from "./core/scope.mjs";
@@ -77,7 +78,6 @@ const {
 const { AGENTS_KEY, updateAgentEntry } = AS;
 const { QUOTA_DEFAULTS, accountForAgent, liveAgentPool } = Q;
 import { factoryIdentity, isStaleOpenTurn, liveOpenTurnOf } from "../shared/auto-checkpoint.js";
-import { waitsOnlyForUser } from "../shared/checkpoint-block.mjs";
 import { NATIVE_REPORT_GRACE_MS, findNativeReports } from "./native-reports.js";
 import {
   findZerosubSwitch,
@@ -535,6 +535,7 @@ interface ScopeWakeInput {
   state?: any;
   zerosubNote?: string | null;
   zerosub?: ZerosubSource["zerosub"];
+  alertsOnly?: boolean;
 }
 
 /**
@@ -549,11 +550,11 @@ async function skipNativeReports(
 ): Promise<{ events: WakeEvent[]; held: boolean }> {
   const { nowMs } = stampsOf(deps);
   const isRecent = (stamp: unknown) => nowMs - Date.parse(String(stamp ?? "")) < NATIVE_REPORT_GRACE_MS;
-  const reports = await findNativeReports(paseo, target.id, events.filter((event) => event.state !== "overdue"));
+  const reports = await findNativeReports(paseo, target.id, events.filter((event) => !event.alertId && event.state !== "overdue"));
   const remaining: WakeEvent[] = [];
   let held = false;
   for (const event of events) {
-    if (event.state === "overdue") {
+    if (event.alertId || event.state === "overdue") {
       remaining.push(event);
       continue;
     }
@@ -607,8 +608,8 @@ async function deliverScopeWake(paseo: any, args: ScopeWakeInput, deps: Supervis
     return batch.events;
   });
   const pendingEvents: WakeEvent[] = args.events ?? collectPendingWakes(register);
-  const available = pendingEvents.filter((event) => !heldEvents.some((held) =>
-    held.workerId === event.workerId && held.state === event.state &&
+  const available = pendingEvents.filter((event) => (!args.alertsOnly || event.alertId) && !heldEvents.some((held) =>
+    held.workerId === event.workerId && held.state === event.state && held.alertId === event.alertId &&
     (held.queuedAt == null || event.queuedAt == null || held.queuedAt === event.queuedAt)));
   let events = await filterStaleWorkerEvents<WakeEvent>(paseo, freshMeta, available, stampsOf(deps).nowMs);
   if (!events.length) return { sent: false, reason: pendingEvents.length && !available.length ? "held-receipts" : "no-events" };
@@ -833,7 +834,7 @@ export function recordWorkerTurn(
   const agentEntry = asRecord(asRecord(metadata[AGENTS_KEY])?.[agent.id]);
   const event = turnEndEvent({
     outcome: turn.outcome, hasCheckpoint: checkpoint !== null, status: checkpoint?.status,
-    advisorRequest: hasAdvisorRequest(answer), waitsForUser: waitsOnlyForUser(answer),
+    advisorRequest: hasAdvisorRequest(answer), hasBlockers: Boolean(checkpoint?.blockers?.length),
   });
   const digest = workerReportDigest({ event, checkpoint, answer, error: turn.error, turnId });
   const wasReportedDone = current?.lastReportedState === "done" || (current?.state === "done" && current?.lastWakeAt);
@@ -897,6 +898,7 @@ export function recordWorkerTurn(
   if (!identicalPending) {
     entry.pendingWake = queuePendingWake(entry, { state: newState, queuedAt: nowIso, digest, turnId,
       ...(missingCheckpoint ? { missingCheckpoint: true } : {}),
+      ...(checkpoint?.blockers?.length ? { blockers: checkpoint.blockers.join("; ").slice(0, S.REPORT_MAX) } : {}),
     }).pendingWake;
   }
   return plan.action === "immediate" ? done("queued", undefined, true)
@@ -972,7 +974,7 @@ function retryableDelivery(entry: unknown, meta: Record<string, unknown>, allowB
   const effect = readEffectReceipt(meta, action);
   if (effect || action.phase === "sent" || action.kind === "fresh-delivery") return action;
   const pending = pendingSteerDelivery(entry);
-  return pending && (allowBatches || !pending.batch) ? pending : null;
+  return pending && (allowBatches || !pending.batch || pending.batch.events.some((event) => event.alertId)) ? pending : null;
 }
 
 export async function retryPendingWakeBrief(
@@ -1058,21 +1060,20 @@ export async function flushScope(
   if (retry.reason !== "none" && retry.reason !== "no-wsf" && retry.reason !== "target-gone" && retry.reason !== "epoch-moved") {
     return { flushed: false, reason: retry.reason ?? "brief-pending", detail: retry.detail, target: retry.target ?? null, events: retry.events };
   }
-  if (!settings?.enabled) return { flushed: false, reason: "disabled" };
   const register = readWorkers(await refreshWorkspaceMeta(paseo, scope.workspaceId));
-  const pending = collectPendingWakes(register);
+  const pending: WakeEvent[] = collectPendingWakes(register).filter((event: WakeEvent) => settings?.enabled || event.alertId);
   if (!pending.length) return { flushed: false, reason: "none" };
   if (!isBatchDue({
     nowMs,
     lastWakeAt: scopeLastWakeAt(register),
-    batchMinutes: settings.batchMinutes,
-    wakeDebounceSeconds: settings.wakeDebounceSeconds,
+    batchMinutes: settings?.batchMinutes,
+    wakeDebounceSeconds: settings?.wakeDebounceSeconds,
   })) {
     return { flushed: false, reason: "window" };
   }
   const sent = await sendScopeWake(
     paseo,
-    { scope, state: deps.state },
+    { scope, state: deps.state, alertsOnly: !settings?.enabled },
     deps,
   );
   if (sent.reason === "native-reported") return { flushed: false, reason: "none" };
@@ -1085,8 +1086,17 @@ export async function flushAllScopes(paseo: any, deps: SuperviseDeps & { state?:
   if (!settings?.enabled && !deps.delivery) return [];
   const paseoState = deps.state ?? ((await readPaseoState(paseo)) as any);
   const out: FlushResult[] = [];
+  const alerts = { lock: lockOf(deps), nowIso: stampsOf(deps).nowIso, log: logOf(deps) };
+  const hasPermissions = paseoState.agents.some((agent: any) => agent.pendingPermissions?.length);
   for (const scope of listScopes(paseoState)) {
-    const meta = scope.workspace?.metadata;
+    let meta = scope.workspace?.metadata;
+    try {
+      const migrated = await migrateWaitingWorkers(paseo, scope.workspaceId, meta, alerts);
+      const recovered = hasPermissions && await recoverWorkerPermissions(paseo, scope, paseoState.agents, meta, alerts);
+      if (migrated || recovered) meta = await refreshWorkspaceMeta(paseo, scope.workspaceId);
+    } catch (error) {
+      logOf(deps)(`[factory] supervise: permission recovery for ${scope.id} failed (${error instanceof Error ? error.message : String(error)})`);
+    }
     const assignment = meta?.[ASSIGNMENT_KEY];
     if (assignment?.reportActionId && !assignment.reportedAt) {
       try {
@@ -1109,7 +1119,7 @@ export async function flushAllScopes(paseo: any, deps: SuperviseDeps & { state?:
       }
     }
     const hasBrief = Object.values(meta?.[AGENTS_KEY] ?? {}).some((entry) => retryableDelivery(entry, meta, settings?.enabled === true));
-    if (!hasBrief && !meta?.[METADATA_KEY]?.workerHandover && !meta?.[METADATA_KEY]?.queuedSwitch && !(settings?.enabled && collectPendingWakes(readWorkers(meta)).length)) continue;
+    if (!hasBrief && !meta?.[METADATA_KEY]?.workerHandover && !meta?.[METADATA_KEY]?.queuedSwitch && !collectPendingWakes(readWorkers(meta)).some((event: WakeEvent) => settings?.enabled || event.alertId)) continue;
     try {
       const result = await flushScope(paseo, scope, { ...deps, settings, state: paseoState });
       out.push(result);
@@ -1143,15 +1153,24 @@ export async function runBootFinished(
   marks: { agentId?: unknown; scopeId?: unknown }[] | null,
   deps: SuperviseDeps & { state?: any },
 ): Promise<BootFinishedResult> {
-  markBootCheckDone();
   const settings = await resolveSettings(deps);
+  const log = logOf(deps);
+  const paseoState = deps.state ?? ((await readPaseoState(paseo)) as any);
+  const scopes = listScopes(paseoState);
+  const alerts = { lock: lockOf(deps), nowIso: stampsOf(deps).nowIso, log };
+  for (const scope of scopes) {
+    try {
+      await migrateWaitingWorkers(paseo, scope.workspaceId, scope.workspace?.metadata, alerts);
+      await recoverWorkerPermissions(paseo, scope, paseoState.agents, scope.workspace?.metadata, alerts);
+    } catch {
+      log(`[factory] supervise: worker permission recovery failed for ${scope.id}`);
+    }
+  }
+  markBootCheckDone();
   if (!settings?.enabled) {
     if (deps.delivery) await flushAllScopes(paseo, { ...deps, settings });
     return { ok: true, action: "disabled", marked: [], wakes: [] };
   }
-  const log = logOf(deps);
-  const paseoState = deps.state ?? ((await readPaseoState(paseo)) as any);
-  const scopes = listScopes(paseoState);
   const marked: string[] = [];
   for (const mark of marks ?? []) {
     try {
@@ -1177,6 +1196,7 @@ export async function runBootFinished(
         continue;
       }
       const wsf = wsfOf(meta);
+      if (register[agentId]?.alerts?.["legacy-blocker"]?.queuedAt === alerts.nowIso && register[agentId]?.state === "blocked") continue;
       if (!register[agentId] && identity?.role === "worker") {
         const agentState = asRecord(meta[AGENTS_KEY]) ?? {};
         await backfillWorker(paseo, scope, agent, wsf, asRecord(agentState[agentId]), deps);
@@ -1253,7 +1273,8 @@ export async function runBootFinished(
         }
       }
       const register = readWorkers(bootMeta);
-      const pendingByWorker = new Map<string, WakeEvent>(collectPendingWakes(register).map((event: WakeEvent) => [event.workerId, event]));
+      const pending: WakeEvent[] = collectPendingWakes(register);
+      const pendingByWorker = new Map(pending.filter((event) => !event.alertId).map((event) => [event.workerId, event]));
       const events = workersReport(register)
         .filter((entry: any) => !entry.retired && entry.state === "interrupted" &&
           (pendingByWorker.has(entry.id) || marked.includes(entry.id) || entry.lastReportedState !== "interrupted"))
@@ -1261,9 +1282,11 @@ export async function runBootFinished(
           const pending = pendingByWorker.get(entry.id);
           return pending?.state === "interrupted" ? pending : { workerId: entry.id, state: "interrupted" };
         });
+      events.push(...pending.filter((event) => event.alertId));
       if (!events.length) continue;
       if (quiet) {
         for (const event of events) {
+          if (event.alertId) continue;
           const current = register[event.workerId];
           if (current) await queueWake(paseo, scope.workspaceId, event.workerId, current, event.state, deps);
         }
@@ -1274,6 +1297,7 @@ export async function runBootFinished(
       if (!sent.sent && (["wait-reset", "wait-quota", "target-busy", "paused"].includes(sent.reason ?? "") ||
           await deps.delivery?.isFactoryPaused?.())) {
         for (const event of events) {
+          if (event.alertId) continue;
           const current = register[event.workerId];
           if (current && current.pendingWake?.state !== event.state) {
             await queueWake(paseo, scope.workspaceId, event.workerId, current, event.state, deps);
@@ -2136,6 +2160,7 @@ export async function watchdogScan(paseo: any, deps: SuperviseDeps & { state?: a
 interface SupervisionTimerDeps {
   paseo: any;
   ensureBoot?: () => void;
+  retryPermissionWrites?: () => Promise<void>;
   getSettings: () => Promise<SupervisionSettings | null>;
   getConfig?: () => Promise<any>;
   getZerosub?: SuperviseDeps["getZerosub"];
@@ -2154,6 +2179,7 @@ interface SupervisionTimerDeps {
 export function startSupervisionTimer({
   paseo,
   ensureBoot,
+  retryPermissionWrites,
   getSettings,
   intervalMs = 10_000,
   lock,
@@ -2173,6 +2199,7 @@ export function startSupervisionTimer({
     if (!isBootCheckDone()) ensureBoot?.();
     void (async () => {
       try {
+        void retryPermissionWrites?.();
         const settings = await getSettings();
         if (await delivery?.isFactoryPaused?.() || (!settings?.enabled && !delivery)) return;
         const nowMs = Date.now();

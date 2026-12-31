@@ -44,6 +44,8 @@ export interface WakeEvent {
   turnId?: string | null;
   digest?: string;
   missingCheckpoint?: boolean;
+  alertId?: string;
+  blockers?: string;
 }
 
 const FOLLOW_UP_DEBOUNCE_MS = 2_000;
@@ -54,8 +56,12 @@ export async function filterStaleWorkerEvents<T extends WakeEvent>(
 ): Promise<T[]> {
   const workers: Record<string, any> = readWorkers(metadata);
   const scopeId = metadata?.[METADATA_KEY]?.scope?.id ?? null;
-  const eligible = await Promise.all(events.map(async ({ workerId, state, queuedAt, turnId, digest, missingCheckpoint }) => {
+  const eligible = await Promise.all(events.map(async ({ workerId, state, queuedAt, turnId, digest, missingCheckpoint, alertId }) => {
     const worker = workers[workerId];
+    if (alertId) {
+      const alert = worker?.alerts?.[alertId];
+      return Boolean(alert && !alert.deliveredAt && alert.queuedAt === queuedAt);
+    }
     if (!worker || worker.retired || (state === "stale" && worker.state !== "stale")) return false;
     if (missingCheckpoint && worker.missingCheckpointReminded) return false;
     if (digest && (worker.pendingWake?.digest !== digest || worker.pendingWake?.queuedAt !== queuedAt ||

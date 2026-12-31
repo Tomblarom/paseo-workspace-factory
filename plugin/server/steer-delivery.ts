@@ -358,7 +358,7 @@ async function moveSourcesValid(paseo: any, action: any, input: DeliveryInput): 
   if (batch.takeover) return true;
   return batch.events.every((event: WakeEvent) => {
     const wake = source[WORKERS_KEY]?.[event.workerId]?.pendingWake;
-    return !!event.queuedAt && wake?.state === event.state && wake.queuedAt === event.queuedAt;
+    return !!event.alertId || !!event.queuedAt && wake?.state === event.state && wake.queuedAt === event.queuedAt;
   }) && await staleBatchStillValid(paseo, batch);
 }
 
@@ -1029,7 +1029,12 @@ ${pending.note}` : brief;
           await markWorker({
             client: paseo, workspaceId: batch.workspaceId, workerId: event.workerId, lock,
             patch: (worker, source) => {
-              if (!worker || (batch.epoch !== null && batch.epoch !== scopeState(source)?.epoch)) return null;
+              if (!worker) return null;
+              if (event.alertId) {
+                if (worker.alerts?.[event.alertId]?.deliveredAt || !worker.alerts?.[event.alertId]) return null;
+                return markSent(worker, { at, clearPending: false, report: event });
+              }
+              if (batch.epoch !== null && batch.epoch !== scopeState(source)?.epoch) return null;
               const queued = worker.pendingWake;
               const superseded = queued && (queued.state !== event.state ||
                 (event.queuedAt !== undefined ? queued.queuedAt !== event.queuedAt : Date.parse(queued.queuedAt) > Date.parse(pending.queuedAt)) ||
@@ -1192,7 +1197,7 @@ export async function deliverSteer(
     let batch = input.batch;
     if (batch && !(existing?.phase === "reserved" && (existing.accountMove || isAutomaticActivation(existing)))) {
       const source = (await paseo.workspaces.ref(batch.workspaceId).refresh())?.metadata ?? {};
-      batch = { ...batch, events: batch.events.map((event) => event.digest ? event
+      batch = { ...batch, events: batch.events.map((event) => event.digest || event.alertId ? event
         : { ...event, queuedAt: source[WORKERS_KEY]?.[event.workerId]?.pendingWake?.queuedAt ?? null }) };
     }
     const pending: any = newSteerAction({ id: input.actionId, epoch: scope.epoch,
@@ -1294,6 +1299,7 @@ export async function deliverSteer(
   try {
     if (batch && !batch.takeover && !pending.accountMove && !isAutomaticActivation(pending)) {
       for (const event of batch.events) {
+        if (event.alertId) continue;
         await markWorker({
           client: paseo, workspaceId: batch.workspaceId, workerId: event.workerId, lock,
           patch: (worker, source) =>
@@ -1304,7 +1310,7 @@ export async function deliverSteer(
     }
     if (batch && !pending.accountMove && !isAutomaticActivation(pending)) {
       const source = (await paseo.workspaces.ref(batch.workspaceId).refresh())?.metadata ?? {};
-      pending.batch = { ...batch, events: batch.events.map((event) => event.digest ? event
+      pending.batch = { ...batch, events: batch.events.map((event) => event.digest || event.alertId ? event
         : { ...event, queuedAt: source[WORKERS_KEY]?.[event.workerId]?.pendingWake?.queuedAt ?? null }) };
       if (!await replacePending(paseo, input, lock, pending, { action: pending })) return deferred("Steer state changed while recording worker events.");
     }

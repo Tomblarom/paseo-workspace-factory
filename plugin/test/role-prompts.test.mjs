@@ -159,8 +159,8 @@ test('the installed steer prompt keeps checkpoint and brief pointers in durable 
 });
 
 test('steer and advisor texts end with the stable role-rules identifier', () => {
-  assert.equal(ROLE_RULES_ID, 'wsf-role-15');
-  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-15'));
+  assert.equal(ROLE_RULES_ID, 'wsf-role-16');
+  assert.ok(STEER_ROLE_PROMPT.includes('Factory role rules: wsf-role-16'));
   assert.doesNotMatch(STEER_ROLE_PROMPT, /status <owner>\/<repo>/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory status`/);
   assert.match(STEER_ROLE_PROMPT, /paseo-factory resume/);
@@ -169,6 +169,11 @@ test('steer and advisor texts end with the stable role-rules identifier', () => 
     assert.ok(text.endsWith(`Factory role rules: ${ROLE_RULES_ID}`));
   }
   assert.doesNotMatch(WORKER_ROLE_PROMPT, /Factory role rules:/);
+  assert.match(WORKER_ROLE_PROMPT, /Never address the user or use question tools/);
+  assert.match(WORKER_ROLE_PROMPT, /sensible decision.*carry on/);
+  assert.match(WORKER_ROLE_PROMPT, /`steer:` blockers/);
+  assert.doesNotMatch(WORKER_ROLE_PROMPT, /`user:`/);
+  assert.match(STEER_ROLE_PROMPT, /Answer worker questions yourself.*only when the decision is really theirs/);
 });
 
 test('the identifier line lives only in the role module and its tests', () => {

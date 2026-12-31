@@ -347,7 +347,6 @@ test("cleanupInputOf maps snapshots, entries, and checkpoints", () => {
 test("C5 skips supervised workers the steer has not seen yet", () => {
   assert.equal(isSupervisionProtectedState("running"), true);
   assert.equal(isSupervisionProtectedState("blocked"), true);
-  assert.equal(isSupervisionProtectedState("waiting-user"), true);
   assert.equal(isSupervisionProtectedState("interrupted"), true);
   assert.equal(isSupervisionProtectedState("done"), false);
   assert.equal(isSupervisionProtectedState("partial"), false);

@@ -485,7 +485,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const userMessage = exactTurn.find(({ item }) => item?.type === "user_message")?.item;
   const workerTurn = workerDeps && !isCleanupTurn && payload.agent.background !== true && isExplicitScopeWorker(agent, scope.id)
     ? await prepareWorkerTurn({
-      agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer, checkpoint: block,
+      agent, scope, turnId: payload.turnId, outcome: kind, entries, answer: lastAnswer,
+      checkpoint: block ?? (kind !== "completed" && lastAnswer && lastAssistantText({ entries: exactTurn }) === lastAnswer
+        ? parseFinalCheckpointBlock(lastAnswer) : null),
       error: turnError, timelineUnavailable, promptMessageId: userMessage?.clientMessageId ?? userMessage?.messageId,
       quotaLimit: kind === "failed" && (failureClass === "limit" || failureClass === "quota")
         ? { at: failureAt, provider: agent.provider, model: agent.model ?? null, accountId: failedAccountId, resetAt } : null,

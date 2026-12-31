@@ -321,8 +321,8 @@ export function FactoryWorkspaceStatus({
     .sort((a, b) => (a.slot ?? "").localeCompare(b.slot ?? ""));
   const workers = workspaceWorkers(status, workerPermissions);
   const attention = steers.flatMap((steer) => steerAttention(steer).map((item) => ({ ...item, steer })));
-  const waitingWorkers = workers.filter(({ state }) => state === "waiting-user");
-  const needsAttention = blockers.length > 0 || attention.length > 0 || waitingWorkers.length > 0 || !!confirmation;
+  const workersNeedingPermission = workers.filter(({ permissionNeeded }) => permissionNeeded);
+  const needsAttention = blockers.length > 0 || attention.length > 0 || workersNeedingPermission.length > 0 || !!confirmation;
   const controllerText = ambiguous ? "More than one chat may hold control. Review Other steers below."
     : advisorAssigned ? "An advisor is assigned to coordinate. Activate a steer below to restore control."
       : !observation.rows && !stale ? "Checking who’s in control…"
@@ -504,9 +504,9 @@ export function FactoryWorkspaceStatus({
                   else focusSteer(steer.agentId);
                 }} />
             ))}
-            {waitingWorkers.map(({ id, title, permissionNeeded }) => (
-              <AttentionLink key={id} theme={theme} icon={permissionNeeded ? "ShieldAlert" : "MessageCircleQuestion"}
-                detail={`${title} · ${permissionNeeded ? "Permission requested" : "Waiting for you"}`}
+            {workersNeedingPermission.map(({ id, title }) => (
+              <AttentionLink key={id} theme={theme} icon="ShieldAlert"
+                detail={`${title} · Permission requested`}
                 onPress={openAgent && !offline ? () => openAgent(id) : undefined} />
             ))}
             {confirmation ? <AttentionLink theme={theme} icon="ClipboardCheck" detail={`Confirm changes · ${confirmation}`}

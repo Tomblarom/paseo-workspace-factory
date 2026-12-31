@@ -44,6 +44,8 @@ import { readResumeSettings } from "./server/resume-apply.js";
 import type { SteerDeliveryDeps } from "./server/steer-delivery.js";
 import { adoptContinuation, handleTurnAfter, handleTurnBefore, reportContinuationAssignment } from "./server/turn-hook.js";
 import { daemonBootProgress, ensureBootChecked } from "./server/boot-check.js";
+import { createWorkerPermissionHook } from "./server/worker-permissions.js";
+import { retryOnLockBusy, withLock } from "./server/core/lock.mjs";
 import { RESUME_CLEAR_DEFAULTS } from "./shared/idle-cleanup.js";
 import {
   handleArchiveAfter,
@@ -237,6 +239,8 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       notifySteerFeed();
     }
   });
+  const workerPermissions = createWorkerPermissionHook(paseo, { lock: (name, action) => retryOnLockBusy(() => withLock(name, action)) });
+  const removePermissionHook = server.addHook("agent.permission.before", (payload) => workerPermissions.before(payload));
   const removeTurnBefore = server.addHook("agent.turn.before", async (payload, context) => {
     await handleTurnBefore(payload, context, { getConfig: () => loader.loadEffectiveConfig() });
     notifySteerFeed();
@@ -268,6 +272,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   });
   // Stop supervision on archive, retaining completed reports.
   const removeArchiveHook = server.addHook("agent.archive.after", async (payload, context) => {
+    workerPermissions.forget(payload.agent.id);
     await handleArchiveAfter(payload, context, { getSettings: readSupervision });
     notifySteerFeed();
   });
@@ -276,6 +281,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   // The text is static (cache-stable); only the advisor choice reads config.
   const removeRoleHook = server.addHook("agent.open.before", async ({ request }, context) => {
     if (request.purpose !== "interactive") return;
+    workerPermissions.observeOpen(request);
     let labels = request.labels;
     if (labels?.["zerosub.continued-from"] && (!factoryIdentity(labels) || (labels["wsf.role"] === "steer" && !labels["wsf.steer-role"]))) {
       // An established continuation without recoverable role evidence stays read-only.
@@ -288,6 +294,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
         console.error(`[factory] role identity lookup failed (${error instanceof Error ? error.message : String(error)})`);
       }
     }
+    if (labels !== request.labels && labels) workerPermissions.observeOpen({ ...request, labels });
     // Workers get output limits via env (their role text comes via `worker
     // start`); steers get the appended prompt below; the rest is untouched.
     if (labels?.["wsf.role"] === "worker") {
@@ -326,12 +333,13 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     return { ...request, ...(Object.keys(envDefaults).length ? { env: { ...request.env, ...envDefaults } } : {}), appendSystemPrompt: [...(request.appendSystemPrompt ?? []), rendered] };
   });
   const stopCleanupTimer = startCleanupTimer({ paseo, isFactoryPaused, readSettings, getZerosub, getQuotaSettings: async () => ({ ...await readQuotaSettings(), quota: (await loader.loadEffectiveConfig()).quota }), keepChatHistory: delivery.keepChatHistory });
-  const stopSupervisionTimer = startSupervisionTimer({ paseo, ensureBoot: bootOnce, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
+  const stopSupervisionTimer = startSupervisionTimer({ paseo, ensureBoot: bootOnce, retryPermissionWrites: workerPermissions.retry, getSettings: readSupervision, getConfig: () => loader.loadEffectiveConfig(), delivery, getZerosub, buildBrief: buildResumeBrief,
     finishQueuedSwitch: (paseo, workspaceId) => finishQueuedSwitch(paseo, workspaceId, loader, delivery),
   });
   const stopQuotaTimer = startQuotaTimer({ usage: paseo.usage, getSettings: readQuotaSettings });
   bootOnce();
   return () => {
+    removePermissionHook();
     removeTurnBefore();
     removeTurnHook();
     removeCreateHook();

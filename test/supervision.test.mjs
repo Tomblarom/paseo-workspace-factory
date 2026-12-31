@@ -364,7 +364,6 @@ test('watchdog marks only idle running entries stale', () => {
 test('cleanup protection covers running, blocked, interrupted and missing checkpoints', () => {
   assert.equal(isCleanupProtected('running'), true);
   assert.equal(isCleanupProtected('blocked'), true);
-  assert.equal(isCleanupProtected('waiting-user'), true);
   assert.equal(isCleanupProtected('interrupted'), true);
   assert.equal(isCleanupProtected('done'), false);
   assert.equal(isCleanupProtected('partial'), false);
