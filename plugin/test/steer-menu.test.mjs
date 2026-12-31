@@ -332,7 +332,9 @@ test("activation offers the own standby at its observed epoch, and an active rec
   const activation = (own, others = []) => menu.describeSteerMenu(own, [own, ...others]).find((entry) => entry.kind === "activate");
   assert.deepEqual(activation(standby, [self()]), {
     kind: "activate", id: "activate", title: "Activate Steer", icon: "ArrowRight", disabled: false, activationEpoch: 3, quotaConfirmation: null, activationAlternatives: [],
+    handoverFrom: self().agentId,
   });
+  assert.equal(activation(standby).handoverFrom, null, "a workspace without an active steer is activated directly");
   assert.equal(activation(self(), [standby]), undefined);
   assert.equal(activation({ ...standby, advisor: true }), undefined);
   assert.equal(activation({ ...standby, scopeId: null }), undefined);
@@ -352,6 +354,7 @@ test("depleted and unknown quota both leave Reset and Activate reachable with th
     const activate = entries.find(({ kind }) => kind === "activate");
     assert.equal(activate.disabled, false);
     assert.equal(activate.quotaConfirmation, quotaConfirmation);
+    assert.equal(activate.handoverFrom, quotaConfirmation === "depleted" ? null : self().agentId);
     assert.equal(entries.find(({ kind }) => kind === "reset").disabled, false);
     assert.equal(menu.quotaConfirmationText(quotaConfirmation, own),
       quotaConfirmation === "unknown" ? "The provider may reject a new turn." : "Quota is depleted.");
@@ -461,6 +464,8 @@ test("Paseo opens the shared handover confirmation before any apply", () => {
   const handover = readFileSync(new URL("../client/handover-form.tsx", import.meta.url), "utf8");
   assert.match(actions, /case "handover":[^]*?kind: "popover"[^]*?<HandoverForm/);
   assert.match(workspaceStatusSource, /<HandoverForm/);
+  assert.match(entrySource, /if \(handoverFrom\) return [^]*?<HandoverForm \{\.\.\.props\} callerId=\{handoverFrom\} targetId=\{row\.agentId\}/);
+  assert.match(workspaceStatusSource, /activation\.handoverFrom === controller\.agentId\s+\? \{ kind: "handover", steer: controller, target \}/);
   assert.match(handover, /queryFn: \(\) => call\(address\)/);
   assert.match(handover, /confirmation: \{ rule: plan.rule, reset \}/);
   assert.match(actions, /case "reset":[^]*?kind: "action", onPress: \(\) => actions.reset\(row\)/);

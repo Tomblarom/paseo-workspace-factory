@@ -409,8 +409,12 @@ export function FactoryWorkspaceStatus({
           {activation && activationEpoch !== undefined && !steer.active ? (
             <Action theme={theme} icon="Play" title="Activate" name={`Activate ${name}`} emphasized={!controller}
               disabled={stale || activation.disabled} hint={activation.disabled ? activation.title : undefined}
-              onPress={() => setOperation({ kind: "activate", steer, epoch: activationEpoch,
-                alternatives: activation.activationAlternatives })} />
+              onPress={() => {
+                const target = targets.find(({ agentId }) => agentId === steer.agentId);
+                setOperation(controller && target && activation.handoverFrom === controller.agentId
+                  ? { kind: "handover", steer: controller, target }
+                  : { kind: "activate", steer, epoch: activationEpoch, alternatives: activation.activationAlternatives });
+              }} />
           ) : null}
           <Action theme={theme} icon="Ellipsis" title="More actions" name={`More actions for ${name}`} iconOnly
             disabled={stale} onPress={() => setMenuSteerId(steer.agentId)} />

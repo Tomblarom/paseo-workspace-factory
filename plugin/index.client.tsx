@@ -88,7 +88,11 @@ function buildSteerMenuBehavior(
     const item = { kind: "item" as const, id: entry.id, title: entry.title, icon: entry.icon, disabled: entry.disabled };
     switch (entry.kind) {
       case "activate": {
-        const condition = entry.quotaConfirmation;
+        const { quotaConfirmation: condition, handoverFrom } = entry;
+        if (handoverFrom) return { ...item, behavior: { kind: "popover", Content: (props) => props.context === "agent" && (
+          <HandoverForm {...props} callerId={handoverFrom} targetId={row.agentId}
+            onResult={(result) => actions.reportHandover(row, result)} />
+        ) } };
         if (!condition) return { ...item, behavior: activationMenuBehavior(row, entry.activationEpoch, (input) => actions.activate(input, menuToast)) };
         return { ...item, behavior: { kind: "popover", Content: (props) => props.context === "agent" && (
           <ActivateSteer {...props} epoch={entry.activationEpoch} alternatives={entry.activationAlternatives}

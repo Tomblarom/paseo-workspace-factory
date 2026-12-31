@@ -126,7 +126,8 @@ worker progress. [Context and recovery](saving-context.md)
 A steer pill shows its context state and opens its actions. The active steer
 offers individual **Handover** destinations with context and routing facts.
 **Activate Steer** restores the active title marker on the coordinator or
-requests control from a standby. **Copy current brief** copies the saved work,
+requests control from a standby. Taking over from an active steer opens the same
+confirmation as a handover. **Copy current brief** copies the saved work,
 and **Open Factory** opens the panel alongside the chat.
 
 **Reset Steer** previews the effect and may rewind the live tab when a usable

@@ -248,6 +248,8 @@ type SteerMenuEntryDescriptor =
     activationEpoch: number;
     quotaConfirmation: QuotaConfirmation | null;
     activationAlternatives: { agentId: string; slot: string }[];
+    /** The steer currently in control. Taking over from it needs the handover confirmation. */
+    handoverFrom: string | null;
   }
   | {
     kind: "handover";
@@ -267,11 +269,15 @@ export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): Ste
     const target = handoffTargets(rows, self.agentId, true).find((entry) => entry.agentId === self.agentId);
     const disabled = !self.activationMarkerOnly && target?.eligible !== true;
     const quotaConfirmation = self.activationMarkerOnly ? null : steerQuotaConfirmation(self);
+    const holder = self.active ? undefined : rows.find((row) => row.active && row.agentId !== self.agentId &&
+      row.workspaceId === self.workspaceId && row.scopeId === self.scopeId);
     const label = self.active && !self.activationMarkerOnly ? STEER_MENU_LABELS.retryActivation : STEER_MENU_LABELS.activate;
     items.push({
       kind: "activate", id: "activate", icon: "ArrowRight", disabled, activationEpoch: self.activationEpoch,
       title: disabled ? `${label} (${target?.reason ?? "unavailable"})` : label,
       quotaConfirmation,
+      // A depleted standby keeps its own quota confirmation.
+      handoverFrom: quotaConfirmation === "depleted" ? null : holder?.agentId ?? null,
       activationAlternatives: self.activationMarkerOnly ? [] : targets.filter((entry) => entry.eligible && entry.agentId !== self.agentId)
         .map(({ agentId, slot }) => ({ agentId, slot })),
     });
