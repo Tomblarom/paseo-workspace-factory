@@ -232,9 +232,10 @@ export function movedAccountAdmission(agent: any, entry: any, observed: Admissio
   }
   if (isAdvisorSteer(observed.config, agent.labels, agent.metadata)) return { status: "replan" as const };
   const quota = evaluateQuota(account, { now: observed.nowMs, model: agent.model, sampledAt: null, sampleMinutes: observed.quotaSampleMinutes });
-  if (!quota.known) return { status: "pending" as const };
   const effectiveEntry = { ...entry, action: { ...entry.action, accountMove: { ...move, phase: "settled" } } };
   const admission = quotaAdmission(agent, effectiveEntry, observed, entries);
   if (!admission.allowed) return { status: "replan" as const, admission };
+  // Explicit limits and unavailability settle the move even without metrics.
+  if (!quota.known) return { status: "pending" as const };
   return { status: "ready" as const, admission, accountId };
 }

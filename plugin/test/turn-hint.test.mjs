@@ -1475,6 +1475,18 @@ test("move recovery waits for fresh account quota and replans on changed effecti
   assert.equal(sendsTo(f.world, f.agent.id).length, 0);
 });
 
+test("move recovery replans when the confirmed destination reports a limit without usage windows", async () => {
+  for (const status of ["limited", "disabled"]) {
+    const f = moveRecoveryFixture();
+    const target = f.zerosub.accounts.find((account) => account.id === "acc-b");
+    Object.assign(target, { status, windows: [], maxUsedPct: null });
+    await finishSteerDelivery(f.paseo, f.input, f.deps);
+    assert.equal(f.action().accountMove.phase, "settled", status);
+    assert.equal(f.action().accountMove.resolution, "replan", status);
+    assert.equal(sendsTo(f.world, f.agent.id).length, 0, status);
+  }
+});
+
 test("move recovery respects a newer account-specific limit recorded in another workspace", async () => {
   const f = moveRecoveryFixture();
   addWorkspace(f.world, { metadata: { [AGENTS_KEY]: { other: {
