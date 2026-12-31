@@ -437,6 +437,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   // authoritative for /clear, the timeline scan for /compact.
   let effect: CleanupEffect | null = null;
   const isCleanupTurn = Boolean(pending && pending.kind === cleanupCommandKind(turnUserText));
+  // The provider can complete a native command without attempting inference.
+  const completedModelTurn = kind === "completed" && !isCleanupTurn && !cleanupCommandKind(observedUserText);
   if (isCleanupTurn) {
     const scan = scanCleanupEvidence(pending?.kind === "compact" ? exactTurn : entries);
     effect = {
@@ -523,7 +525,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   // handled after the write, once the brief is sent): a failed steer turn
   // flags, a completed turn clears. Cleanup turns of our own never flag.
   let needsResumePatch: Record<string, unknown> | null = null;
-  if (!isCleanupTurn && kind === "completed" && (previous?.needsResume || previous?.quotaLimit)) {
+  if (completedModelTurn && (previous?.needsResume || previous?.quotaLimit)) {
     needsResumePatch = { needsResume: null, quotaLimit: null };
   } else if (!isCleanupTurn && kind === "failed") {
     const flagged = needsResumeForFailedTurn({
@@ -550,7 +552,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const liveSpeed = speedOfLiveOptions(liveProvider, liveModel, agent.options ?? null);
   const liveSessionId = typeof agent?.persistence?.sessionId === "string" ? agent.persistence.sessionId : null;
   const completedAt = decision.entryUpdate?.lastTurnEndedAt;
-  const successRoute = !isCleanupTurn && !cleanupCommandKind(turnUserText) && kind === "completed" &&
+  const successRoute = completedModelTurn &&
     identity.role === "steer" && liveProvider && liveModel ? await resolveZerosub(deps) : null;
   const successAccount = successRoute?.agentAccount?.[agentId];
   const quotaSuccess = successAccount && !successRoute?.pending?.[agentId] && typeof completedAt === "string"
@@ -624,7 +626,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       ...(decision.entryUpdate ?? {}),
       ...(needsResumePatch ?? {}),
       ...(identity.role === "steer" && quotaLimit ? { quotaLimit } : {}),
-      ...(routeFailure ? { routeFailure } : kind === "completed" && !isCleanupTurn ? { routeFailure: null } : {}),
+      ...(routeFailure ? { routeFailure } : completedModelTurn ? { routeFailure: null } : {}),
       ...(quotaSuccess && !(Date.parse(prev.quotaSuccess?.at ?? "") > Date.parse(quotaSuccess.at)) ? { quotaSuccess } : {}),
       ...(turnUsage ? { usage: mergeTurnUsage(prev.usage, turnUsage) } : {}),
       ...(settingsBaseline ? { settingsBaseline } : {}),

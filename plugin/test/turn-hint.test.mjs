@@ -1,4 +1,5 @@
 // Turn, continuation and delivery tests with a fake Paseo client.
+import { providerFailures } from "../../dev/demo/provider-failures.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { register } from "node:module";
@@ -1165,7 +1166,7 @@ test("Claude's native rate_limit code blocks a steer with no usage report", asyn
   await handleTurnAfter({
     agent: { id: steers.A.id },
     turnId: "claude-limit",
-    outcome: { kind: "failed", error: { code: "rate_limit", message: "Claude run failed" } },
+    outcome: { kind: "failed", error: providerFailures.claude.error },
   }, { paseo }, turnDeps(world));
 
   const entry = ws.metadata[AGENTS_KEY][steers.A.id];
@@ -1186,13 +1187,38 @@ test("a native quota failure during cleanup still blocks the steer", async () =>
   ];
   await handleTurnAfter({
     agent: { id: a.id }, turnId: "t1",
-    outcome: { kind: "failed", error: { code: "rate_limit", message: "Claude run failed" } },
+    outcome: { kind: "failed", error: providerFailures.claude.error },
   }, { paseo: fakeClient(world) }, turnDeps(world));
 
   const entry = ws.metadata[AGENTS_KEY][a.id];
   assert.equal(entry.needsResume, undefined, "cleanup must not replace the ordinary resume state");
   assert.equal(entry.routeFailure?.kind, "limit");
   assert.equal(entry.quotaLimit?.provider, a.provider, "cleanup failure must be visible to delivery admission");
+  assert.equal(sendsTo(world, a.id).length, 0);
+});
+
+test("Claude's native clear does not prove that a quota limit recovered", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  a.persistence = { sessionId: "after" };
+  a.lastUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, contextWindowUsedTokens: 32_864 };
+  const failed = { at: "2026-12-31T12:00:00Z", provider: a.provider, model: a.model, accountId: null, resetAt: null };
+  ws.metadata[AGENTS_KEY] = {
+    [a.id]: {
+      quotaLimit: failed, needsResume: { at: failed.at, reason: "limit" },
+      settingsBaseline: { sessionId: "before", provider: a.provider, model: a.model },
+    },
+  };
+  world.timelines[a.id] = [
+    { turnId: "t1", item: { type: "user_message", text: "/clear" } },
+    { turnId: "t1", item: { type: "assistant_message", text: "Claude switched to a new session: before -> after" } },
+  ];
+  await finish(world, a);
+
+  const entry = ws.metadata[AGENTS_KEY][a.id];
+  assert.deepEqual(entry.quotaLimit, failed);
+  assert.equal(entry.needsResume?.reason, "limit");
   assert.equal(sendsTo(world, a.id).length, 0);
 });
 
