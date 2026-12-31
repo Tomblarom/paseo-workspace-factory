@@ -280,7 +280,7 @@ test("the active steer menu lists direct handover targets in slot order with con
   const items = menu.describeSteerMenu(active, [active, recovery, warmup]);
   assert.deepEqual(items.map((entry) => entry.title ?? entry.kind), [
     "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking (Busy (turn running))",
-    "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Hand over to new steer…", "Reset Steer", "separator", "Copy current brief", "Open Factory",
+    "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Handover to new steer…", "Reset Steer", "separator", "Copy current brief", "Open Factory",
   ]);
   const [busy, eligible, newSteer, reset] = items;
   assert.equal(newSteer.kind, "handover-new");
@@ -439,7 +439,7 @@ test("typed Factory results request the Factory panel", async () => {
   status = "blocked";
   await submitFactoryCommand("resume", ctx);
   assert.equal(results.at(-1).applied.status, "blocked");
-  assert.match(entrySource, /setFactoryResult: \(result\) => results.setResult\(result, true\)/);
+  assert.match(entrySource, /openPanel\("factory"\);\s+if \(shown\) results\.setResult\(shown, true\);/, "the panel opens before its dialog");
 });
 
 test("the Reset dialog checks rewind availability and wires focusable Cancel and Reset buttons", () => {

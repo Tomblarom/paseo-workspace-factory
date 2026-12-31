@@ -219,7 +219,7 @@ export async function getStatus(
     ? await readPaseoState(paseo) : null;
   if (snapshot) {
     const workspace = snapshot.workspaces.find((entry: any) => entry.id === input.workspaceId && !entry.archivedAt);
-    if (!workspace) throw new Error("This workspace is unavailable. Open a workspace in Paseo and select Refresh.");
+    if (!workspace) throw new Error("This workspace is unavailable. Open it again in Paseo.");
     if (!listScopes(snapshot).some((scope: any) => scope.workspaceId === input.workspaceId)) {
       return { repo: workspace.title ?? workspace.name ?? "Workspace", workspace: { id: workspace.id }, steers: [], workers: [], unregistered: true };
     }

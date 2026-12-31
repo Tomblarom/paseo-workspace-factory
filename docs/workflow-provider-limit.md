@@ -4,7 +4,7 @@
 
 1. Choose **Factory: open panel** in the Command Center or **Open Factory** from the steer pill. Check **Current work** for the saved checkpoint and Paseo’s **Usage** for available quota.
 2. Choose a standby with room to take over. If you need another steer, use
-   **Hand over to new steer…** and choose a Paseo profile. To adopt a tab by ID, preview
+   **Handover to new steer…** and choose a Paseo profile. To adopt a tab by ID, preview
    `/factory plan --adopt B=<agent-id>` and confirm the plan.
 
 ## Save the checkpoint and switch

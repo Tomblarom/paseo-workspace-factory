@@ -18,7 +18,7 @@ import {
   syncCheckpointDisplayFromSettings,
 } from "./client/checkpoint-display.js";
 import { FactoryPanel } from "./client/factory-panel.js";
-import { createFactoryResultStores } from "./client/factory-store.js";
+import { createFactoryResultStores, type FactoryPanelResult } from "./client/factory-store.js";
 import { createFactorySteerFeed } from "./client/factory-workspace-state.js";
 import { FactorySidebarItem } from "./client/factory-sidebar-item.js";
 import { submitFactoryCommand } from "./client/factory-submit.js";
@@ -271,18 +271,21 @@ export default function contribute(client: PluginClientContext) {
     context: "agent",
     async onSubmit({ args, agent, workspace, rpc, openPanel }) {
       const results = workspaceResults(workspace.id);
+      let shown: FactoryPanelResult | undefined;
       try {
         guardAgent(agent, "/factory");
         results.closeResult();
         await submitFactoryCommand(args, {
           rpc, workspaceId: workspace.id, agentId: agent.id,
-          setFactoryResult: (result) => results.setResult(result, true),
+          setFactoryResult: (result) => { shown = result; },
         });
       } catch (error) {
-        results.setResult({ kind: "error", at: new Date().toISOString(),
-          message: error instanceof Error ? error.message : String(error) }, true);
+        shown = { kind: "error", at: new Date().toISOString(),
+          message: error instanceof Error ? error.message : String(error) };
       }
+      // Paseo dismisses a dialog that opens before its panel has focus.
       openPanel("factory");
+      if (shown) results.setResult(shown, true);
     },
   });
   const attentionPills = new Map<string, PluginButtonRegistration>();

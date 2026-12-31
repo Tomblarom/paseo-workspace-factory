@@ -56,6 +56,7 @@ export function NewSteerForm({ workspaceId, callerId, host, theme, close }: Pick
       {profiles.length ? <ScrollView style={{ maxHeight: 260 }}>
         {profiles.map((profile) => (
           <Pressable key={profile.id} accessibilityRole="radio" accessibilityLabel={profile.name}
+            aria-checked={profile.id === selected?.id}
             accessibilityState={{ checked: profile.id === selected?.id, disabled: busy || !profile.fingerprint }}
             disabled={busy || Boolean(attempt.current.created) || !profile.fingerprint}
             onPress={() => setSelectedId(profile.id)} style={{ flexDirection: "row", alignItems: "center",

@@ -286,7 +286,7 @@ export function describeSteerMenu(self: SteerPillRow, rows: SteerPillRow[]): Ste
     });
   }
   if (self.active) items.push({ kind: "handover-new", id: "handover-new",
-    title: "Hand over to new steer…", icon: "Plus", disabled: false });
+    title: "Handover to new steer…", icon: "Plus", disabled: false });
   items.push({
     kind: "reset", id: "reset", title: STEER_MENU_LABELS.reset, icon: "ListRestart",
     disabled: resetSteerBlock(self) !== null,

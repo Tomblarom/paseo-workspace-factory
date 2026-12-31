@@ -499,7 +499,7 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
     } else if (!profile) {
       const quota = exclusions.some((code) => code === 'accounts-exhausted' || code === 'pool-exhausted');
       conflict(`steer.${freeSlot}`, `No coordinator profile is startable (tried ${skipped.map(({ name, reason }) => `"${profileLabel(config, name)}" (${reason})`).join('; ') || 'no profiles configured'})`, quota
-        ? 'No configured steer model can start right now and some accounts are out of quota. Select Quota in Diagnostics or change Steer models in Factory Settings, then try again.'
+        ? 'No configured steer model can start right now and some accounts are out of quota. Check Usage in Paseo or change Steer models in Factory Settings, then try again.'
         : 'No configured steer model can start in this workspace. Review Steer models in Factory Settings, then select Register workspace again.');
     } else {
       activeSlot = freeSlot;

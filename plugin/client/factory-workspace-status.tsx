@@ -407,7 +407,7 @@ export function FactoryWorkspaceStatus({
             <Action key={action.id} theme={theme} {...action} />
           ))}
           {activation && activationEpoch !== undefined && !steer.active ? (
-            <Action theme={theme} icon="Play" title="Activate" name={`Activate ${name}`} emphasized
+            <Action theme={theme} icon="Play" title="Activate" name={`Activate ${name}`} emphasized={!controller}
               disabled={stale || activation.disabled} hint={activation.disabled ? activation.title : undefined}
               onPress={() => setOperation({ kind: "activate", steer, epoch: activationEpoch,
                 alternatives: activation.activationAlternatives })} />
@@ -572,7 +572,7 @@ export function FactoryWorkspaceStatus({
                       onPress={() => setOperation({ ...currentOperation, target })} />
                   );
                 })}
-                <Action theme={theme} icon="Plus" title="Hand over to new steer…"
+                <Action theme={theme} icon="Plus" title="Handover to new steer…"
                   onPress={() => setOperation({ ...currentOperation, target: "new" })} />
               </View>
             ) : currentOperation.kind === "create" || (currentOperation.kind === "handover" && currentOperation.target === "new") ? (
