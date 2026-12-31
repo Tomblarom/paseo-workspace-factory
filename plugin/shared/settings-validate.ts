@@ -1,5 +1,7 @@
 // Validation and config layering for the factory settings documents.
 
+import { isLimitPolicy, type LimitPolicy } from "./limit-policy.js";
+
 export interface FactoryProfileValue {
   provider: string;
   model: string;
@@ -51,7 +53,7 @@ export interface FactorySettingsValues {
   steerPriority: string[];
   advisorPriority: string[];
   routingStrategy: "efficiency" | "balanced" | "preference";
-  noSuitableSteer: "create" | "offer" | "wait";
+  noSuitableSteer: LimitPolicy;
   legacySnapshot: LegacyFactoryConfig | null;
   quota: { exhaustedPct: number; warnPct: number };
   /** Null/empty means unset; both host fields are required to run. */
@@ -264,8 +266,8 @@ export function validateFactorySettings(values: FactorySettingsValues): string[]
   if (values.routingStrategy !== undefined && !["efficiency", "balanced", "preference"].includes(values.routingStrategy)) {
     errors.push("routingStrategy must be efficiency, balanced, or preference");
   }
-  if (values.noSuitableSteer !== undefined && !["create", "offer", "wait"].includes(values.noSuitableSteer)) {
-    errors.push("noSuitableSteer must be create, offer, or wait");
+  if (values.noSuitableSteer !== undefined && !isLimitPolicy(values.noSuitableSteer)) {
+    errors.push("noSuitableSteer must be create, wait, or stay");
   }
   const advisorIds = new Set(profilePriority(values, "advisorPriority").flatMap((ref) => "id" in ref ? [ref.id] : []));
   for (const key of ["steerPriority", "workerPriority", "advisorPriority"] as const) {

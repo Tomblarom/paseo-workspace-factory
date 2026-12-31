@@ -1,3 +1,4 @@
+import { isNativeClearMessage } from "./core/rewind.mjs";
 import { modelMatches, providerFamily, routeTuple } from "../shared/quota-engine.mjs";
 import { createHash, randomUUID } from "node:crypto";
 import { dispatchAssignmentReport, finishSteerDelivery, pendingSteerDelivery, type SteerDeliveryDeps } from "./steer-delivery.js";
@@ -28,6 +29,7 @@ import { noteEffectFailure } from "./cold-sweep.js";
 import {
   RESUME_PENDING_REASON,
   needsResumeForFailedTurn,
+  nextLimitResume,
   scanCleanupEvidence,
 } from "../shared/idle-cleanup.js";
 import { firstUserText } from "../shared/supervise.js";
@@ -164,6 +166,8 @@ async function runTurnBefore(payload: TurnBeforePayload, paseo: any, deps: TurnH
     if (!metadata[METADATA_KEY]) return;
     const entries = asRecord(metadata[AGENTS_KEY]) ?? {};
     const previous = asRecord(entries[agentId]);
+    const resetting = readSteerAction(previous) as any;
+    if (resetting?.kind === "rewind" && resetting.phase === "rewinding" && resetting.nativeClear === true) return;
     const workers = readWorkers(metadata);
     const worker = workers[agentId];
     if ((payload.turnId && [previous?.lastTurnId, previous?.openTurnId, worker?.lastFinishedTurnId].includes(payload.turnId)) ||
@@ -376,6 +380,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const previous = asRecord(agents[agentId]);
   const config = deps.getConfig ? await deps.getConfig().catch(() => false) : null;
 
+  // The reset that sent this /clear records its own outcome.
+  const resetting = readSteerAction(previous) as any;
+  if (resetting?.kind === "rewind" && resetting.phase === "rewinding" && resetting.nativeClear === true) return;
   let entries: any[] = [];
   let exactTurn: any[] = [];
   let tailTurnIds: string[] = [];
@@ -399,6 +406,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     entries = [];
     timelineUnavailable = true;
   }
+  if (exactTurn.some(({ item }) => item?.type === "user_message" && isNativeClearMessage(item.clientMessageId ?? item.messageId))) return;
   const lastAnswer = lastAssistantText({ entries });
   const block = kind === "completed" && lastAnswer ? parseCheckpointBlock(lastAnswer) : null;
   let turnError = failureText(payload.outcome);
@@ -525,8 +533,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   // handled after the write, once the brief is sent): a failed steer turn
   // flags, a completed turn clears. Cleanup turns of our own never flag.
   let needsResumePatch: Record<string, unknown> | null = null;
-  if (completedModelTurn && (previous?.needsResume || previous?.quotaLimit)) {
-    needsResumePatch = { needsResume: null, quotaLimit: null };
+  if (completedModelTurn && (previous?.needsResume || previous?.quotaLimit || previous?.limitResume)) {
+    needsResumePatch = { needsResume: null, quotaLimit: null, limitResume: null };
   } else if (!isCleanupTurn && kind === "failed") {
     const flagged = needsResumeForFailedTurn({
       role: identity.role,
@@ -537,7 +545,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     if (flagged) {
       if (failureClass === "auth") flagged.reason = "auth";
       if (quotaLimit) flagged.reason = "limit";
-      needsResumePatch = { needsResume: flagged };
+      needsResumePatch = { needsResume: flagged, limitResume: flagged.reason === "limit"
+        ? nextLimitResume(payload.turnId ?? null, previous?.limitResume, Date.parse(flagged.at)) : null };
     }
   }
 

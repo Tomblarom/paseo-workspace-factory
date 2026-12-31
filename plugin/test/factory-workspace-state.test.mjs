@@ -127,18 +127,13 @@ test('reset and recovery can both be available while preserving the menu guards'
   });
 });
 
-test('the shared feed updates steer rows and worker attention together', () => {
+test('the shared feed updates steer rows', () => {
   const feed = createFactorySteerFeed();
   let updates = 0;
   const unsubscribe = feed.subscribe(() => { updates += 1; });
   assert.equal(feed.getSnapshot().rows, null);
   const rows = [steer('a')];
-  const attention = [{
-    agentId: 'worker', workspaceId: 'wks_main', slot: null, reason: 'cold',
-    idleMinutes: 120, warmth: 'cold', hasHistory: true, freshHint: null,
-  }];
-  feed.update(rows, attention);
-  assert.equal(feed.getSnapshot().attention, attention);
+  feed.update(rows);
   feed.disconnect();
   assert.equal(feed.getSnapshot().rows, rows);
   assert.equal(feed.getSnapshot().disconnected, true);
@@ -146,7 +141,6 @@ test('the shared feed updates steer rows and worker attention together', () => {
   feed.update([]);
   assert.equal(feed.getSnapshot().disconnected, false);
   assert.deepEqual(feed.getSnapshot().rows, []);
-  assert.deepEqual(feed.getSnapshot().attention, []);
   assert.equal(updates, 2);
 });
 
@@ -181,7 +175,7 @@ test('registration review describes the confirmed steps and confines failures to
   assert.match(registrationFailure(new Error('State changed since the dry-run (fresh plan hash differs); run a new dry-run'), 'apply'), /Select Register workspace in Factory/);
   assert.doesNotMatch(registrationFailure(new Error('Cannot adopt internal-id --adopt'), 'apply'), /--adopt|internal-id/);
   const source = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
-  assert.match(source, /<Modal open title=\{REGISTER_WORKSPACE\}[\s\S]*?onPress=\{\(\) => confirmRegistration\.mutate\(registrationReview\.hash\)\}/);
+  assert.match(source, /<Modal open title=\{REGISTER_WORKSPACE\}[\s\S]*?if \(registrationReview\.status === \"ready\"\) confirmRegistration\.mutate\(registrationReview\.hash\)/);
 });
 
 test('the Factory panel and the pill explain a steer title conflict and how to resolve it', () => {
@@ -279,12 +273,12 @@ test('plan and command previews keep their confirmation behavior in the command 
   assert.equal(describeFactoryResult({ kind: 'steerAddPreview', preview: { fingerprint: null } }, {}).confirmation, undefined);
 });
 
-test('the client uses one subscription for steer controls and attention popovers', () => {
+test('the client uses one subscription for steer controls', () => {
   const entry = readFileSync(new URL('../index.client.tsx', import.meta.url), 'utf8');
   assert.equal(entry.match(/client\.subscribe\(/g)?.length, 1);
   assert.match(entry, /client\.subscribe\(\s*factorySteers,/);
   assert.doesNotMatch(entry, /factoryCold|addAgentPanel/);
-  for (const file of ['cold-panel.tsx', 'steer-menu-content.tsx']) {
+  for (const file of ['steer-menu-content.tsx']) {
     const source = readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8');
     assert.match(source, /useSyncExternalStore\(feed\.subscribe, feed\.getSnapshot/);
     assert.doesNotMatch(source, /useSubscription/);

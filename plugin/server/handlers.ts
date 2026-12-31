@@ -19,7 +19,6 @@ import {
   factoryFresh,
   factoryFreshPreview,
   factoryHandover,
-  factoryHistoryOpen,
   factoryModelsCatalog,
   factoryPlan,
   factoryResume,
@@ -31,6 +30,7 @@ import {
   factorySteerBrief,
   factorySwitch,
   factorySwitchPreview,
+  factoryLimitPolicy,
   factorySteerAdd,
   factorySteerAddPreview,
   factoryWorkerList,
@@ -119,6 +119,7 @@ import { handoverResetRule } from "../shared/steer-state.js";
 import { getQuotaSampledAt, getQuotaSnapshot } from "./quota.js";
 import { formatSteerQuota } from "./steer-quota-label.js";
 import { withLock, workspaceLockName, withWorkspaceLock } from "./core/lock.mjs";
+import { LIMIT_POLICY_KEY } from "../shared/limit-policy.js";
 import { readZerosubStateSafe, resolveZerosub, zerosubAccountAliases, type ZerosubSource } from "./zerosub-runtime.js";
 import { readZerosubState } from "./core/zerosub.mjs";
 import { filterStaleWorkerEvents, isExplicitScopeWorker } from "./worker-wakes.js";
@@ -550,6 +551,7 @@ export async function previewFresh(
     checkpointAt: dry.checkpointAt ?? null,
     warnings: Array.isArray(dry.warnings) ? dry.warnings : [],
     refreshMode: dry.refreshMode ?? "new-agent",
+    keepsMessages: dry.keepsMessages === true,
     workerCount: dry.workerCount,
     fingerprint: freshFingerprint(freshIdentityOf(dry)),
     scope,
@@ -702,39 +704,26 @@ export async function deliverSteerBriefRpc(
   return deliverSteerBrief(paseo, input, delivery);
 }
 
-export async function openHistory(
-  input: RpcInput<typeof factoryHistoryOpen>,
-  { paseo }: PluginHandlerContext,
-): Promise<any> {
-  const agentId = input.agentId.trim();
-  const state: any = await readPaseoState(paseo);
-  const agent: any = state.agents.find((a: any) => a.id === agentId);
-  if (!agent) throw new Error(`Unknown agent ${JSON.stringify(agentId)}`);
-  const scopeId = agent.labels?.[LABEL.scope] ?? agent.labels?.[LABEL.repo] ?? null;
-  const scope: any = typeof scopeId === "string" && scopeId
-    ? (listScopes(state) as any[]).find((s: any) => sameScopeId(s.id, scopeId)) ?? null
-    : null;
-  if (!scope) throw new Error(`Agent ${agentId} has no live factory scope`);
-  const entries = scope.workspace?.metadata?.[AGENTS_KEY] ?? {};
-  const sessions = entries[agentId]?.previousSessions;
-  const sessionId = Array.isArray(sessions) && sessions.length ? sessions[sessions.length - 1] : null;
-  if (typeof sessionId !== "string" || !sessionId || sessionId.startsWith("-")) {
-    throw new Error(`Agent ${agentId} has no saved earlier chat to open (nothing was cleared yet).`);
-  }
-  const provider = typeof agent.provider === "string" && agent.provider ? agent.provider : "claude";
-  const workspace = state.workspaces.find((candidate: any) => candidate.id === agent.workspaceId && !candidate.archivedAt);
-  const cwd = agent.cwd ?? workspace?.workspaceDirectory;
-  if (!workspace || !cwd) throw new Error(`The workspace for ${agentId} is unavailable.`);
-  const imported = await paseo.agents.import({
-    providerId: provider, providerHandleId: sessionId, workspaceId: workspace.id, cwd, timeoutMs: 120_000,
-  });
-  return { agentId, sessionId, imported: true, detail: `Opened saved chat in agent ${imported.id}.` };
-}
-
 function checkedEnrollmentSlots(raw: string[] | undefined): string[] | undefined {
   if (raw === undefined) return undefined;
   if (raw.length !== 1) throw new Error("--slots expects one live coordinator letter A-Z for initial enrollment");
   return [checkedSlot(raw[0], "--slots")];
+}
+
+/** Paseo profiles in the configured steer order, followed by the rest. */
+async function sortedNativeProfiles(paseo: PluginHandlerContext["paseo"], config: any) {
+  const priority: string[] = config.steers?.priority ?? [];
+  const order = (id: string) => {
+    const index = priority.indexOf(config.nativeProfileIds?.[id]);
+    return index < 0 ? Infinity : index;
+  };
+  return [...(await paseo.config.get()).config.agentProfiles ?? []].sort((a, b) => order(a.id) - order(b.id));
+}
+
+function profileChoice(profile: Awaited<ReturnType<typeof sortedNativeProfiles>>[number], catalog: Parameters<typeof profileCatalogLabels>[1], reason: string | null) {
+  const [, model, thinking] = profileCatalogLabels(profile, catalog);
+  return { id: profile.id, name: profile.name.trim() || profile.id, provider: profile.provider,
+    icon: profile.icon, color: profile.color, model, thinking, reason };
 }
 
 export async function getPlan(
@@ -745,10 +734,12 @@ export async function getPlan(
 ): Promise<any> {
   const registration = input.registerWorkspace === true;
   if (registration && (!input.workspaceId ||
-      Object.keys(input).some((key) => !["workspaceId", "registerWorkspace", "accountId"].includes(key)))) {
+      Object.keys(input).some((key) => !["workspaceId", "registerWorkspace", "accountId", "profileId"].includes(key)))) {
     throw new Error("Open Factory in the workspace you want to register.");
   }
   const config = await loader.loadEffectiveConfig();
+  const profile = input.profileId === undefined ? undefined : config.nativeProfileIds?.[input.profileId];
+  if (input.profileId !== undefined && (!registration || !profile)) throw new Error("This Paseo profile is no longer available. Choose another one.");
   const slots = checkedEnrollmentSlots(input.slots);
   const repos = input.repos ?? [];
   const localFlags = input.local ?? [];
@@ -803,7 +794,7 @@ export async function getPlan(
   const runnerOptions: any = { config, client: paseo, gh: createGh(), git: createGit(), getZerosub: () => readHandlerZerosub(extra) };
   const runner = createRunner(runnerOptions);
   const creationId = randomUUID();
-  const planOptions: any = { adopt, adoptWorker, detach, sourceCheckpoint, creationId, accountId: input.accountId, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}),
+  const planOptions: any = { adopt, adoptWorker, detach, sourceCheckpoint, creationId, accountId: input.accountId, profile, ...(slots ? { slots } : {}), ...(snapshot ? { state: snapshot } : {}),
     ...(registration ? { enrollmentVersion: WORKSPACE_REGISTRATION } : {}) };
   const plans = await runner.runPlans(entries, planOptions);
   const hash = planHash(plans, config);
@@ -816,11 +807,18 @@ export async function getPlan(
       sourceCheckpoint,
       creationId,
       accountId: input.accountId,
+      profile,
       ...(slots ? { slots } : {}),
     };
     storeAuthorization(runtime().planDir, createAuthorization(plans, config, authOptions), config);
   }
-  return { hash, plans: plans.map((plan: any) => ({
+  let profiles;
+  if (registration && (plans[0] as any)?.creation) {
+    const [native, { entries: catalog }] = await Promise.all([sortedNativeProfiles(paseo, config), paseo.providers.snapshot()]);
+    profiles = native.map((entry) => profileChoice(entry, catalog,
+      nativeProfileProblem(entry) ?? (config.profiles[config.nativeProfileIds?.[entry.id]]?.advisor ? "Advisor only" : null)));
+  }
+  return { hash, profiles, plans: plans.map((plan: any) => ({
     ...plan,
     ops: plan.ops.map((op: any) => {
       if (op.kind !== "paseo.agent.create" || !op.params.config) return op;
@@ -828,6 +826,16 @@ export async function getPlan(
       return { ...op, params: { ...op.params, config } };
     }),
   })) };
+}
+
+export async function setLimitPolicy({ workspaceId, policy }: RpcInput<typeof factoryLimitPolicy>, { paseo }: PluginHandlerContext) {
+  return withLock(workspaceLockName(workspaceId), async (held: { verify: () => void }) => {
+    const workspace = paseo.workspaces.ref(workspaceId);
+    if (!(await workspace.refresh())?.metadata?.[METADATA_KEY]) throw new Error("Register this workspace first.");
+    held.verify();
+    await workspace.setMetadata({ [LIMIT_POLICY_KEY]: policy });
+    return { policy };
+  });
 }
 
 function checkedSlot(raw: string, what: string): string {
@@ -1958,13 +1966,7 @@ export async function previewSteerAdd(
     zerosub,
   });
   const plan = planFor();
-  const priority: string[] = config.steers?.priority ?? [];
-  const order = (id: string) => {
-    const index = priority.indexOf(config.nativeProfileIds?.[id]);
-    return index < 0 ? Infinity : index;
-  };
-  const profiles = input.pickProfile ? [...(await paseo.config.get()).config.agentProfiles ?? []]
-    .sort((a, b) => order(a.id) - order(b.id)).map((profile) => {
+  const profiles = input.pickProfile ? (await sortedNativeProfiles(paseo, config)).map((profile) => {
       let reason = nativeProfileProblem(profile);
       let fingerprint = null;
       if (!reason) {
@@ -1976,9 +1978,7 @@ export async function previewSteerAdd(
         else if (skipped.startsWith("sensitive profile")) reason = "Public work only";
         else reason = skipped.startsWith("recently failed") ? "Recently failed" : "Unavailable on this host";
       }
-      const [, model, thinking] = profileCatalogLabels(profile, discovery.providers ?? []);
-      return { id: profile.id, name: profile.name.trim() || profile.id, provider: profile.provider,
-        icon: profile.icon, color: profile.color, model, thinking, reason, fingerprint };
+      return { ...profileChoice(profile, discovery.providers ?? [], reason), fingerprint };
     }) : undefined;
   const text = (formatSteerAddPreview as any)(plan, { scopeId });
   return {

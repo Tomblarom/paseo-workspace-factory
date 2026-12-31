@@ -24,8 +24,10 @@ import type {
   FactoryResultStore,
   SteerAddPreviewInputs,
 } from "./factory-store.js";
+import { ProfileChoices, type ProfileChoice } from "./profile-choices.js";
 import { record, registrationFailure, registrationNeedsSettings, registrationPreview, REGISTER_WORKSPACE, type FactorySteerFeed } from "./factory-workspace-state.js";
 import { factorySupervisionSettings } from "../shared/settings.js";
+import { isLimitPolicy, LIMIT_POLICY_KEY } from "../shared/limit-policy.js";
 import { useAutosave } from "./settings-autosave.js";
 import { FactoryConfigSections } from "./settings-factory.js";
 import { Action, FactoryWorkspaceStatus } from "./factory-workspace-status.js";
@@ -73,6 +75,8 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   const workspaceRevision = useWorkspace(workspaceId, ({ hostId, metadata }) => hostId === host.id ? JSON.stringify([
     metadata.wsf, metadata["wsf.checkpoint"], metadata["wsf.workers"],
   ]) : null);
+  const limitOverride = useWorkspace(workspaceId, ({ hostId, metadata }) =>
+    hostId === host.id && isLimitPolicy(metadata[LIMIT_POLICY_KEY]) ? metadata[LIMIT_POLICY_KEY] : null) ?? null;
   const liveStates = agents.map(({ key, items }) => `${key}:${items.map(({ id }) => id).sort().join(",")}`).sort();
   const liveSignature = JSON.stringify([workspaceRevision, liveStates]);
   const focusContent = useCallback((element: View) => {
@@ -157,9 +161,15 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
       at: new Date().toISOString(),
       message: error instanceof Error ? error.message : String(error),
     });
+  const [registrationReview, setRegistrationReview] = useState<RegistrationReview | null>(null);
   const registration = useMutation({
-    mutationFn: async () => registrationPreview(await callPlan({ workspaceId, registerWorkspace: true }), workspaceId),
+    mutationFn: async (profileId?: string) => {
+      const plan = await callPlan({ workspaceId, registerWorkspace: true, profileId });
+      return { ...registrationPreview(plan, workspaceId), profiles: plan.profiles,
+        profileId: profileId ?? plan.plans[0]?.creation?.profileId };
+    },
     onSuccess: (preview) => {
+      setRegistrationReview(preview.status === "ready" || preview.profiles?.length ? preview : null);
       if (preview.status === "registered") void workspaceStatus.refetch();
     },
     onError: (error) => {
@@ -173,15 +183,16 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
       return outcome?.status === "complete" ? null : registrationFailure(outcome?.error, "apply");
     },
     onSuccess: () => {
+      setRegistrationReview(null);
       registration.reset();
       void workspaceStatus.refetch();
     },
     onError: () => {
+      setRegistrationReview(null);
       registration.reset();
       void workspaceStatus.refetch();
     },
   });
-  const registrationReview = registration.data?.status === "ready" ? registration.data : null;
   const applyMutation = useMutation({
     mutationFn: async (hash: string) => callApply({ hash }),
     onSuccess: (applied) => {
@@ -248,7 +259,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
         at: new Date().toISOString(),
         text: fresh.refreshMode === "noop" ? "This standby steer is already empty." : fresh.idempotent ? "This chat was already reset."
           : fresh.deliveryError ? String(fresh.deliveryError)
-          : fresh.refreshMode === "rewind" ? "Conversation rewound and continuation brief sent."
+          : fresh.refreshMode === "rewind" ? "Steer reset. The continuation brief was sent."
           : "Replacement created. The previous chat is in the archive.",
       }),
     onError: fail,
@@ -370,7 +381,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   };
   const resultCard = result ? describeFactoryResult(result, resultActions) : null;
   const pauseDisabled = offline || paused === undefined || pauseAction.isPending;
-  const setupError = registration.data?.status === "blocked" ? registration.data.message
+  const setupError = registrationReview ? null : registration.data?.status === "blocked" ? registration.data.message
     : registration.error ? registrationFailure(registration.error, "preview")
       : confirmRegistration.error ? registrationFailure(confirmRegistration.error, "apply")
         : confirmRegistration.data ?? null;
@@ -395,13 +406,14 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
           statusFetching={workspaceStatus.isFetching}
           offline={offline}
           refresh={() => { void refetchStatus(); }}
-          setup={() => { confirmRegistration.reset(); registration.mutate(); }}
+          setup={() => { confirmRegistration.reset(); registration.mutate(undefined); }}
           setupBusy={registration.isPending || confirmRegistration.isPending}
           setupError={setupError}
           paused={!offline && paused === true}
           resumeFactory={() => pauseAction.mutate(false)}
           resumeFactoryDisabled={pauseDisabled}
           workerPermissions={workerPermissions}
+          limitOverride={limitOverride}
           focusContent={focusContent}
         />
         {supervisionErrors.pause ? <Text accessibilityRole="alert" style={styles.error}>{supervisionErrors.pause}</Text> : null}
@@ -418,25 +430,39 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
               <Text style={styles.body}>Set up this host and choose a model for your steer. Your settings save as you go.</Text>
               <FactoryConfigSections theme={theme} layout={layout} host={host} onContinueSetup={() => {
                 setSetupSettingsOpen(false);
-                registration.mutate();
+                registration.mutate(undefined);
               }} />
             </Modal.Content>
           </Modal>
         ) : null}
         {registrationReview ? (
           <Modal open title={REGISTER_WORKSPACE} onOpenChange={(open) => {
-            if (!open && !confirmRegistration.isPending) registration.reset();
+            if (!open && !confirmRegistration.isPending) setRegistrationReview(null);
           }}>
             <Modal.Content contentContainerStyle={{ gap: 10, paddingHorizontal: 12, paddingBottom: 12 }}>
-              {registrationReview.changes.map((change) => <Text key={change} style={styles.body}>{change}</Text>)}
+              {registrationReview.profiles ? <>
+                <Text style={styles.label}>Choose who coordinates the work here. You can add more steers later.</Text>
+                <ProfileChoices profiles={registrationReview.profiles} selectedId={registration.variables ?? registrationReview.profileId}
+                  disabled={offline || registration.isPending || confirmRegistration.isPending} unavailable={({ reason }) => Boolean(reason)}
+                  onSelect={(profileId) => registration.mutate(profileId)} theme={theme} />
+              </> : null}
+              {registrationReview.status === "ready" ? registrationReview.changes
+                .filter((change) => !registrationReview.profiles || change.startsWith("Adopt"))
+                .map((change) => <Text key={change} style={styles.body}>{change}</Text>) : null}
+              {registration.error || registrationReview.status === "blocked" ? <Text accessibilityRole="alert" style={styles.error}>
+                {registration.error ? registrationFailure(registration.error, "preview")
+                  : registrationReview.status === "blocked" ? registrationReview.message : null}
+              </Text> : null}
               <View style={styles.row}>
                 <Pressable accessibilityRole="button" style={styles.button}
-                  disabled={offline || confirmRegistration.isPending}
-                  onPress={() => confirmRegistration.mutate(registrationReview.hash)}>
-                  <Text style={styles.buttonText}>{confirmRegistration.isPending ? "Registering…" : "Confirm registration"}</Text>
+                  disabled={offline || busy || Boolean(registration.error) || registrationReview.status !== "ready"}
+                  onPress={() => {
+                    if (registrationReview.status === "ready") confirmRegistration.mutate(registrationReview.hash);
+                  }}>
+                  <Text style={styles.buttonText}>{confirmRegistration.isPending ? "Registering…" : "Register"}</Text>
                 </Pressable>
                 <Pressable accessibilityRole="button" style={{ padding: 10 }} disabled={confirmRegistration.isPending}
-                  onPress={() => registration.reset()}><Text style={styles.body}>Cancel</Text></Pressable>
+                  onPress={() => setRegistrationReview(null)}><Text style={styles.body}>Cancel</Text></Pressable>
               </View>
             </Modal.Content>
           </Modal>
@@ -445,6 +471,9 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
     </ScrollView>
   );
 }
+
+type RegistrationReview = ReturnType<typeof registrationPreview> &
+  { profiles?: readonly ProfileChoice[]; profileId?: string | null };
 
 export type FactoryResultStyles = {
   label: TextStyle;

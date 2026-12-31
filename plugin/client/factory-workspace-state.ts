@@ -1,5 +1,5 @@
 import type { RpcOutput } from "@getpaseo/plugin";
-import type { factoryPlan, factoryStatus, WorkerAttentionRow } from "../shared/factory.js";
+import type { factoryPlan, factoryStatus } from "../shared/factory.js";
 import { steerRouteNames, type SteerModel } from "../shared/model-label.js";
 import { steerQuotaConfirmation, resetSteerBlock } from "./steer-menu.js";
 import { type SteerPillRow } from "./steer-pill.js";
@@ -9,7 +9,6 @@ export type WorkspaceStatus = RpcOutput<typeof factoryStatus>;
 export function createFactorySteerFeed() {
   let snapshot = {
     rows: null as readonly SteerPillRow[] | null,
-    attention: [] as readonly WorkerAttentionRow[],
     receivedAt: Date.now(),
     disconnected: false,
   };
@@ -24,8 +23,8 @@ export function createFactorySteerFeed() {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
-    update(rows: readonly SteerPillRow[], attention: readonly WorkerAttentionRow[] = []) {
-      publish({ rows, attention, receivedAt: Date.now(), disconnected: false });
+    update(rows: readonly SteerPillRow[]) {
+      publish({ rows, receivedAt: Date.now(), disconnected: false });
     },
     disconnect() {
       publish({ ...snapshot, disconnected: true });
@@ -53,12 +52,17 @@ export function steerModelName(model: string | null, catalog: readonly SteerMode
   return steerRouteNames(model, null, catalog).modelName;
 }
 
+export function steerAccount({ accountName, accountAlias }: Pick<SteerPillRow, "accountAlias" | "accountName">) {
+  const account = accountName ?? accountAlias;
+  return account ? `ZeroSub ${account}` : null;
+}
+
 export function handoverRouteLabel(
-  { model, thinking, accountAlias }: Pick<SteerPillRow, "model" | "thinking" | "accountAlias">,
+  { model, thinking, ...account }: Pick<SteerPillRow, "model" | "thinking" | "accountAlias" | "accountName">,
   catalog: readonly SteerModel[] = [],
 ) {
   const { modelName, thinkingName } = steerRouteNames(model, thinking, catalog);
-  return [modelName, thinkingName, accountAlias ? `ZeroSub ${accountAlias}` : null].filter(Boolean).join(" · ");
+  return [modelName, thinkingName, steerAccount(account)].filter(Boolean).join(" · ");
 }
 
 export function steerActionEligibility(row: SteerPillRow) {

@@ -26,7 +26,7 @@ import { hasSteerBrief, AGENTS_KEY, currentFreshHint, updateAgentEntry } from '.
 import { formatCheckpointBlock, parseCheckpointBlock } from '../../shared/checkpoint-block.mjs';
 import { CHECKPOINT_NEXT_TEXT, WORKERS_KEY, archiveSuggestions, checkpointIsStale, checkpointNextStep, clipTask, collectPendingWakes, openWorkers as openRegisterWorkers, readWorkers } from './supervision.mjs';
 import { QUOTA_DEFAULTS, formatQuotaLine } from './quota.mjs';
-import { readRewindPoint, rewindAndBrief } from './rewind.mjs';
+import { hasNativeClear, readRewindPoint, rewindAndBrief } from './rewind.mjs';
 import { factoryCliCommand, STEER_CHECKPOINT_RULE } from './role-prompts.mjs';
 import { findingsPassage } from './findings.mjs';
 import { readSteerAction, readStagedSteerBrief, readCleanupAction, readEffectReceipt, effectReceiptKey, actionEntry, newSteerAction, reconcileSteerSend, unsettledAccountMove } from './steer-action.mjs';
@@ -409,7 +409,7 @@ export function composeBrief(status, {
   const stale = checkpointIsStale(checkpoint, epoch);
   if (!checkpoint?.task || stale) lines.push(worker ? 'Worker CHECKPOINT: none recorded.' : hasAssignments
     ? 'Task checkpoint: NONE RECORDED. Inspect the outgoing assignment records below and confirm the task if unclear.' : text.noCheckpoint);
-  if (requireCurrent && (!checkpoint?.task || stale || checkpoint.epoch !== epoch)) {
+  if (requireCurrent && (!checkpoint?.task || stale || checkpoint.carriedFrom || checkpoint.epoch !== epoch)) {
     lines.push(`! No checkpoint recorded for the current epoch ${epoch} before handoff.`);
   }
   if ((!checkpoint?.task || stale) && lastUserMessage && lastUserMessage !== interruption?.turnUserText) {
@@ -1129,7 +1129,7 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
   const result = {
     repo: status.repo, workspaceId: status.workspace.id, from: fromInfo.slot, to: toSlot,
     fromId: from?.id ?? null, toId: to.id, epoch: expected.epoch + 1, packet,
-    packetChars: packet.length, checkpoint: Boolean(status.checkpoint?.task && !checkpointIsStale(status.checkpoint, expected.epoch) && status.checkpoint.epoch === expected.epoch), checkpointAt: checkpointStamp(status.checkpoint),
+    packetChars: packet.length, checkpoint: Boolean(status.checkpoint?.task && !checkpointIsStale(status.checkpoint, expected.epoch) && !status.checkpoint.carriedFrom && status.checkpoint.epoch === expected.epoch), checkpointAt: checkpointStamp(status.checkpoint),
     applied: false, delivered: false, deliveryError: null, deliveryPending: false, deliveryBlocked: false, reply: null, previousNotified: false, selfTakeover, renameError: null,
     ...(requestingTurn ? { requestingTurn, queued: false } : {}),
     ...(activation ? { deliveryDetail: null } : {}),
@@ -1252,9 +1252,14 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
       fromId: holder?.id ?? fresh.activeAgentId, fromSlot: fresh.activeSteer, aliases: discoveryScopeAliases(discovery) });
     if (workers.length) next.workerHandover = { toId: to.id, epoch: next.epoch, scopeId, workers };
     const checkpoint = metadata[CHECKPOINT_KEY];
-    const failoverCheckpoint = failover && typeof checkpoint?.task === 'string' && checkpoint.task.trim() ? {
-      ...checkpoint, source: 'failover', failover: { kind: 'local-switch', previousSteer: fresh.activeSteer, reason: failover.reason },
-      updatedAt: next.switchedAt,
+    const hasTask = typeof checkpoint?.task === 'string' && checkpoint.task.trim();
+    // The new holder continues exactly this work, so its brief must present it as current.
+    const carried = activation && hasTask && !checkpointIsStale(checkpoint, fresh.epoch)
+      ? { epoch: next.epoch, carriedFrom: checkpoint.carriedFrom ?? { epoch: checkpoint.epoch ?? null, slot: fresh.activeSteer } } : null;
+    const nextCheckpoint = hasTask && (carried || failover) ? {
+      ...checkpoint, ...carried,
+      ...(failover ? { source: 'failover', failover: { kind: 'local-switch', previousSteer: fresh.activeSteer, reason: failover.reason },
+        updatedAt: next.switchedAt } : {}),
     } : null;
     if (queuedSwitch) {
       await checkSelfTakeover?.();
@@ -1274,7 +1279,7 @@ export async function switchSteer({ client, discovery, toSlot = null, toAgentId 
     held.verify(); // commit authority and delivery intent together
     await workspace.setMetadata({ [METADATA_KEY]: next,
       ...(switchAction ? { [AGENTS_KEY]: { ...entries, [to.id]: actionEntry(targetEntry, switchAction) } } : {}),
-      ...(failoverCheckpoint ? { [CHECKPOINT_KEY]: failoverCheckpoint } : {}),
+      ...(nextCheckpoint ? { [CHECKPOINT_KEY]: nextCheckpoint } : {}),
     });
     const writtenMeta = (await workspace.refresh())?.metadata;
     const written = writtenMeta?.[METADATA_KEY];
@@ -1395,10 +1400,11 @@ function rewindRequired(slot, workerId = null) {
  * the previous resume brief or first user_message id, or null when the daemon is
  * unreachable, or the agent has no user message (send-only history).
  */
-async function previewRewindPoint(fromId, rewindClient, previousBriefId) {
+async function previewRewindPoint(from, rewindClient, previousBriefId) {
+  const fromId = from.id;
   if (typeof rewindClient !== 'function' || !fromId) return null;
   try {
-    return await readRewindPoint(fromId, { createClient: rewindClient, previousBriefId, requireSupport: true });
+    return await readRewindPoint(fromId, { createClient: rewindClient, previousBriefId, requireSupport: true, nativeClear: hasNativeClear(from.provider) });
   } catch {
     return null;
   }
@@ -1420,7 +1426,7 @@ function rewindFallbackWarning(fromId, outcomeStatus) {
  * the rewind lands without sending a brief. Stage-only RPCs save the packet
  * in the same write that settles the rewind.
  */
-async function runTabRewind({ client, workspaceId, agentId, packet, checkpoint, lock, now, rewindClient, previousBriefId, checkPrivacy, send = true, stageRewind = false, note = null, authority = null, confirmRewind = null }) {
+async function runTabRewind({ client, workspaceId, agentId, packet, checkpoint, lock, now, rewindClient, previousBriefId, checkPrivacy, send = true, stageRewind = false, note = null, authority = null, confirmRewind = null, nativeClear = false }) {
   const workspace = client.workspaces.ref(workspaceId);
   const actionId = crypto.randomUUID();
   const action = await lock(workspaceLockName(workspaceId), async (held) => {
@@ -1438,14 +1444,14 @@ async function runTabRewind({ client, workspaceId, agentId, packet, checkpoint, 
     const epoch = metadata[METADATA_KEY]?.epoch ?? null;
     const staged = readStagedSteerBrief(entry);
     if (stageRewind && staged?.epoch === epoch && staged.composerClaim) throw new SwitchRefused('A brief transfer to the composer is already pending');
-    const reserved = { kind: 'rewind', wakeId: actionId, phase: 'rewinding', queuedAt: now().toISOString(), epoch, packet, previousBriefId: previousBriefId ?? null, previousAction: previous };
+    const reserved = { kind: 'rewind', wakeId: actionId, phase: 'rewinding', ...(nativeClear ? { nativeClear } : {}), queuedAt: now().toISOString(), epoch, packet, previousBriefId: previousBriefId ?? null, previousAction: previous };
     held.verify();
     await workspace.setMetadata({ [AGENTS_KEY]: { ...agents, [agentId]: actionEntry(entry, reserved) } });
     return reserved;
   });
   let privacyError;
   const outcome = await rewindAndBrief(agentId, packet, {
-    createClient: rewindClient, previousBriefId, skipBrief: !send, messageId: actionId,
+    createClient: rewindClient, previousBriefId, skipBrief: !send, messageId: actionId, nativeClear,
     beforeRewind: async (point) => {
       try {
         await checkPrivacy(agentId);
@@ -1530,7 +1536,7 @@ async function tryActiveRewind({ client, discovery, status, expected, slot, from
     await confirmPreview?.(current);
   };
   if (!apply) {
-    const point = await previewRewindPoint(from.id, rewindClient, previousBriefId);
+    const point = await previewRewindPoint(from, rewindClient, previousBriefId);
     if (!point) return { fallback: 'unavailable' };
     const route = await identity(point);
     if (!route.rewindSupported) return { fallback: 'unsupported' };
@@ -1546,7 +1552,7 @@ async function tryActiveRewind({ client, discovery, status, expected, slot, from
       provider: from.provider, model: from.model, idempotencyKey: null, packet, packetChars: packet.length,
       checkpoint, checkpointAt: checkpointStamp(status.checkpoint),
       applied: false, delivered: false, deliveryError: null, previousNotified: false, reused: false, renameError: null,
-      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', rewindPoint: point, ...route,
+      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', keepsMessages: hasNativeClear(from.provider), rewindPoint: point, ...route,
     };
   }
   const idem = freshRewindIdempotent(entry);
@@ -1564,7 +1570,7 @@ async function tryActiveRewind({ client, discovery, status, expected, slot, from
     note: entry?.note ?? null, noteAt: entry?.noteAt ?? null,
     lastMessage: await hintOf(client, from.id), language, workerModel, rewound: true, promptOptions,
   });
-  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, packet, checkpoint: status.checkpoint, lock, now, rewindClient, previousBriefId, send, stageRewind, checkPrivacy, confirmRewind,
+  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, nativeClear: hasNativeClear(from.provider), packet, checkpoint: status.checkpoint, lock, now, rewindClient, previousBriefId, send, stageRewind, checkPrivacy, confirmRewind,
     authority: { scopeId: expected.scope?.id ?? status.repo, epoch: expected.epoch, aliases: discoveryScopeAliases(discovery), callerId, config } });
   if (outcome.status !== 'rewound') {
     if (requireRefreshMode === 'rewind') {
@@ -2003,7 +2009,7 @@ export async function freshSteer({ client, discovery, config, apply = false, sen
   const hasPending = (sources, kind, slot = null) =>
     !!freshSourceRecord(discovery.mainWorkspace?.metadata, sources, kind, expected, slot, slot === expected.activeSteer);
   const tryRewind = (source, sources, kind, slot = null) => typeof rewindClient === 'function' && source &&
-    requireRefreshMode !== 'new-agent' && !hasPending(sources, kind, slot);
+    (requireRefreshMode !== 'new-agent' || hasNativeClear(source.provider)) && !hasPending(sources, kind, slot);
   const rewindArgs = { client, discovery, status, expected, config, apply, send, stageRewind, language, git, lock, now,
     workerModel, rewindClient, checkPrivacy, requireRefreshMode, promptOptions, confirmPreview, intent };
   const target = wantSlot ? String(slotArg).trim().toUpperCase() : expected.activeSteer;
@@ -2083,7 +2089,7 @@ async function tryTabRewind({ client, discovery, status, expected, from, kind, p
     ...packetArgs,
   });
   if (!apply) {
-    const point = await previewRewindPoint(from.id, rewindClient, previousBriefId);
+    const point = await previewRewindPoint(from, rewindClient, previousBriefId);
     if (!point) return { fallback: 'unavailable' };
     const route = await identity(point);
     if (!route.rewindSupported) return { fallback: 'unsupported' };
@@ -2095,7 +2101,7 @@ async function tryTabRewind({ client, discovery, status, expected, from, kind, p
       provider: from.provider, model: from.model, idempotencyKey: null, packet, packetChars: packet.length,
       checkpoint, checkpointAt: checkpointStamp(status.checkpoint),
       applied: false, delivered: false, deliveryError: null, previousNotified: false, reused: false, renameError: null,
-      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', rewindPoint: point, ...route,
+      warnings: [], fallbackFrom: null, profileSuggestion: null, refreshMode: 'rewind', keepsMessages: hasNativeClear(from.provider), rewindPoint: point, ...route,
     };
   }
   const idem = freshRewindIdempotent(entry);
@@ -2111,7 +2117,7 @@ async function tryTabRewind({ client, discovery, status, expected, from, kind, p
   const packet = await packetOf();
   const savedCheckpoint = kind === 'worker' ? { capturedAt: entry?.noteAt } : status.checkpoint;
   const block = kind === 'worker' ? parseCheckpointBlock(packet) : null;
-  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, packet, checkpoint: savedCheckpoint, lock, now, rewindClient, previousBriefId, send, stageRewind: stageRewind && kind === 'steer', checkPrivacy, confirmRewind, note: block ? formatCheckpointBlock(block) : null });
+  const { outcome, recordingError, stageId } = await runTabRewind({ client, workspaceId: status.workspace.id, agentId: from.id, nativeClear: hasNativeClear(from.provider), packet, checkpoint: savedCheckpoint, lock, now, rewindClient, previousBriefId, send, stageRewind: stageRewind && kind === 'steer', checkPrivacy, confirmRewind, note: block ? formatCheckpointBlock(block) : null });
   if (outcome.status !== 'rewound') {
     if (requireRefreshMode === 'rewind') {
       const error = new SwitchRefused(`Bound rewind route failed (${outcome.status}${outcome.error ? `: ${outcome.error}` : ''}). ${rewindRequired(resultBase.slot, kind === 'worker' ? from.id : null).message} The brief is kept.`);

@@ -88,18 +88,13 @@ test("compact-warm acts on a cooling active steer with a fresh checkpoint", () =
   assert.match(d.reason, /compact-warm agent-1/);
 });
 
-test("clear needs the mode plus the acknowledgement", () => {
+test("choosing clear is enough to start fresh", () => {
   const off = decideCleanupAction(input({ settings: { ...CLEANUP_DEFAULTS, mode: "off" } }));
   assert.equal(off.action, null);
   assert.match(off.reason, /mode is off/);
-  const gated = decideCleanupAction(
-    input({ settings: { ...CLEANUP_DEFAULTS, mode: "clear", clearAcknowledged: false } }),
-  );
-  assert.equal(gated.action, null);
-  assert.match(gated.reason, /clearAcknowledged/);
   const go = decideCleanupAction(
     input({
-      settings: { ...CLEANUP_DEFAULTS, mode: "clear", clearAcknowledged: true },
+      settings: { ...CLEANUP_DEFAULTS, mode: "clear" },
       lastTurnEndedAt: at(NOW - 2 * HOUR),
     }),
   );
@@ -120,7 +115,7 @@ test("each global gate denies on its own", () => {
   );
 });
 
-test("only factory agents in providers and roles act", () => {
+test("only factory agents in the chosen roles act", () => {
   assert.match(decideCleanupAction(input({ labels: null })).reason, /not a factory/);
   assert.match(
     decideCleanupAction(input({ labels: { "wsf.scope": "s", "wsf.role": "advisor" } })).reason,
@@ -131,12 +126,6 @@ test("only factory agents in providers and roles act", () => {
       input({ settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", roles: ["worker"] } }),
     ).reason,
     /not in roles/,
-  );
-  assert.match(
-    decideCleanupAction(
-      input({ settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["codex"] } }),
-    ).reason,
-    /not in providers/,
   );
   assert.match(decideCleanupAction(input({ archivedAt: at(NOW) })).reason, /archived/);
 });
@@ -170,7 +159,7 @@ test("idle and context thresholds fail closed on unknown values", () => {
   assert.match(decideCleanupAction(input({ contextTokens: 99_999, contextWindowMaxTokens: 1_000_000 })).reason, /below 100000/);
   assert.equal(decideCleanupAction(input({ contextTokens: 100_000, contextWindowMaxTokens: 1_000_000 })).action, "compact-warm");
   const clearIdle = input({
-    settings: { ...CLEANUP_DEFAULTS, mode: "clear", clearAcknowledged: true },
+    settings: { ...CLEANUP_DEFAULTS, mode: "clear" },
     lastTurnEndedAt: at(NOW - 55 * 60_000),
   });
   assert.match(decideCleanupAction(clearIdle).reason, /below 60m/);
@@ -418,7 +407,7 @@ test("compact thresholds follow the profile and the model group", () => {
     provider: "codex",
     model: "gpt-6.2-sol",
     checkpoint: { task: "Ship it", capturedAt: at(NOW - 5 * MIN), interrupted: null },
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"] },
+    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
   };
   assert.match(
     decideCleanupAction(input({ ...codex, lastTurnEndedAt: at(NOW - 20 * MIN) })).reason,
@@ -464,7 +453,7 @@ test("already cold contexts get fresh-recommended, never a compact", () => {
   const codex = {
     provider: "codex",
     model: "gpt-6.2-sol",
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"] },
+    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
   };
   const coldCodex = decideCleanupAction(input({ ...codex, lastTurnEndedAt: at(NOW - 31 * MIN) }));
   assert.equal(coldCodex.action, "fresh-recommended");
@@ -472,32 +461,23 @@ test("already cold contexts get fresh-recommended, never a compact", () => {
   // Clear is free, so it still clears long-cold contexts.
   const cleared = decideCleanupAction(
     input({
-      settings: { ...CLEANUP_DEFAULTS, mode: "clear", clearAcknowledged: true },
+      settings: { ...CLEANUP_DEFAULTS, mode: "clear" },
       lastTurnEndedAt: at(NOW - 5 * HOUR),
     }),
   );
   assert.equal(cleared.action, "clear");
 });
 
-test("mode clear maps Codex to compact, never /clear", () => {
-  const codexClear = {
-    provider: "codex",
-    model: "gpt-6.2-sol",
-    checkpoint: { task: "Ship it", capturedAt: at(NOW - 5 * MIN), interrupted: null },
-    settings: { ...CLEANUP_DEFAULTS, mode: "clear", providers: ["claude", "codex"] },
-    lastTurnEndedAt: at(NOW - 26 * MIN),
-  };
-  const mapped = decideCleanupAction(input(codexClear));
-  assert.equal(mapped.action, "compact-warm");
-  assert.equal(mapped.command, COMPACT_COMMAND);
-  assert.match(mapped.reason, /maps to compact/);
-  // No acknowledgement needed: nothing is cleared.
-  assert.equal(mapped.command === CLEAR_COMMAND, false);
-  const coldCodex = decideCleanupAction(
-    input({ ...codexClear, lastTurnEndedAt: at(NOW - 45 * MIN) }),
-  );
-  assert.equal(coldCodex.action, "fresh-recommended");
-  assert.match(coldCodex.reason, /already passed the 30m/);
+test("starting fresh works for every provider and never sends /clear outside Claude", () => {
+  for (const [provider, model] of [["codex", "gpt-6.2-sol"], ["antigravity", "gemini-3-pro"], ["antigravity", "claude-opus-5-6"]]) {
+    const settings = { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30 };
+    const idle = { provider, model, settings, lastTurnEndedAt: at(NOW - 45 * MIN) };
+    const fresh = decideCleanupAction(input(idle));
+    assert.equal(fresh.action, "fresh-recommended", provider);
+    assert.equal(fresh.command, null);
+    assert.equal(shouldRewindFresh({ action: fresh.action, provider, settings }), true);
+    assert.match(decideCleanupAction(input({ ...idle, lastTurnEndedAt: at(NOW - 20 * MIN) })).reason, /below 30m/);
+  }
 });
 
 test("quota gates the compact; unknown quota fails closed, clear stays free", () => {
@@ -516,7 +496,7 @@ test("quota gates the compact; unknown quota fails closed, clear stays free", ()
   );
   const clearAtLimit = decideCleanupAction(
     input({
-      settings: { ...CLEANUP_DEFAULTS, mode: "clear", clearAcknowledged: true },
+      settings: { ...CLEANUP_DEFAULTS, mode: "clear" },
       lastTurnEndedAt: at(NOW - 2 * HOUR),
       quotaAvailable: false,
       entry: { needsResume: { reason: "limit", at: at(NOW - MIN) } },
@@ -562,7 +542,7 @@ test("package boundaries recommend fresh: idle workers and steers without open w
       model: "gpt-6.2-sol",
       lastTurnEndedAt: at(NOW - 26 * MIN),
       entry: { note: "task: x", noteAt: at(NOW - 10 * MIN) },
-      settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"] },
+      settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
     }),
   );
   assert.equal(worker.action, "fresh-recommended");
@@ -582,7 +562,7 @@ test("package boundaries recommend fresh: idle workers and steers without open w
       model: "gpt-6.2-sol",
       lastTurnEndedAt: at(NOW - 60 * MIN),
       entry: { note: "task: x", noteAt: at(NOW - 59 * MIN) },
-      settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"] },
+      settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
     }),
   );
   assert.equal(workerCold.action, "fresh-recommended");
@@ -694,44 +674,13 @@ test("currentFreshHint keeps only current hints", () => {
   );
 });
 
-test("shouldRewindFresh gates the rewind execution by setting and group", () => {
-  const on = { ...CLEANUP_DEFAULTS, rewindFresh: true };
-  const off = { ...CLEANUP_DEFAULTS, rewindFresh: false };
-  assert.equal(CLEANUP_DEFAULTS.rewindFresh, false, "default off");
-  // Codex (compact-only groups) with the setting on.
-  assert.equal(
-    shouldRewindFresh({ action: "fresh-recommended", provider: "codex", model: "gpt-6.2-sol", settings: on }),
-    true,
-  );
-  assert.equal(
-    shouldRewindFresh({ action: "fresh-recommended", provider: "codex", model: "gpt-5.5", settings: on }),
-    true,
-  );
-  // Setting off: hint only.
-  assert.equal(
-    shouldRewindFresh({ action: "fresh-recommended", provider: "codex", model: "gpt-6.2-sol", settings: off }),
-    false,
-  );
-  assert.equal(
-    shouldRewindFresh({ action: "fresh-recommended", provider: "codex", model: "gpt-6.2-sol", settings: CLEANUP_DEFAULTS }),
-    false,
-  );
-  // Claude keeps its native /clear even with the setting on.
-  assert.equal(
-    shouldRewindFresh({ action: "fresh-recommended", provider: "claude", model: null, settings: on }),
-    false,
-  );
-  // Other groups and other actions never rewind.
-  assert.equal(
-    shouldRewindFresh({ action: "fresh-recommended", provider: "muse", model: "m", settings: on }),
-    false,
-  );
-  assert.equal(
-    shouldRewindFresh({ action: "compact-warm", provider: "codex", model: "gpt-6.2-sol", settings: on }),
-    false,
-  );
-  assert.equal(
-    shouldRewindFresh({ action: null, provider: "codex", model: "gpt-6.2-sol", settings: on }),
-    false,
-  );
+test("only starting fresh rewinds, and Claude keeps its native clear", () => {
+  const clear = { ...CLEANUP_DEFAULTS, mode: "clear" };
+  const rewinds = (action, provider, settings) => shouldRewindFresh({ action, provider, settings });
+  assert.equal(rewinds("fresh-recommended", "codex", clear), true);
+  assert.equal(rewinds("fresh-recommended", "antigravity", clear), true);
+  assert.equal(rewinds("fresh-recommended", "claude", clear), false);
+  assert.equal(rewinds("compact-warm", "codex", clear), false);
+  assert.equal(rewinds("fresh-recommended", "codex", { ...clear, mode: "compact-warm" }), false);
+  assert.equal(rewinds("fresh-recommended", "codex", CLEANUP_DEFAULTS), false);
 });

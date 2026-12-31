@@ -9,7 +9,7 @@ import { listScopes, sameScopeId } from "./core/scope.mjs";
 import { guardScope, ScopeGuardError, scopeHolder } from "./core/scope-guard.mjs";
 import { lastAssistantText, parseCheckpointBlock, requireFreshPrivacy, SwitchRefused } from "./core/steer.mjs";
 import { WORKERS_KEY } from "./core/supervision.mjs";
-import { CLEANUP_DEFAULTS, cleanupIdentity, formatResumeMessage, type ResumeClearSettings } from "../shared/idle-cleanup.js";
+import { CLEANUP_DEFAULTS, cleanupIdentity, formatResumeMessage, type ResumeClearSettings, type SteerLimitResume } from "../shared/idle-cleanup.js";
 import { decideSteerDelivery } from "./steer-routing.js";
 import { deliverSteer, finishSteerDelivery, type DeliveryResult, type SteerDeliveryDeps } from "./steer-delivery.js";
 import { resumeFingerprint } from "../shared/preview.js";
@@ -242,6 +242,32 @@ async function applyWorkerResume(paseo: any, mainId: string, agentId: string, sc
     else await ref.send(formatResumeMessage(brief));
     return { agentId, status: "sent", cleared: false, detail: "Worker resume brief sent." };
   });
+}
+
+/**
+ * Continues the steer in control once its provider limit has reset. Quota
+ * admission holds the brief until then. The turn id makes the send idempotent.
+ */
+export async function resumeSteerAfterLimit(paseo: any, scope: any, agentId: string | null, metadata: any, deps: ResumeApplyDeps): Promise<DeliveryResult | null> {
+  const state = metadata?.[METADATA_KEY];
+  if (!agentId) return null;
+  const entry = metadata?.[AGENTS_KEY]?.[agentId];
+  const retry = entry?.limitResume as SteerLimitResume | null | undefined;
+  const nowMs = deps.now ? Date.parse(deps.now()) : Date.now();
+  if (!retry || entry.needsResume?.reason !== "limit" || entry.lastTurnId !== retry.turnId || retry.notBefore > nowMs ||
+      state.queuedSwitch || !deps.buildBrief) return null;
+  const agent = (await paseo.agents.ref(agentId).refresh())?.agent;
+  const identity = cleanupIdentity(agent?.labels);
+  if (identity?.role !== "steer" || !sameScopeId(identity.scopeId, scope.id) || agent.archivedAt || agent.background ||
+      hasActiveAgentWork(agent, entry) || resumeActionBarrier(entry, agentId, "steer") ||
+      !(await steerQuotaAdmission(agent, entry, { ...deps, paseo }, metadata[AGENTS_KEY])).allowed) return null;
+  const brief = await deps.buildBrief(paseo, scope.workspaceId, agentId);
+  if (!brief) return null;
+  return deliverSteer(paseo, {
+    workspaceId: scope.workspaceId, agentId, epoch: state.epoch,
+    actionId: `wsf-steer-limit-resume-${agentId}-${retry.turnId}`,
+    text: formatResumeMessage(brief),
+  }, deps);
 }
 
 interface ResumeApplyResult extends DeliveryResult {

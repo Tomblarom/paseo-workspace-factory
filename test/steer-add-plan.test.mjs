@@ -98,7 +98,8 @@ test('plan uses role priority and leaves host preferences untouched', () => {
 test('plan allows explicit gaps and validates slot normalization, vacancy, occupied and full', () => {
   assert.equal(planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, slot: 'a' }).slot, 'A');
   assert.equal(planSteerAdd(CONFIG, PROVIDERS, [liveSteer('A')], { ...BASE, slot: 'E' }).slot, 'E');
-  assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, activeSlot: 'A' }), /Active Steer A has no live holder/);
+  assert.equal(planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, activeSlot: 'A' }).slot, 'B', 'an archived active steer can be replaced');
+  assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, slot: 'A', activeSlot: 'A' }), /Active Steer A has no live holder/);
   assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [liveSteer('A')], { ...BASE, slot: 'A' }), /already occupied by live steer/);
   for (const bad of ['AA', '1']) {
     assert.throws(() => planSteerAdd(CONFIG, PROVIDERS, [], { ...BASE, slot: bad }), /single capital letter A-Z/);

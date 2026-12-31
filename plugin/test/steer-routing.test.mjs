@@ -78,7 +78,7 @@ test("native routes require positive capability and eligibility evidence, plus q
 test("only create policy can reserve a comparator candidate, and reuse or reconciliation takes precedence", async () => {
   const snapshot = await readRoutingSnapshot({}, []);
   assert.equal(noSuitableSteerPolicy(snapshot.config), "wait");
-  for (const policy of ["wait", "offer", "create"]) {
+  for (const policy of ["wait", "stay", "create"]) {
     snapshot.config = { routing: { noSuitableSteer: policy } };
     assert.equal(noSuitableSteerPolicy(snapshot.config), policy);
     assert.equal(!!managedSteerRouteCandidate(snapshot, creationInput())?.candidate, policy === "create");
@@ -103,7 +103,12 @@ test("automatic delivery keeps the chat even when cold, large, or recovering", (
     }
   }
   const context = { warmth: "cold", settings: null };
-  assert.equal(decideSteerDelivery({ ...context, provider: "claude", manual: true, keepChatHistory: true }), "rewind");
+  assert.equal(decideSteerDelivery({ ...context, provider: "claude", manual: true, keepChatHistory: true }), "clear");
+  // "messages" allows only a reset that leaves the messages in the tab.
+  assert.equal(decideSteerDelivery({ ...context, provider: "claude", keepChatHistory: "messages" }), "clear");
+  for (const provider of ["codex", "agy", "copilot"]) {
+    assert.equal(decideSteerDelivery({ ...context, provider, keepChatHistory: "messages" }), "send");
+  }
   assert.equal(decideSteerDelivery({ ...context, provider: "claude-api", keepChatHistory: false }), "clear");
   assert.equal(decideSteerDelivery({ ...context, provider: "codex", keepChatHistory: false }), "rewind");
 });

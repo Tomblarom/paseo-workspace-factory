@@ -117,9 +117,10 @@ test("explicit lists and strategy survive migration; current and future versions
   assert.equal(fromV3.noSuitableSteer, "wait");
   assert.deepEqual(fromV3.legacySnapshot, migrated.legacySnapshot);
   const explicitV3 = migrateFactoryConfig({ ...migrated, noSuitableSteer: "offer" }, 3);
-  assert.equal(explicitV3.noSuitableSteer, "offer");
-  assert.strictEqual(migrateFactoryConfig(migrated, 5), migrated);
+  assert.equal(explicitV3.noSuitableSteer, "wait");
+  assert.equal(migrateFactoryConfig({ ...migrated, noSuitableSteer: "offer" }, 5).noSuitableSteer, "wait");
   assert.strictEqual(migrateFactoryConfig(migrated, 6), migrated);
+  assert.strictEqual(migrateFactoryConfig(migrated, 7), migrated);
   assert.equal(migrateFactoryConfig(null, 1), null);
 });
 
@@ -143,7 +144,7 @@ test("deduplication compares the effective v2 profile defaults and every route d
 
 test("defaults and legacy inputs derive missing lists without replacing explicit empty lists", () => {
   const defaults = factoryConfigSettings.schema.parse({});
-  assert.equal(factoryConfigSettings.version, 5);
+  assert.equal(factoryConfigSettings.version, 6);
   assert.deepEqual(defaults.steerPriority, []);
   assert.deepEqual(defaults.advisorPriority, []);
   assert.equal(defaults.routingStrategy, "efficiency");

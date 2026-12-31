@@ -10,7 +10,7 @@
 // ../shared/supervise.ts. Only erasable TypeScript: node --test imports this
 // file with type stripping (see plugin/test/ts-resolve-hooks.mjs).
 import { deliverSteer, dispatchAssignmentReport, finishSteerDelivery, isAutomaticActivation, pendingSteerDelivery, type EventBatch, type SteerDeliveryDeps } from "./steer-delivery.js";
-import { applyResume } from "./resume-apply.js";
+import { applyResume, resumeSteerAfterLimit } from "./resume-apply.js";
 import { ASSIGNMENT_KEY } from "./core/assign.mjs";
 import { scopeHolder } from "./core/scope-guard.mjs";
 import { isAdvisorSteer } from "./core/config.mjs";
@@ -20,7 +20,7 @@ import { resolveSteerAdd } from "./core/models.mjs";
 import { requestDigest } from "./core/steer-create.mjs";
 import { readCleanupAction, readEffectReceipt, readStagedSteerBrief, readSteerAction } from "./core/steer-action.mjs";
 import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyAdmission, steerRouteFailure } from "./steer-admission.js";
-import { managedSteerRouteCandidate, noSuitableSteerPolicy, readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type ManagedCreation, type RoutingSnapshot } from "./steer-routing.js";
+import { managedSteerRouteCandidate, noSuitableSteerPolicy, withWorkspaceLimitPolicy, readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type ManagedCreation, type RoutingSnapshot } from "./steer-routing.js";
 import { hasActiveAgentWork } from "./agent-context.js";
 import { activeWorkerTurn, canMarkWorkerStale, filterStaleWorkerEvents, isExplicitScopeWorker, workerHasBackgroundWork, type WakeEvent } from "./worker-wakes.js";
 import { migrateWaitingWorkers, recoverWorkerPermissions } from "./worker-permissions.js";
@@ -1118,6 +1118,14 @@ export async function flushAllScopes(paseo: any, deps: SuperviseDeps & { state?:
         }
       }
     }
+    if (settings?.enabled && deps.buildBrief && !deps.draining &&
+        (deps.bootCheckDone ?? isBootCheckDone()) && !isDrainMarkerActive(meta?.[DRAIN_METADATA_KEY], stampsOf(deps).nowMs)) {
+      try {
+        await resumeSteerAfterLimit(paseo, scope, wsfOf(meta) ? activeHolder(paseoState, scope, wsfOf(meta)) : null, meta, { ...deliveryDeps(deps), now: () => stampsOf(deps).nowIso, buildBrief: deps.buildBrief });
+      } catch (error) {
+        logOf(deps)(`[factory] supervise: steer resume after its limit for ${scope.id} failed (${error instanceof Error ? error.message : String(error)})`);
+      }
+    }
     const hasBrief = Object.values(meta?.[AGENTS_KEY] ?? {}).some((entry) => retryableDelivery(entry, meta, settings?.enabled === true));
     if (!hasBrief && !meta?.[METADATA_KEY]?.workerHandover && !meta?.[METADATA_KEY]?.queuedSwitch && !collectPendingWakes(readWorkers(meta)).some((event: WakeEvent) => settings?.enabled || event.alertId)) continue;
     try {
@@ -1338,7 +1346,6 @@ interface FailoverResult {
   logged?: boolean;
   /** Earliest resetsAt to retry at when the check waits for quota (`wait-reset`). */
   wakeAt?: string | null;
-  offer?: { kind: "create-steer"; scopeId: string; workspaceId: string };
 }
 
 /**
@@ -1505,7 +1512,7 @@ async function prepareManagedFailover(
     const quiet = await supervisionQuiet(paseo, [mainId], deps);
     if (!liveSettings?.enabled || liveSettings.paused || quiet) return { action: "wait", reason: quiet ?? (liveSettings?.paused ? "paused" : "disabled") };
     const delivery = deliveryDeps(deps);
-    const config = await (delivery.getConfig?.() ?? null);
+    const config = withWorkspaceLimitPolicy(await (delivery.getConfig?.() ?? null), metadata);
     const persist = async (next: ManagedCreation) => {
       held.verify();
       await workspace.setMetadata({ [MANAGED_CREATION_KEY]: next });
@@ -1696,7 +1703,7 @@ export async function runFailoverCheck(
     workspace.id === mainId ? { ...workspace, metadata: meta } : workspace) };
   const routing = await readRoutingSnapshot({ ...deliveryDeps(deps), ...deps, paseo,
     now: () => nowIso }, routingState.workspaces, routingState.agents);
-  const config = routing.config;
+  const config = withWorkspaceLimitPolicy(routing.config, meta);
   const rows = steerRows(paseoState, scope, agentState, config);
   const holder = activeHolder(paseoState, scope, wsf);
   if (deps.failingAgentId !== undefined && holder !== deps.failingAgentId) return { action: "clear", reason: "holder-changed" };
@@ -1816,6 +1823,11 @@ export async function runFailoverCheck(
   const holderAdmission = holderAgent && holder ? quotaAdmission(holderAgent, agentState[holder], routing, agentState) : null;
   if (quotaLimitUnconfirmed(deps.quotaTrigger, holderAdmission)) return { action: "wait", reason: "quota-limit-unconfirmed" };
 
+  const policy = noSuitableSteerPolicy(config);
+  if (policy === "stay" && holderAdmission?.confirmation === "depleted") {
+    return waitReset() ?? { action: "wait", reason: "limit-stay" };
+  }
+
   const alternatives = failoverRouteCandidates(chain, routingState, routing, rows, mainId, holderAgent, holderAdmission);
   const asked = new Set(stored?.asked ?? []);
   const observation = { epoch: wsf.epoch, holderId: holder, accountId: holderAdmission?.accountId ?? null };
@@ -1824,7 +1836,6 @@ export async function runFailoverCheck(
   const local = alternatives.filter(({ target }) => target.kind === "steer");
   let next = select(local.filter(({ agentId }) => !asked.has(agentId))) ?? select(local);
 
-  const policy = noSuitableSteerPolicy(config);
   const pendingCreation = asRecord(reMeta[MANAGED_CREATION_KEY])?.phase === "pending";
   if (pendingCreation || (!next && policy === "create")) {
     const managed = await prepareManagedFailover(paseo, scope, {
@@ -1835,9 +1846,6 @@ export async function runFailoverCheck(
       return runFailoverCheck(paseo, scope, { ...deps, state: undefined, scopes: undefined, managedReplanned: true });
     }
     if (managed) return managed;
-  }
-  if (!next && policy === "offer") {
-    return { action: "wait", reason: "offer-create-steer", offer: { kind: "create-steer", scopeId: scope.id, workspaceId: mainId } };
   }
   if (!next) {
     const domain = alternatives.filter(({ target }) => target.kind === "domain");

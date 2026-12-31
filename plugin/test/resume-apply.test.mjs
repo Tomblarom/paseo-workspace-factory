@@ -21,12 +21,13 @@ const {
   SWEEP_PENDING_REASON,
   formatResumeMessage,
   mayResumeClear,
+  nextLimitResume,
 } = await import("../shared/idle-cleanup.ts");
 import { resumeFingerprint } from "../shared/preview.ts";
 // Shared modules import each other through `.js` specifiers, so
 // they must load dynamically after the resolve hook is registered.
 const { factoryResumeSettings } = await import("../shared/settings.ts");
-import { factoryResumeApply } from "../shared/factory.ts";
+const { factoryResumeApply } = await import("../shared/factory.ts");
 import { LABEL, METADATA_KEY, readPaseoState } from "../server/core/paseo.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
 import { effectReceiptKey } from "../server/core/steer-action.mjs";
@@ -569,6 +570,7 @@ test("cold and large interrupted workers use fresh --worker before receiving the
   for (const options of [{ minutes: 8, tokens: 2000 }, { minutes: 1, tokens: 100_000 }]) {
     const { world, ws, worker, discovery, paseo } = interruptedWorker(options);
     const now = () => at(NOW);
+    let session = "old-session";
     const applied = await resumeApply.applyResume(paseo, { workspaceId: ws.id, agentId: worker.id }, {
       lock: noLock, now,
       buildBrief: async () => assert.fail("no brief on the old context"),
@@ -578,9 +580,11 @@ test("cold and large interrupted workers use fresh --worker before receiving the
           client: paseo, discovery: discovery(), config: {}, workerId: agentId, apply: true, notifyPrevious: false, lock: noLock,
           now: () => new Date(now()),
           rewindClient: async () => ({
-            fetchAgentTimeline: async () => ({ entries: [{ item: { type: "user_message", messageId: "user-first" } }] }),
-            rewindAgent: async (...args) => world.calls.push(["rewind", ...args]),
-            sendMessage: async (id, brief) => world.calls.push(["rewind.brief", id, brief]),
+            fetchAgent: async () => ({ agent: { status: "idle", persistence: { sessionId: session } } }),
+            sendMessage: async (id, text) => {
+              world.calls.push(["rewind", id, text]);
+              if (text === "/clear") session = "new-session";
+            },
           }),
         });
       },
@@ -588,7 +592,7 @@ test("cold and large interrupted workers use fresh --worker before receiving the
     assert.equal(applied.status, "sent");
     assert.deepEqual(sendsTo(world, worker.id), []);
     const effects = world.calls.filter(([kind]) => kind.startsWith("rewind"));
-    assert.deepEqual(effects[0], ["rewind", worker.id, "user-first", "conversation"]);
+    assert.deepEqual(effects[0], ["rewind", worker.id, "/clear"]);
     assert.match(effects[1][2], /Task: Repair PWM[\s\S]*next: ship/);
     assert.doesNotMatch(effects[1][2], /ship it/);
   }
@@ -619,7 +623,7 @@ test("worker fresh fallback transfers supervision before sending to the replacem
   assert.deepEqual(sendsTo(world, worker.id), []);
 });
 
-test("the steer pill, attention feed and delivery agree on the account cache boundary", async () => {
+test("the steer pill and delivery agree on the account cache boundary", async () => {
   for (const [auth, minutes, expected] of [
     ["subscription", 5, "warm"], ["subscription", 60, "cold"],
     ["api", 4, "cooling"], ["api", 5, "cold"], [null, 4, "cooling"], [null, 5, "cold"],
@@ -639,10 +643,7 @@ test("the steer pill, attention feed and delivery agree on the account cache bou
     const routes = auth ? { accounts: [{ id: "route", family: "claude", auth }],
       agentAccount: { [steer.id]: "route", [worker.id]: "route" }, pending: {} } : null;
     const [pill] = collectSteerStates(state, { settings: CLEANUP_DEFAULTS, nowMs: NOW, zerosub: routes });
-    const [attention] = sweep.collectWorkerAttention(state, CLEANUP_DEFAULTS, NOW, routes);
-    assert.equal(attention.agentId, worker.id);
     assert.equal(pill.warmth, expected);
-    assert.equal(attention.warmth, expected);
     assert.equal(pill.headerFacts.includes("Billing path unconfirmed"), auth === null);
     const renewals = [];
     const result = await deliverSteer(paseo, { workspaceId: ws.id, agentId: steer.id, text: "wake" }, {
@@ -655,7 +656,7 @@ test("the steer pill, attention feed and delivery agree on the account cache bou
   }
 });
 
-test("running steer and worker chats stay out of cold attention past the cache window", async () => {
+test("a running steer stays warm past the cache window", async () => {
   const world = makeWorld();
   const { ws, steer } = provisioned(world);
   steer.status = "running";
@@ -670,7 +671,6 @@ test("running steer and worker chats stay out of cold attention past the cache w
   const [pill] = collectSteerStates(state, { settings: CLEANUP_DEFAULTS, nowMs: NOW });
   assert.equal(pill.state, "running");
   assert.equal(pill.warmth, "warm");
-  assert.deepEqual(sweep.collectWorkerAttention(state, CLEANUP_DEFAULTS, NOW, null), []);
 });
 
 test("applyResume is idempotent while a cleanup is pending", async () => {
@@ -801,6 +801,41 @@ test("resuming an inactive steer does not replace the scope checkpoint", async (
     lock: noLock, beforeDelivery: async () => { throw new Error("stop before delivery"); },
   }), /stop before delivery/);
   assert.equal(ws.metadata[CHECKPOINT_KEY].task, "active task");
+});
+
+test("a limited steer continues once, by itself, after its reset", async () => {
+  const world = makeWorld();
+  const { ws, steer } = provisioned(world);
+  // Claude would compact the cold chat first and send the brief afterwards.
+  steer.provider = "codex";
+  const failedAt = at(NOW - 2 * HOUR);
+  const limited = { lastTurnId: "turn-9", lastTurnEndedAt: failedAt, outcome: "failed",
+    needsResume: { reason: "limit", at: failedAt },
+    quotaLimit: { provider: "codex", model: "m", at: failedAt, resetAt: at(NOW + HOUR) },
+    limitResume: { turnId: "turn-9", attempts: 1, notBefore: NOW - HOUR } };
+  ws.metadata[AGENTS_KEY] = { [steer.id]: limited };
+  let nowMs = NOW;
+  const tick = (extra = {}) => resumeApply.resumeSteerAfterLimit(fakeClient(world), { id: REPO, workspaceId: ws.id }, steer.id, ws.metadata,
+    { lock: noLock, now: () => at(nowMs), keepChatHistory: async () => true, buildBrief: async () => "Continue the task", ...extra });
+  assert.equal(await tick(), null, "waits for the reset");
+  nowMs = NOW + 2 * HOUR;
+  ws.metadata[AGENTS_KEY][steer.id] = { ...limited, lastTurnId: "turn-10" };
+  assert.equal(await tick(), null, "a newer turn cancels the continuation");
+  ws.metadata[AGENTS_KEY][steer.id] = limited;
+  const first = await tick();
+  assert.equal(first?.status, "sent", first?.detail);
+  assert.equal((await tick())?.status ?? "sent", "sent");
+  const sends = sendsTo(world, steer.id);
+  assert.equal(sends.length, 1);
+  assert.match(sends[0], /Continue the task/);
+});
+
+test("repeated limits back off and stop", () => {
+  let previous = null;
+  const waits = [];
+  while ((previous = nextLimitResume("turn", previous, 0))) waits.push(previous.notBefore / MIN);
+  assert.deepEqual(waits, [1, 5, 10, 20, 40, 60, 60, 60]);
+  assert.equal(nextLimitResume(null, null, 0), null);
 });
 
 test("applyResume clears claude through runCleanup and passes the F4 note", async () => {

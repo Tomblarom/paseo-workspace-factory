@@ -21,7 +21,7 @@ import { steerQuotaAdmission as quotaOnlyAdmission, activationQuotaAdmission, qu
 import { routeMatchesIntent } from "./core/routing.mjs";
 import { readRoutingSnapshot, routingProjection, steerRouteCandidate, planSteerRoutes, type RoutingIntent } from "./steer-routing.js";
 import {
-  cleanupIdentity, formatResumeMessage, isClaudeProvider, RESUME_PENDING_REASON,
+  cleanupIdentity, formatResumeMessage, isClaudeProvider, keepsContext, type KeepChat, RESUME_PENDING_REASON,
   type CleanupSettings, type ResumeClearSettings,
 } from "../shared/idle-cleanup.js";
 
@@ -42,7 +42,7 @@ export interface SteerDeliveryDeps extends ZerosubSource, AdmissionDeps {
   confirmActivationQuota?: QuotaConfirmation;
   getCleanupSettings?: () => Promise<CleanupSettings | null>;
   getResumeSettings?: () => Promise<ResumeClearSettings | null>;
-  keepChatHistory?: () => Promise<boolean>;
+  keepChatHistory?: () => Promise<KeepChat>;
   buildBrief?: (paseo: any, workspaceId: string, agentId: string, options?: { briefed?: boolean }) => Promise<string>;
   runCleanupFn?: typeof runCleanup;
   rewindClient?: typeof defaultCreateRewindClient;
@@ -843,7 +843,7 @@ export async function finishSteerDelivery(
         return { status: "pending", cleared, detail: "Context renewal is in progress. The brief follows confirmation." };
       }
       if (pending.phase === "blocked" && pending.renewal === "rewind" && !pending.rewindAttempt && !pending.attemptedAt &&
-          !input.manual && pending.routing?.intent?.mode !== "explicit" && await deps.keepChatHistory?.()) {
+          !input.manual && pending.routing?.intent?.mode !== "explicit" && keepsContext(await deps.keepChatHistory?.(), snapshot.provider)) {
         // A failed preparation that never reached the provider can still deliver its brief.
         const retained = await changeEntry(paseo, input, lock, (current) => {
           const action = readSteerAction(current);
@@ -1239,7 +1239,7 @@ export async function deliverSteer(
     });
     if (!reserved) return deferred("A steer operation is already queued.");
     return (await finishSteerDelivery(paseo, input, deps,
-      routing.keepChatHistory && !keepLiveContext && !input.manual && (projected?.warmth === "cold" || projected?.large === true))) ?? deferred();
+      keepsContext(routing.keepChatHistory, agent.provider) && !keepLiveContext && (projected?.warmth === "cold" || projected?.large === true))) ?? deferred();
   }
   const original = existing?.epoch === (scope.epoch ?? null) ? existing : null;
   const eventBatch = input.batch ?? original?.batch;
@@ -1315,7 +1315,7 @@ export async function deliverSteer(
       if (!await replacePending(paseo, input, lock, pending, { action: pending })) return deferred("Steer state changed while recording worker events.");
     }
     const stillIdle = async () => {
-      if (!input.manual && await deps.keepChatHistory?.()) return false;
+      if (!input.manual && keepsContext(await deps.keepChatHistory?.(), agent.provider)) return false;
       if (!await staleBatchStillValid(paseo, batch)) return false;
       const current = (await paseo.workspaces.ref(input.workspaceId).refresh())?.metadata ?? {};
       const latest = (await paseo.agents.ref(input.agentId).refresh())?.agent;

@@ -1,7 +1,7 @@
 // Step-2 tests for the persistent steer composer pill: feed parsing, the
 // collapsed face (label, title, icon, color), stable registration (no
 // re-register churn), reconnect/teardown, countdown ticks that keep an open
-// confirmation, coexistence with the worker-attention pills,
+// confirmation, coexistence with foreign pills,
 // discovery pagination, and the offline-testable aria/rendering contract.
 //
 // Manual checks (need a running Paseo host with the factory installed):
@@ -16,7 +16,7 @@
 //   popover content scrolls.
 // - Light/dark: face and menu follow the host theme in both appearances.
 // - Desktop host menu with the ZeroSub pill visible: no overlap, overflow
-//   handled; steer, worker-attention pills coexist.
+//   handled.
 // - Copies: no German strings, state words lowercase, hover titles break
 //   after the state.
 // - Reconnect: restart the daemon; pills show their slot, then restore.
@@ -176,13 +176,6 @@ test("steerRowsOf parses runtime settings for the Factory panel", () => {
   assert.equal(parsed.sessionId, "sess-1");
   const [fallback] = pill.steerRowsOf({ steers: [{ agentId: "a1", workspaceId: "w1" }] });
   assert.equal(fallback.thinking, null);
-});
-
-test("steerAgentIds collects covered tabs for the attention filter", () => {
-  assert.deepEqual(
-    [...pill.steerAgentIds([row("a1"), row("a2", { slot: "B" })])].sort(),
-    ["a1", "a2"],
-  );
 });
 
 // ---------------------------------------------------------------------------
@@ -413,20 +406,12 @@ test("disconnect keeps pills whose update throws; teardown removes everything", 
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// Coexistence with worker-attention pills
+// Coexistence with foreign pills
 // ---------------------------------------------------------------------------
-
-test("pill id prefixes are pairwise distinct", () => {
-  const prefixes = [pill.STEER_PILL_ID_PREFIX, pill.ATTENTION_PILL_ID_PREFIX];
-  assert.equal(new Set(prefixes).size, 2);
-  const ids = [pill.steerPillId("a1"), pill.attentionPillId("a1")];
-  assert.equal(new Set(ids).size, 2);
-  assert.deepEqual(ids, ["factory-steer-a1", "factory-attention-a1"]);
-});
 
 test("sync, disconnect and teardown never touch foreign pills", () => {
   const client = fakeClient();
-  client.addComposerPill({ id: pill.attentionPillId("worker-1"), workspaceId: "w", agentId: "worker-1", button: {} });
+  client.addComposerPill({ id: "foreign-pill", workspaceId: "w", agentId: "worker-1", button: {} });
   client.calls.length = 0;
   const pills = new Map();
   pill.syncSteerPills(client, pills, [row("steer-a", { slot: "A" })], stubMenu);
@@ -513,14 +498,13 @@ const menuSource = readFileSync(new URL("../client/steer-menu-content.tsx", impo
 const logicSource = readFileSync(new URL("../client/steer-pill.ts", import.meta.url), "utf8");
 const submitSource = readFileSync(new URL("../client/factory-submit.ts", import.meta.url), "utf8");
 
-test("entry subscribes to factory.steers and keeps attention worker-only", () => {
+test("entry subscribes to factory.steers and leaves worker composers alone", () => {
   for (const token of [
     "factorySteers",
     "buildSteerMenuBehavior",
     "syncSteerPills",
     "markSteerPillsDisconnected",
     "teardownSteerPills",
-    "steerIds.has(row.agentId)",
     "steerFeed.release()",
   ]) {
     assert.ok(entrySource.includes(token), `index.client.tsx contains ${token}`);

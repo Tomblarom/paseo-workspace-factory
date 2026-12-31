@@ -7,6 +7,7 @@ import {
   applyFresh,
   applyPlan,
   applyResumeRpc,
+  setLimitPolicy,
   applySteerAddRpc,
   applySwitch,
   handover,
@@ -23,7 +24,6 @@ import {
   getStatus,
   getWorkers,
   listWorkersModels,
-  openHistory,
   pickWorker,
   previewAssign,
   previewCheckpoint,
@@ -78,7 +78,6 @@ import {
   factoryFresh,
   factoryFreshPreview,
   factoryHandover,
-  factoryHistoryOpen,
   factoryModelsCatalog,
   factoryModelsList,
   factoryPlan,
@@ -89,6 +88,7 @@ import {
   factoryScopesCandidates,
   factoryStatus,
   factorySteerActivate,
+  factoryLimitPolicy,
   factorySteerAdd,
   factorySteerAddPreview,
   factorySteerBrief,
@@ -150,8 +150,9 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       await recordTakeoverDelivery(paseo, batch, agentId);
     },
     keepChatHistory: async () => {
+      if ((await readSettings())?.mode !== "clear") return true;
       const settings = await steerMenuSettings.read();
-      return settings.status === "ready" && settings.values?.keepChatHistory === true;
+      return settings.status === "ready" && !settings.values.keepChatHistory ? false : "messages";
     },
   };
   const automaticDelivery = { ...delivery, automatic: true };
@@ -210,7 +211,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       notifySteerFeed();
     }
   });
-  server.handle(factoryHistoryOpen, openHistory);
   server.handle(factoryWorkers, (input, ctx) => getWorkers(input, ctx, loader));
   server.handle(factoryModelsCatalog, getModelsCatalog);
   server.handle(factoryWorkerPick, (input, ctx) => pickWorker(input, ctx, loader, quotaDisplay));
@@ -225,6 +225,7 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   server.handle(factoryModelsList, (input, ctx) => listModels(input, ctx, loader, hostSettings));
   server.handle(factorySteerAddPreview, (input, ctx) => previewSteerAdd(input, ctx, loader, hostSettings));
   server.handle(factorySteerAdd, (input, ctx) => applySteerAddRpc(input, ctx, loader, hostSettings));
+  server.handle(factoryLimitPolicy, setLimitPolicy);
   server.handle(factorySteerBrief, (input, ctx) => deliverSteerBriefRpc(input, ctx, delivery));
   server.handle(factoryResumeApply, (input, ctx) => applyResumeRpc(input, ctx, loader, delivery));
   server.handle(factorySteers, (_input, ctx) => {

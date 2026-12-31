@@ -149,14 +149,14 @@ export function withApplyLock(fn, options) {
 }
 
 /** Everything apply may later do, frozen at dry-run time. */
-export function createAuthorization(plans, config, { entries, adopt = {}, slots, adoptWorker = {}, detach = false, sourceCheckpoint, creationId, accountId } = {}) {
+export function createAuthorization(plans, config, { entries, adopt = {}, slots, adoptWorker = {}, detach = false, sourceCheckpoint, creationId, accountId, profile } = {}) {
   if (plans[0]?.enrollment === WORKSPACE_REGISTRATION) {
     // Replay the tabs actually proposed in the confirmation. Newly titled tabs
     // must never silently join a plan that is already authorized.
     adopt = { '*': Object.fromEntries(plans[0].ops.filter(({ kind }) => kind === 'paseo.agent.adopt')
       .map(({ params }) => [params.labels[LABEL.slot], params.agentId])) };
   }
-  return { version: 1, hash: planHash(plans, config), createdAt: new Date().toISOString(), entries, adopt, adoptWorker, detach, ...(sourceCheckpoint ? { sourceCheckpoint } : {}), ...(slots !== undefined ? { slots } : {}), ...(creationId ? { creationId } : {}), ...(accountId ? { accountId } : {}), plans: structuredClone(plans) };
+  return { version: 1, hash: planHash(plans, config), createdAt: new Date().toISOString(), entries, adopt, adoptWorker, detach, ...(sourceCheckpoint ? { sourceCheckpoint } : {}), ...(slots !== undefined ? { slots } : {}), ...(creationId ? { creationId } : {}), ...(accountId ? { accountId } : {}), ...(profile ? { profile } : {}), plans: structuredClone(plans) };
 }
 
 function authorizedOps(plan) {
@@ -253,6 +253,7 @@ export async function applyPlans({ authorization, config, confirm, runPlans, exe
   // Replan stored authorizations with the enrollment rules used to confirm them.
   if (authorization.creationId) options.creationId = authorization.creationId;
   if (authorization.accountId) options.accountId = authorization.accountId;
+  if (authorization.profile) options.profile = authorization.profile;
   if (authorization.sourceCheckpoint) options.sourceCheckpoint = authorization.sourceCheckpoint;
   if (enrollment === WORKSPACE_REGISTRATION) options.enrollmentVersion = enrollment;
   const state = progress.load() ?? { hash: authorization.hash, started: false, results: {} };

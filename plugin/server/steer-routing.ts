@@ -1,20 +1,21 @@
+import { isLimitPolicy, LIMIT_POLICY_KEY, type LimitPolicy } from "../shared/limit-policy.js";
 import { LARGE_CONTEXT_FRACTION } from "../shared/steer-state.js";
 import { planRoutes } from "./core/routing.mjs";
 import { reserveManagedSteerCreation } from "./core/managed-steer.mjs";
 import { privacyAdmission, quotaAdmission, readAdmissionSnapshot, readPrivacyScopes, type AdmissionDeps, type AdmissionSnapshot } from "./steer-admission.js";
 import { collectSteerStates, type SteerFeedRow } from "./steer-feed.js";
-import { isClaudeProvider, mayResumeClear, type CleanupSettings, type ResumeClearSettings } from "../shared/idle-cleanup.js";
+import { isClaudeProvider, keepsContext, type KeepChat, mayResumeClear, type CleanupSettings, type ResumeClearSettings } from "../shared/idle-cleanup.js";
 
 interface RoutingDeps extends AdmissionDeps {
   getCleanupSettings?: () => Promise<CleanupSettings | null>;
   getResumeSettings?: () => Promise<ResumeClearSettings | null>;
-  keepChatHistory?: () => Promise<boolean>;
+  keepChatHistory?: () => Promise<KeepChat>;
 }
 
 export interface RoutingSnapshot extends AdmissionSnapshot {
   cleanup: CleanupSettings | null;
   resume: ResumeClearSettings | null;
-  keepChatHistory: boolean;
+  keepChatHistory: KeepChat;
   privacyScopes: Record<string, boolean | null>;
   privacyDecisions: Record<string, ReturnType<typeof privacyAdmission>>;
 }
@@ -33,9 +34,16 @@ interface RouteEvidence {
   preferenceRank: number | null;
 }
 
-export function noSuitableSteerPolicy(config: RoutingSnapshot["config"]): "create" | "offer" | "wait" {
+/** The host default for a steer limit. "stay" keeps the limited steer in control until its reset. */
+export function noSuitableSteerPolicy(config: RoutingSnapshot["config"]): LimitPolicy {
   const policy = config?.routing?.noSuitableSteer;
-  return policy === "create" || policy === "offer" ? policy : "wait";
+  return isLimitPolicy(policy) ? policy : "wait";
+}
+
+/** A workspace may override the host default. */
+export function withWorkspaceLimitPolicy(config: any, metadata: any): any {
+  const policy = metadata?.[LIMIT_POLICY_KEY];
+  return isLimitPolicy(policy) ? { ...config, routing: { ...config?.routing, noSuitableSteer: policy } } : config;
 }
 
 /** Capture once per decision. A snapshot is never reused as effect-time authority. */
@@ -61,11 +69,11 @@ export function decideSteerDelivery({
   warmth, large, windowFraction, provider, manual, recovery, retry, settings, keepChatHistory,
 }: {
   warmth?: string; large?: boolean; windowFraction?: number | null; provider?: string; manual?: boolean; recovery?: boolean; retry?: boolean;
-  settings: ResumeClearSettings | null; keepChatHistory: boolean;
+  settings: ResumeClearSettings | null; keepChatHistory: KeepChat;
 }): "send" | "clear" | "rewind" {
-  if (keepChatHistory && !manual) return "send";
-  const mode = isClaudeProvider(provider) && !keepChatHistory && mayResumeClear(provider, settings)
-    ? "clear" : "rewind";
+  if (keepsContext(keepChatHistory, provider) && !manual) return "send";
+  const mode = isClaudeProvider(provider) && mayResumeClear(provider, settings) ? "clear" : "rewind";
+  if (mode === "rewind" && keepChatHistory) return "send";
   if (warmth === "cold" || retry) return mode;
   if ((warmth === "warm" || warmth === "cooling") && typeof windowFraction === "number" && Number.isFinite(windowFraction)) {
     return windowFraction < LARGE_CONTEXT_FRACTION ? "send" : mode;

@@ -76,11 +76,6 @@ export function groupForProviderModel(provider: unknown, model: unknown): CacheG
   return "other";
 }
 
-/** Groups whose provider has no native /clear: compact only, never clear. */
-export function isCompactOnlyGroup(group: CacheGroup): boolean {
-  return group === "openai-new" || group === "openai-old";
-}
-
 export function isCleanupProfile(value: unknown): value is CleanupProfile {
   return value === "efficiency" || value === "balanced" || value === "comfort";
 }

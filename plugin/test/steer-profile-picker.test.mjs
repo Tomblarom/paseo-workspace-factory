@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
-const { createSelectedSteer, selectedSteerProfile } = await import("../client/new-steer.ts");
+const { continueWithSteer, createSelectedSteer, selectedSteerProfile } = await import("../client/new-steer.ts");
 const plan = { workspaceId: "workspace", slot: "B", creationId: "creation", revision: "settings" };
 const disabled = { id: "advisor", fingerprint: null };
 const lead = { id: "lead", fingerprint: "lead-plan" };
@@ -54,4 +54,19 @@ test("a second click is ignored and a handover retry reuses the created standby"
   assert.deepEqual(await createSelectedSteer(plan, lead, "steer-a", attempt, create, handover), { detail: "Handed over." });
   assert.equal(creates, 1);
   assert.equal(handovers, 2);
+});
+
+test("a new steer continues the saved work when no steer is left, also with unknown quota", async () => {
+  const calls = [];
+  const activate = async (input) => {
+    calls.push(input);
+    if (!input.confirmQuota) throw new Error("This steer cannot be activated: quota is unknown and needs confirmation.");
+    return { status: "sent", detail: "Steer B is active and received the continuation brief." };
+  };
+  const result = await createSelectedSteer(plan, lead, undefined, { running: false }, async () => created, () => assert.fail("no source steer"),
+    (agentId) => continueWithSteer({ workspaceId: "w", agentId, epoch: 4 }, activate));
+  assert.equal(result.needsAttention, false);
+  assert.deepEqual(calls.map(({ agentId, epoch, confirmQuota }) => [agentId, epoch, confirmQuota]),
+    [["steer-b", 4, undefined], ["steer-b", 4, "unknown"]]);
+  await assert.rejects(continueWithSteer({ workspaceId: "w", agentId: "x", epoch: 4 }, async () => { throw new Error("quota exhausted"); }), /exhausted/);
 });

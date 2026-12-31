@@ -182,22 +182,6 @@ test("assignment suggests a nearby workspace scope for an obsolete folder-based 
   assert.deepEqual(world.workspaces, before);
 });
 
-test("saved worker history opens through the native import API in its workspace", async () => {
-  const world = makeWorld();
-  const worker = world.agents.find((agent) => agent.id === "w-live");
-  worker.cwd = world.workspaces[0].workspaceDirectory;
-  world.workspaces[0].metadata[AGENTS_KEY] = { [worker.id]: { previousSessions: ["oldest", "most-recent"] } };
-  const paseo = fakePaseo(world);
-  const imports = [];
-  paseo.agents.import = async (input) => { imports.push(input); return { id: "imported-chat" }; };
-  const result = await handlers.openHistory({ agentId: worker.id }, { paseo });
-  assert.deepEqual(imports, [{ providerId: "codex", providerHandleId: "most-recent",
-    workspaceId: MAIN, cwd: worker.cwd, timeoutMs: 120_000 }]);
-  assert.equal(result.agentId, worker.id);
-  assert.equal(result.imported, true);
-  assert.match(result.detail, /imported-chat/);
-});
-
 test("assignment --to guards the expected active slot without moving authority", async () => {
   const world = makeWorld();
   const context = { paseo: fakePaseo(world) };
@@ -386,6 +370,7 @@ test("the Factory workspace view reports unregistered status and previews adopti
   assert.deepEqual(status, { repo: "Another workspace", workspace: { id: MAIN }, steers: [], workers: [], unregistered: true });
   await assert.rejects(handlers.getStatus({ workspaceId: MAIN }, context, loader), /not managed by the factory yet/);
 
+  context.paseo.config = { get: async () => ({ config: { agentProfiles: [] } }) };
   const registration = () => handlers.getPlan({ workspaceId: MAIN, registerWorkspace: true }, context, loader, { getZerosub: async () => null });
   const { plans: [creation] } = await registration();
   assert.equal(creation.status, "pending", JSON.stringify(creation.conflicts));
@@ -401,6 +386,37 @@ test("the Factory workspace view reports unregistered status and previews adopti
   assert.equal(preview.ops[1].params.metadata[METADATA_KEY].activeSteer, "B");
   assert.deepEqual(candidate.labels, {});
   assert.deepEqual(ws.metadata, {});
+});
+
+test("registration offers the Paseo profiles and binds the chosen one to the confirmed plan", async () => {
+  const world = makeWorld();
+  world.workspaces[0].metadata = {};
+  world.agents = [];
+  const paseo = fakePaseo(world);
+  const native = [
+    { id: "p-sonnet", name: "Backup", provider: "claude", model: "claude-sonnet" },
+    { id: "p-sol", name: "Lead", provider: "codex", model: "gpt-6.2-sol" },
+    { id: "p-advice", name: "Review", provider: "codex", model: "gpt-6.2-sol" },
+  ];
+  paseo.config = { get: async () => ({ config: { agentProfiles: native } }) };
+  const config = structuredClone(CONFIG);
+  config.nativeProfileIds = { "p-sol": "n-sol", "p-sonnet": "n-sonnet", "p-advice": "n-advice" };
+  for (const { id, provider, model } of native) {
+    config.profiles[config.nativeProfileIds[id]] = { provider, model, mode: null, thinking: null, nativeId: id, advisor: id === "p-advice" };
+  }
+  config.steers.priority = ["n-sol"];
+  const nativeLoader = { ...loader, loadEffectiveConfig: async () => config };
+  const plan = (input) => handlers.getPlan({ workspaceId: MAIN, registerWorkspace: true, ...input }, { paseo }, nativeLoader, { getZerosub: async () => null });
+  const first = await plan();
+  assert.deepEqual(first.profiles.map(({ id, reason }) => [id, reason]), [["p-sol", null], ["p-sonnet", null], ["p-advice", "Advisor only"]]);
+  assert.equal(first.plans[0].creation.profileId, "p-sol");
+  const chosen = await plan({ profileId: "p-sonnet" });
+  assert.equal(chosen.plans[0].creation.profileId, "p-sonnet");
+  assert.equal(chosen.plans[0].ops[0].params.config.provider, "claude/claude-sonnet");
+  assert.notEqual(chosen.hash, first.hash);
+  assert.equal((await plan({ profileId: "p-advice" })).plans[0].status, "conflict");
+  await assert.rejects(plan({ profileId: "gone" }), /no longer available/);
+  await assert.rejects(handlers.getPlan({ workspaceId: MAIN, profileId: "p-sol" }, { paseo }, nativeLoader), /no longer available/);
 });
 
 function activationWorld() {
@@ -551,6 +567,8 @@ test("own-tab activation retries a lost delivery receipt with the same target, e
   });
 
   assert.notEqual((await activate()).status, "sent");
+  assert.match(sends[0].text, /task: Latest stored checkpoint/);
+  assert.doesNotMatch(sends[0].text, /NONE RECORDED/, "the saved work is current for the new holder");
   const uncertain = meta[AGENTS_KEY][target.id].action;
   assert.equal(uncertain.phase, "uncertain");
   assert.equal(uncertain.kind, "activate");
@@ -1620,7 +1638,7 @@ test("Fresh confirmation expires if the replacement account selection changes", 
   assert.equal(world.workspaces[0].metadata[AGENTS_KEY], undefined);
 });
 
-test("Reset Steer rewinds the live proxy tuple in place and stages the brief at unknown or depleted quota", async () => {
+test("Reset Steer clears the live Claude tab in place and stages the brief at unknown or depleted quota", async () => {
   for (const resetQuota of ["unknown", "depleted"]) {
     const world = makeWorld();
     const [workspace, active] = [world.workspaces[0], world.agents[0]];
@@ -1638,16 +1656,18 @@ test("Reset Steer rewinds the live proxy tuple in place and stages the brief at 
     }) };
     const before = structuredClone(active);
     world.archiveAgent = () => assert.fail("Reset Steer must preserve the tab");
-    const rewinds = [];
+    const clears = [];
+    let session = "live-session";
     const account = { id: "proxy", family: "claude", sampledAt: new Date().toISOString(),
       maxUsedPct: resetQuota === "depleted" ? 100 : null };
     const deps = {
       zerosub: { accounts: [account], agentAccount: { [active.id]: account.id } },
-      readResetHistorySetting: async () => false,
+      readResetHistorySetting: async () => true,
       lookupFreshReceipt: async () => assert.fail("Reset Steer must not look up a replacement"),
       rewindClient: async () => ({
-        fetchAgentTimeline: async () => ({ entries: [{ item: { type: "user_message", messageId: "start" } }] }),
-        rewindAgent: async (...args) => { rewinds.push(args); },
+        fetchAgent: async () => ({ agent: { status: "idle", persistence: { sessionId: session } } }),
+        sendMessage: async (id, text, { messageId }) => { clears.push([id, text, messageId.slice(0, 10)]); session = "new-session"; },
+        rewindAgent: async () => assert.fail("a Claude reset keeps the messages"),
       }),
       isFactoryPaused: async () => true,
     };
@@ -1659,12 +1679,11 @@ test("Reset Steer rewinds the live proxy tuple in place and stages the brief at 
     assert.equal(preview.provider, before.provider);
     assert.equal(preview.model, before.model);
     assert.equal(preview.refreshMode, "rewind");
+    assert.equal(preview.keepsMessages, true);
     if (resetQuota === "unknown") {
       const fresh = await handlers.previewFresh({ workspaceId: MAIN, slot: "E", keepChatHistory: true }, context, resetLoader, deps);
       assert.equal(fresh.model, before.model);
-      assert.equal(fresh.routeEvidence[0].eligible, true);
-      assert.equal(fresh.routeEvidence[0].source, "live");
-      assert.equal(fresh.routeEvidence[1].requested, false);
+      assert.equal(fresh.keepsMessages, true, "keeping the history does not need a new tab");
     }
     const result = await handlers.applyFresh({ ...input, deliver: "send", fingerprint: preview.fingerprint }, context, resetLoader, deps);
     assert.equal(result.applied, true);
@@ -1676,7 +1695,7 @@ test("Reset Steer rewinds the live proxy tuple in place and stages the brief at 
     assert.equal(workspace.metadata[AGENTS_KEY][active.id].freshCreation, undefined);
     assert.equal(world.agents.length, 3);
     assert.deepEqual(active, before);
-    assert.deepEqual(rewinds, [[active.id, "start", "conversation"]]);
+    assert.deepEqual(clears, [[active.id, "/clear", "wsf-clear-"]]);
     assert.deepEqual(world.sent, []);
   }
 });

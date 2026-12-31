@@ -18,7 +18,7 @@ export const adoptionCheckpointHash = (checkpoint) => createHash('sha256').updat
 
 export const WORKSPACE_REGISTRATION = 'workspace-registration';
 
-export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, sourceCheckpoint = null, zerosub = null, enrollmentVersion, creationId, accountId = null } = {}) {
+export function planRepository(discovery, config, { adopt, slots, adoptWorker = {}, detach = false, sourceCheckpoint = null, zerosub = null, enrollmentVersion, creationId, accountId = null, profile: initialProfile = null } = {}) {
   const ops = [];
   const conflicts = [];
   const notes = [...(discovery.github?.notes ?? [])];
@@ -147,9 +147,9 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
     return key;
   };
 
-  const enrollment = main ? planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, accountId, add, conflict, notes, registration, previewAdoptions,
+  const enrollment = main ? planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, accountId, initialProfile, add, conflict, notes, registration, previewAdoptions,
     scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate }) : null;
-  const { activeAgentId, holderScopeId, activeSlot = null, activeRuntime } = enrollment ?? {};
+  const { activeAgentId, holderScopeId, activeSlot = null, activeRuntime, creation } = enrollment ?? {};
 
   // 3. Main workspace: enrollment adopts one existing workspace. Nothing is
   // created here — open the workspace natively in Paseo first.
@@ -283,7 +283,7 @@ export function planRepository(discovery, config, { adopt, slots, adoptWorker = 
   if (isWorktree && (discovery.worktreeAgents ?? []).length) {
     notes.push(`Existing worktree agents kept as they are (reuse by id, not renamed or archived): ${discovery.worktreeAgents.map((a) => `${a.id} "${a.title}" (${a.provider}/${a.model}, ${a.status})`).join(', ')}`);
   }
-  return complete();
+  return creation ? { ...complete(), creation } : complete();
 }
 
 /** Live enrollment uses a tab's durable role or its running model on first adoption. */
@@ -384,12 +384,14 @@ function enrollmentForeignParent(agent, agents, scopeId, aliases) {
     ? `${id} Steer ${labels[LABEL.slot] ?? '?'}` : null;
 }
 
-function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, accountId, add, conflict, notes, registration, previewAdoptions,
+function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, detach, zerosub, accountId, initialProfile, add, conflict, notes, registration, previewAdoptions,
   scopeId, effScopeId, stateNow, repoPublic, expectWorktree, planCreate }) {
   const workspaceId = discovery.mainWorkspace.id;
   const agents = discovery.agents ?? discovery.steers.labelled;
   const aliases = discovery.steers.aliases ?? [];
   const tabs = enrollmentTabs(agents, workspaceId, scopeId, aliases);
+  // The first steer this plan creates; its profile stays open to the user's choice.
+  let creation = null;
   if (previewAdoptions && !stateNow) {
     adopt = Object.fromEntries([...tabs].sort(([a], [b]) => a.localeCompare(b))
       .filter(([, entries]) => entries.length === 1 && !entries[0].registered)
@@ -491,7 +493,8 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
   } else if (!active && (registration ? !adoptions.some(({ labels }) => labels[LABEL.steerRole] === 'coordinator') : !Object.keys(adopt).length) && slots === undefined) {
     const freeSlot = registration ? [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((slot) => !tabs.has(slot)) : 'A';
     const exclusions = [];
-    const { profile, skipped } = resolveProfile(config, discovery.providers, enrollmentPriority(config, freeSlot), { targetAccountId: accountId, role: 'steer', repoPublic, zerosub, liveProviderPrivacy: true,
+    creation = { profileId: null };
+    const { profile, skipped } = resolveProfile(config, discovery.providers, initialProfile ? [initialProfile] : enrollmentPriority(config, freeSlot), { targetAccountId: accountId, role: 'steer', repoPublic, zerosub, liveProviderPrivacy: true,
       onSkip: (_index, code) => exclusions.push(code) });
     if (!freeSlot) {
       conflict('workspace.main', 'No free steer letter for the initial coordinator',
@@ -503,6 +506,7 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
         : 'No configured steer model can start in this workspace. Review Steer models in Factory Settings, then select Register workspace again.');
     } else {
       activeSlot = freeSlot;
+      creation.profileId = profile.nativeId ?? null;
       activeAgentId = { ref: planCreate(activeSlot, profile, registration ? { scopeId, aliases, repoPublic, tabs: enrollmentTabSnapshot(tabs, config) } : undefined) };
       holderScopeId = effScopeId;
       for (const { name, reason } of skipped) notes.push(`Skipped coordinator profile "${profileLabel(config, name)}": ${reason}`);
@@ -527,7 +531,7 @@ function planLiveEnrollment({ discovery, config, adopt, slots, adoptWorker, deta
     if (warn > 0 && usage?.usedTokens >= warn) notes.push(`Adopted Steer ${slot} context ${usage.usedTokens}/${usage.maxTokens} tokens reaches usage.warnContextTokens=${warn}; consider fresh after the takeover (docs/saving-context.md)`);
   }
 
-  return { activeSlot, activeAgentId, holderScopeId,
+  return { activeSlot, activeAgentId, holderScopeId, creation,
     activeRuntime: active && (requestedInitial || adopt[activeSlot]) ? enrollmentRuntime(active) : null,
     planWorkers() {
       for (const [agentId, slot] of Object.entries(adoptWorker)) {

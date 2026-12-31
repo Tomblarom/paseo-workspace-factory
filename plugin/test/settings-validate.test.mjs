@@ -98,7 +98,6 @@ test("quota settings default to warn 93 and exhausted 95", async () => {
 test("the cleanup settings schema accepts defaults and rejects each invalid field", async () => {
   const { schema } = (await import("../shared/settings.ts")).factoryCleanupSettings;
   assert.deepEqual(schema.parse({}), CLEANUP_DEFAULTS);
-  assert.equal(schema.parse({ mode: "clear", clearAcknowledged: true }).clearAcknowledged, true);
   assert.equal(schema.safeParse(null).success, false);
   const bad = {
     ...CLEANUP_DEFAULTS,
@@ -106,22 +105,19 @@ test("the cleanup settings schema accepts defaults and rejects each invalid fiel
     profile: "turbo",
     idleMinutes: 2,
     minContextTokens: 10,
-    providers: [],
     roles: ["advisor"],
-    clearAcknowledged: 1,
-    rewindFresh: "yes",
     dailyCap: 0,
   };
   const result = schema.safeParse(bad);
   assert.equal(result.success, false);
   assert.deepEqual(result.error.issues.map(({ path }) => path[0]).sort(), [
-    "clearAcknowledged", "dailyCap", "idleMinutes", "minContextTokens", "mode", "profile", "providers", "rewindFresh", "roles",
+    "dailyCap", "idleMinutes", "minContextTokens", "mode", "profile", "roles",
   ]);
 });
 
-test("factory-cleanup v1 -> v2 drops compactAtMinutes and defaults the profile", async () => {
+test("factory-cleanup v1 -> v3 drops compactAtMinutes and defaults the profile", async () => {
   const { factoryCleanupSettings, migrateFactoryCleanup } = await import("../shared/settings.ts");
-  assert.equal(factoryCleanupSettings.version, 2);
+  assert.equal(factoryCleanupSettings.version, 3);
   const v1 = { ...CLEANUP_DEFAULTS, compactAtMinutes: 50 };
   delete v1.profile;
   const migrated = migrateFactoryCleanup(v1, 1);
@@ -130,18 +126,16 @@ test("factory-cleanup v1 -> v2 drops compactAtMinutes and defaults the profile",
   const parsed = factoryCleanupSettings.schema.parse(migrated);
   assert.equal(parsed.profile, "balanced");
   assert.deepEqual(factoryCleanupSettings.schema.parse({}), { ...CLEANUP_DEFAULTS });
-  assert.equal(migrateFactoryCleanup({ a: 1 }, 2).a, 1);
+  assert.equal(migrateFactoryCleanup({ a: 1 }, 3).a, 1);
 });
 
-test("the cleanup settings schema preserves explicit rewindFresh and defaults old documents to off", async () => {
-  const { factoryCleanupSettings } = await import("../shared/settings.ts");
-  assert.equal(CLEANUP_DEFAULTS.rewindFresh, false);
-  assert.equal(factoryCleanupSettings.schema.parse({ rewindFresh: true }).rewindFresh, true);
-  assert.equal(factoryCleanupSettings.schema.parse({}).rewindFresh, false);
-  // Stored v2 documents without the new key parse with the default.
-  const stored = { ...CLEANUP_DEFAULTS };
-  delete stored.rewindFresh;
-  assert.equal(factoryCleanupSettings.schema.parse(stored).rewindFresh, false);
+test("factory-cleanup v3 starts nothing the user had not confirmed", async () => {
+  const { factoryCleanupSettings, migrateFactoryCleanup } = await import("../shared/settings.ts");
+  const migrate = (values) => factoryCleanupSettings.schema.parse(migrateFactoryCleanup(values, 2)).mode;
+  assert.equal(migrate({ mode: "clear", clearAcknowledged: false }), "off");
+  assert.equal(migrate({ mode: "clear", clearAcknowledged: true }), "clear");
+  assert.equal(migrate({ mode: "compact-warm" }), "compact-warm");
+  assert.equal(migrate({}), "off");
 });
 
 test("removed settings keys are ignored silently (old installs)", async () => {

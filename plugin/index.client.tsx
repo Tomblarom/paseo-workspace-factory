@@ -5,13 +5,11 @@ import type {
   PluginButtonBehavior,
   PluginButtonIconProps,
   PluginButtonMenuEntry,
-  PluginButtonRegistration,
   PluginClientContext,
   PluginWorkspaceCommandContext,
   PluginWorkspacePanelProps,
 } from "@getpaseo/plugin/client";
 import { copyText, Icon, Modal, useToast, type ToastApi } from "@getpaseo/plugin/client/ui";
-import { FactoryColdPillContent } from "./client/cold-panel.js";
 import { CheckpointShort, checkpointShortSchema } from "./client/checkpoint-short.js";
 import {
   initCheckpointDisplay,
@@ -38,9 +36,7 @@ import {
   type AfterReset,
 } from "./client/steer-menu.js";
 import {
-  attentionPillId,
   markSteerPillsDisconnected,
-  steerAgentIds,
   steerRowsOf,
   syncSteerPills,
   teardownSteerPills,
@@ -48,7 +44,6 @@ import {
   type SteerPillRow,
 } from "./client/steer-pill.js";
 import { assertSteerContext } from "./shared/agent-guard.js";
-import { attentionStatus } from "./shared/context-continuation.js";
 import {
   factoryHandover, factoryResume, factorySteerActivate, factorySteerBrief, factorySteers,
 } from "./shared/factory.js";
@@ -292,7 +287,6 @@ export default function contribute(client: PluginClientContext) {
       if (shown) results.setResult(shown, true);
     },
   });
-  const attentionPills = new Map<string, PluginButtonRegistration>();
   const steerPills: SteerPillMap = new Map();
   // Paseo re-subscribes after a reconnect. Steer pills stay Unknown until
   // the single feed delivers a fresh snapshot.
@@ -301,55 +295,9 @@ export default function contribute(client: PluginClientContext) {
     {},
     (event) => {
       const steers = steerRowsOf(event);
-      const steerIds = steerAgentIds(steers);
-      const attention = (event.attention ?? []).filter((row) => !steerIds.has(row.agentId));
-      panelSteers.update(steers, attention);
-      const seen = new Set(attention.map(({ agentId }) => agentId));
-      for (const [id, pill] of attentionPills) {
-        if (seen.has(id)) continue;
-        try {
-          pill.remove();
-        } catch {
-          // Already gone.
-        }
-        attentionPills.delete(id);
-      }
+      panelSteers.update(steers);
       syncSteerPills(client, steerPills, steers, (row, allRows) =>
         buildSteerMenuBehavior(row, allRows, steerActions));
-      for (const row of attention) {
-        const title = attentionStatus(row);
-        const icon = row.reason !== "cold" ? "RotateCcw" : "Snowflake";
-        const known = attentionPills.get(row.agentId);
-        if (known) {
-          try {
-            known.update({ title, icon });
-          } catch {
-            // The composer went away; the next event re-adds the pill.
-            attentionPills.delete(row.agentId);
-          }
-          continue;
-        }
-        try {
-          attentionPills.set(
-            row.agentId,
-            client.addComposerPill({
-              id: attentionPillId(row.agentId),
-              workspaceId: row.workspaceId,
-              agentId: row.agentId,
-              button: {
-                title,
-                icon,
-                behavior: {
-                  kind: "popover",
-                  Content: (props) => <FactoryColdPillContent {...props} feed={panelSteers} />,
-                },
-              },
-            }),
-          );
-        } catch {
-          // The agent or composer is gone; skip it until the next event.
-        }
-      }
     },
     { onClosed: () => {
       panelSteers.disconnect();
@@ -389,14 +337,6 @@ export default function contribute(client: PluginClientContext) {
   void syncCheckpointDisplayFromSettings();
   return () => {
     stopCheckpointDisplay();
-    for (const pill of attentionPills.values()) {
-      try {
-        pill.remove();
-      } catch {
-        // Already gone.
-      }
-    }
-    attentionPills.clear();
     setResetRequest(null);
     panelSteers.disconnect();
     void steerFeed.release().catch(() => {});

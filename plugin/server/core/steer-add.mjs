@@ -37,16 +37,17 @@ function requestedSlot(input) {
   return slot;
 }
 
-function checkedTargetSlot(members, requested) {
+function checkedTargetSlot(members, requested, activeSlot) {
   if (members.has(requested)) throw occupiedError(requested, members.get(requested));
   if (requested) return requested;
-  const next = nextFreeSlot(members);
+  const next = nextFreeSlot(members, activeSlot);
   if (!next) throw new Error('No free steer slot: all letters A-Z are occupied by live steers');
   return next;
 }
 
-function nextFreeSlot(members) {
-  return [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((slot) => !members.has(slot));
+/** The letter of a missing active holder stays reserved until another steer takes over. */
+function nextFreeSlot(members, activeSlot) {
+  return [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'].find((slot) => !members.has(slot) && slot !== activeSlot);
 }
 
 function generationFor(agents, workspaceId, slot) {
@@ -64,7 +65,7 @@ function modelKeyWithTags(profile) {
 /** Pure preview from the target workspace, with no settings changes. */
 export function planSteerAdd(config, providerEntries, agents, args = {}) {
   const members = membersBySlot(agents, args);
-  const target = checkedTargetSlot(members, requestedSlot(args.slot));
+  const target = checkedTargetSlot(members, requestedSlot(args.slot), args.activeSlot);
   checkActiveVacancy(target, args.activeSlot);
   return buildPlan(config, providerEntries, agents, members, target, args);
 }

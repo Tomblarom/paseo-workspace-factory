@@ -40,8 +40,8 @@ function cleanup(dir) {
   rmSync(dir, { recursive: true, force: true });
 }
 
-test("schema: {} parses with null host fields at version 5", () => {
-  assert.equal(factoryConfigSettings.version, 5);
+test("schema: {} parses with null host fields at version 6", () => {
+  assert.equal(factoryConfigSettings.version, 6);
   const defaults = factoryConfigSettings.schema.parse({});
   assert.equal(defaults.githubOwner, null);
   assert.equal(defaults.checkoutRoot, null);

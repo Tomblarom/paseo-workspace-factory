@@ -1,5 +1,6 @@
 import { defineRpc, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
+import { LIMIT_POLICIES } from "./limit-policy.js";
 
 const steerSummary = z.looseObject({
   slot: z.string(),
@@ -91,7 +92,15 @@ export const factoryCleanup = defineRpc({
   output: z.looseObject({ candidates: z.array(cleanupCandidate) }),
 });
 
+const steerProfileChoice = z.object({
+  id: z.string(), name: z.string(),
+  provider: z.string(), icon: z.string().optional(), color: z.string().optional(),
+  model: z.string().optional(), thinking: z.string().optional(),
+  reason: z.string().nullable(),
+});
+
 const planReport = z.looseObject({
+  creation: z.object({ profileId: z.string().nullable() }).optional(),
   repo: z.string(),
   status: z.string(),
   ops: z.array(z.unknown()),
@@ -108,6 +117,7 @@ export const factoryPlan = defineRpc({
     repos: z.array(z.string().min(1)).max(1).optional(),
     workspaceId: z.string().min(1).optional(),
     registerWorkspace: z.boolean().optional(),
+    profileId: z.string().min(1).optional(),
     accountId: z.string().trim().min(1).optional(),
     slots: z.array(z.string()).optional(),
     adopt: z.record(z.string(), z.string()).optional(),
@@ -123,6 +133,7 @@ export const factoryPlan = defineRpc({
   output: z.looseObject({
     hash: z.string(),
     plans: z.array(planReport),
+    profiles: z.array(steerProfileChoice).optional(),
   }),
 });
 
@@ -299,6 +310,13 @@ export const factoryResume = defineRpc({
   }),
 });
 
+/** Overrides the host's limit behavior for one workspace; null returns to the default. */
+export const factoryLimitPolicy = defineRpc({
+  name: "factory.limit.policy",
+  input: z.object({ workspaceId: z.string().min(1), policy: z.enum(LIMIT_POLICIES).nullable() }),
+  output: z.object({ policy: z.enum(LIMIT_POLICIES).nullable() }),
+});
+
 export const factoryResumeApply = defineRpc({
   name: "factory.resume.apply",
   input: z.object({
@@ -345,6 +363,7 @@ export const factoryFreshPreview = defineRpc({
     routeEvidence: z.unknown().optional(),
     refreshMode: z.string().optional(),
     workerCount: z.number().int().nonnegative().optional(),
+    keepsMessages: z.boolean().optional(),
     packet: z.string(),
     packetChars: z.number(),
     checkpoint: z.boolean(),
@@ -421,17 +440,6 @@ export const factorySteerBrief = defineRpc({
     packet: z.string().optional(),
     stageId: z.string().optional(),
     epoch: z.number().int().nonnegative().nullable().optional(),
-    detail: z.string(),
-  }),
-});
-
-export const factoryHistoryOpen = defineRpc({
-  name: "factory.history.open",
-  input: z.object({ agentId: z.string().min(1) }),
-  output: z.looseObject({
-    agentId: z.string(),
-    sessionId: z.string(),
-    imported: z.boolean(),
     detail: z.string(),
   }),
 });
@@ -736,12 +744,7 @@ export const factorySteerAddPreview = defineRpc({
     revision: z.string(),
     creationId: z.uuid(),
     values: z.unknown(),
-    profiles: z.array(z.object({
-      id: z.string(), name: z.string(),
-      provider: z.string(), icon: z.string().optional(), color: z.string().optional(),
-      model: z.string().optional(), thinking: z.string().optional(),
-      reason: z.string().nullable(), fingerprint: z.string().nullable(),
-    })).optional(),
+    profiles: z.array(steerProfileChoice.extend({ fingerprint: z.string().nullable() })).optional(),
   }),
 });
 
@@ -793,6 +796,7 @@ const steerStateRow = z.looseObject({
   provider: z.unknown().optional(),
   model: z.unknown().optional(),
   accountAlias: z.string().optional(),
+  accountName: z.string().optional(),
   handoverRoute: z.string().optional(),
   liveStatus: z.unknown().optional(),
   advisor: z.boolean().optional(),
@@ -841,25 +845,11 @@ const steerStateRow = z.looseObject({
   nextBoundaryAt: z.string().nullable(),
 });
 
-const workerAttentionRow = z.object({
-  workspaceId: z.string(),
-  agentId: z.string(),
-  slot: z.null(),
-  idleMinutes: z.number(),
-  warmth: z.enum(["warm", "cooling", "cold", "unknown"]),
-  hasHistory: z.boolean(),
-  reason: z.enum(["daemon-restart", "limit", "auth", "failed", "cold"]),
-  freshHint: z.string().nullable(),
-});
-
-export type WorkerAttentionRow = z.infer<typeof workerAttentionRow>;
-
 export const factorySteers = defineSubscription({
   name: "factory.steers",
   input: z.object({}),
   event: z.looseObject({
     steers: z.array(steerStateRow),
-    attention: z.array(workerAttentionRow).default([]),
     warnings: z.array(z.object({ scopeId: z.string(), workspaceId: z.string(), detail: z.string() })).optional(),
     updatedAt: z.string(),
   }),

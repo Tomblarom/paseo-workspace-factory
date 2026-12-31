@@ -9,9 +9,9 @@ import {
 } from "@getpaseo/plugin/client/ui";
 import { useState } from "react";
 import { View } from "react-native";
-import { CleanupSettingsSection } from "./settings-cleanup.js";
-import { SteerMenuSettingsSection } from "./settings-steer-menu.js";
-import { factoryConfigSettings, factoryDisplaySettings, factorySupervisionSettings } from "../shared/settings.js";
+import { ChatSettingsSection } from "./settings-chat.js";
+import { LIMIT_POLICIES, LIMIT_POLICY_LABELS } from "../shared/limit-policy.js";
+import { factoryConfigSettings, factorySupervisionSettings } from "../shared/settings.js";
 import {
   GITHUB_OWNER_PATTERN,
   isAbsolutePath,
@@ -19,7 +19,6 @@ import {
   validateFactorySettings,
   type FactorySettingsValues,
 } from "../shared/settings-validate.js";
-import { setCheckpointInChat } from "./checkpoint-display.js";
 import { AutosaveInput, SettingsSaveError, useAutosave } from "./settings-autosave.js";
 import { type SettingsEdit } from "./settings-edit.js";
 import { ZeroSubSetting } from "./zerosub-setting.js";
@@ -31,9 +30,7 @@ export function FactorySettings(props: PluginSurfaceProps) {
       <PauseFactorySetting />
       <ZeroSubSetting hostId={props.host.id} />
       <FactoryConfigSections {...props} />
-      <CleanupSettingsSection />
-      <SteerMenuSettingsSection />
-      <DisplaySettingsSection />
+      <ChatSettingsSection />
     </View>
   );
 }
@@ -118,13 +115,9 @@ export function FactoryConfigSections({ layout, theme, host, onContinueSetup }: 
               { label: "Preference", value: "preference" },
             ]}
             onValueChange={(routingStrategy) => void change("Routing")((current) => ({ ...current, routingStrategy }))} />
-          <SettingsSelect label="No suitable steer" value={draft.noSuitableSteer}
-            hint="When no standby steer can take over."
-            options={[
-              { label: "Create", value: "create" },
-              { label: "Offer creation", value: "offer" },
-              { label: "Wait", value: "wait" },
-            ]}
+          <SettingsSelect label="When a steer hits its limit" value={draft.noSuitableSteer}
+            hint="A steer that waits continues by itself after its reset. A workspace can override this in its Factory dashboard."
+            options={LIMIT_POLICIES.map((value) => ({ label: LIMIT_POLICY_LABELS[value], value }))}
             onValueChange={(noSuitableSteer) => void change("Routing")((current) => ({ ...current, noSuitableSteer }))} />
           <SettingsSaveError error={saveErrors.Routing} />
         </SettingsCard>
@@ -155,28 +148,6 @@ function PauseFactorySetting() {
           <SettingsAction label="Automation settings" error={state.error} actionLabel="Retry" onPress={() => void state.reload()} />
         )}
         <SettingsSaveError error={errors.pause} />
-      </SettingsCard>
-    </SettingsSection>
-  );
-}
-
-function DisplaySettingsSection() {
-  const { state, change, errors } = useAutosave(factoryDisplaySettings);
-  return (
-    <SettingsSection title="Chat">
-      <SettingsCard>
-        {state.status === "ready" ? (
-          <SettingsSwitch label="Show full checkpoints" hint="Turn off to show only a short title in chat."
-            value={state.values.checkpointInChat}
-            onValueChange={(checkpointInChat) => void change("Chat")((current) => ({ ...current, checkpointInChat })).then((result) => {
-              if (result.status === "saved") setCheckpointInChat(result.values.checkpointInChat);
-            })} />
-        ) : state.status === "loading" ? (
-          <SettingsRow label="Loading chat settings…" />
-        ) : (
-          <SettingsAction label="Chat settings" error={state.error} actionLabel="Retry" onPress={() => void state.reload()} />
-        )}
-        <SettingsSaveError error={errors.Chat} />
       </SettingsCard>
     </SettingsSection>
   );

@@ -72,7 +72,7 @@ async function setup(useExisting) {
     const register = dashboard(page).getByRole('button', { name: 'Register workspace', exact: true });
     if (!useExisting || await register.isVisible()) {
       await register.click();
-      await label(page, 'Confirm registration').click();
+      await label(page, 'Register').click();
       await register.waitFor({ state: 'hidden' });
     }
     const workspaceId = new URL(page.url()).pathname.split('/').at(-1);

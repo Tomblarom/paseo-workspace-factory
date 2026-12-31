@@ -452,10 +452,17 @@ test("the Reset dialog checks rewind availability and wires focusable Cancel and
   assert.match(menuSource, /<Pressable accessibilityRole="button"[^]*?disabled=\{!canReset\}\s+onPress=\{\(\) => void confirmReset\(\)\}[^]*?"Replace steer" : "Reset"/);
 });
 
+test("the reset text names what happens to the visible chat", async () => {
+  const { resetEffect } = await import("../client/reset-text.ts");
+  assert.match(resetEffect({ refreshMode: "rewind", keepsMessages: true }), /messages stay visible/);
+  assert.match(resetEffect({ refreshMode: "rewind" }), /messages are removed/);
+  assert.match(resetEffect({ refreshMode: "new-agent" }), /new tab.*archive/);
+});
+
 test("both reset dialogs show the confirmed effects and quota state", () => {
-  assert.match(menuSource, /preserves this conversation in the archive/);
+  assert.match(menuSource, /\{resetEffect\(plan\)\}/);
   assert.match(menuSource, /\{failure \? \([\s\S]*?\) : plan && settings\.status === "ready" \? \([\s\S]*?resetQuotaConfirmationText/);
-  assert.match(workspaceStatusSource, /preserves this conversation in the archive/);
+  assert.match(workspaceStatusSource, /\{resetEffect\(details\.details\)\}/);
   assert.match(workspaceStatusSource, /details\?\.kind === "reset" && ready && !blocked && !error && !preview\.isFetching \? \([\s\S]*?resetQuotaConfirmationText/);
 });
 

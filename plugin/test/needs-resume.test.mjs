@@ -422,147 +422,7 @@ test("runBootCheck keeps an existing needsResume reason", async () => {
   });
 });
 
-// ---------------------------------------------------------------------------
-// Attention feed rows.
-// ---------------------------------------------------------------------------
-
 const workerLabels = { [LABEL.role]: "worker", [LABEL.scope]: REPO };
-
-test("worker attention includes cold and flagged workers without a steer slot", async () => {
-  const world = makeWorld();
-  const ws = addWorkspace(world, { metadata: scopeMeta({}) });
-  const cold = addAgent(world, {
-    title: "hinted",
-    workspaceId: ws.id,
-    lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: workerLabels,
-  });
-  const flagged = addAgent(world, {
-    title: "stale",
-    workspaceId: ws.id,
-    labels: workerLabels,
-  });
-  const warm = addAgent(world, {
-    title: "running",
-    workspaceId: ws.id,
-    lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: workerLabels,
-  });
-  const excluded = [
-    addAgent(world, { workspaceId: ws.id, title: "Steer A", labels: steerLabels("A") }),
-    addAgent(world, { workspaceId: ws.id, labels: { ...workerLabels, [LABEL.slot]: "B" } }),
-    addAgent(world, { workspaceId: ws.id, labels: { ...workerLabels, [LABEL.scope]: "other/repo" } }),
-    addAgent(world, { workspaceId: ws.id, labels: workerLabels, archivedAt: at(NOW - MIN) }),
-  ];
-  world.workspaces[0].metadata[AGENTS_KEY] = {
-    [cold.id]: { lastTurnEndedAt: at(NOW - 2 * HOUR), previousSessions: ["saved"] },
-    [flagged.id]: {
-      lastTurnEndedAt: at(NOW - 2 * MIN),
-      needsResume: { reason: "limit", at: at(NOW - MIN) },
-    },
-    [warm.id]: { lastTurnEndedAt: at(NOW - 2 * MIN) },
-    ...Object.fromEntries(excluded.map(({ id }) => [id, {
-      needsResume: { reason: "limit", at: at(NOW - MIN) },
-    }])),
-  };
-  const rows = sweep.collectWorkerAttention(
-    await readPaseoState(fakeClient(world)),
-    { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
-    NOW,
-    null,
-  );
-  const byId = new Map(rows.map((r) => [r.agentId, r]));
-  assert.equal(byId.get(cold.id)?.reason, "cold");
-  assert.equal(byId.get(cold.id)?.hasHistory, true);
-  assert.equal(byId.get(flagged.id)?.reason, "limit");
-  assert.equal(byId.has(warm.id), false);
-  assert.equal(byId.get(flagged.id)?.workspaceId, ws.id);
-  assert.equal(byId.get(flagged.id)?.slot, null);
-  assert.deepEqual(rows.map(({ agentId }) => agentId), [cold.id, flagged.id]);
-});
-
-test("collectWorkerAttention surfaces a valid freshHint below the cold threshold", async () => {
-  const world = makeWorld();
-  const ws = addWorkspace(world, { metadata: scopeMeta({}) });
-  const hint = "package boundary: valid checkpoint, no open workers";
-  const hinted = addAgent(world, {
-    title: "hinted",
-    workspaceId: ws.id,
-    lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: workerLabels,
-  });
-  const stale = addAgent(world, {
-    title: "stale",
-    workspaceId: ws.id,
-    lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: workerLabels,
-  });
-  const running = addAgent(world, {
-    title: "running",
-    workspaceId: ws.id,
-    status: "running",
-    lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: workerLabels,
-  });
-  const pending = addAgent(world, {
-    title: "pending",
-    workspaceId: ws.id,
-    lastUsage: { contextWindowUsedTokens: 120_000 },
-    labels: workerLabels,
-  });
-  const flagged = addAgent(world, {
-    title: "flagged",
-    workspaceId: ws.id,
-    labels: workerLabels,
-  });
-  world.workspaces[0].metadata[AGENTS_KEY] = {
-    // Still cooling on the short Claude route, with a stored recommendation.
-    [hinted.id]: {
-      lastTurnEndedAt: at(NOW - 4 * MIN),
-      action: { kind: "memory", wakeId: "context-facts", phase: "done", facts: { freshHint: { at: at(NOW - 2 * MIN), reason: hint } } },
-    },
-    // Recorded before the last turn: stale, stays hidden.
-    [stale.id]: {
-      lastTurnEndedAt: at(NOW - 4 * MIN),
-      action: { kind: "memory", wakeId: "context-facts", phase: "done", facts: { freshHint: { at: at(NOW - 2 * HOUR), reason: hint } } },
-    },
-    // Valid hint, but the agent is not idle.
-    [running.id]: {
-      lastTurnEndedAt: at(NOW - 4 * MIN),
-      action: { kind: "memory", wakeId: "context-facts", phase: "done", facts: { freshHint: { at: at(NOW - 2 * MIN), reason: hint } } },
-    },
-    // A pending C5 action hides the hint like a plain cold row.
-    [pending.id]: {
-      lastTurnEndedAt: at(NOW - 4 * MIN),
-      action: {
-        kind: "cleanup", wakeId: "c", phase: "renewing",
-        cleanup: { kind: "compact", at: at(NOW - MIN), reason: "idle" },
-        facts: { freshHint: { at: at(NOW - 2 * MIN), reason: hint } },
-      },
-    },
-    // needsResume keeps its reason; the hint rides along for after the resume.
-    [flagged.id]: {
-      lastTurnEndedAt: at(NOW - 2 * MIN),
-      needsResume: { reason: "limit", at: at(NOW - MIN) },
-      action: { kind: "memory", wakeId: "context-facts", phase: "done", facts: { freshHint: { at: at(NOW - MIN), reason: hint } } },
-    },
-  };
-  const rows = sweep.collectWorkerAttention(
-    await readPaseoState(fakeClient(world)),
-    { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
-    NOW,
-    null,
-  );
-  const byId = new Map(rows.map((r) => [r.agentId, r]));
-  assert.equal(byId.get(hinted.id)?.freshHint, hint);
-  assert.equal(byId.get(hinted.id)?.reason, "cold");
-  assert.equal(byId.get(hinted.id)?.workspaceId, ws.id);
-  assert.equal(byId.has(stale.id), false);
-  assert.equal(byId.has(running.id), false);
-  assert.equal(byId.has(pending.id), false);
-  assert.equal(byId.get(flagged.id)?.reason, "limit");
-  assert.equal(byId.get(flagged.id)?.freshHint, hint);
-});
 
 // ---------------------------------------------------------------------------
 // F4: a woken steer with needsResume gets an automatic resume.
@@ -728,11 +588,6 @@ test("client stub is replaced by the shared contracts", () => {
     assert.ok(!source.includes("resume-contract"), `${file} no longer imports the stub`);
     assert.ok(source.includes("factoryResumeApply"), `${file} uses the shared contract`);
   }
-  const actions = readFileSync(new URL("../client/cold-actions.tsx", import.meta.url), "utf8");
-  assert.ok(!actions.includes("factoryResumeApply"), "attention does not send a brief to an uncleared session");
-  assert.doesNotMatch(actions, /factoryFresh/, "the worker popover has no refresh path");
-  assert.match(actions, /Continue writing/);
-  assert.match(actions, /hasHistory \? [\s\S]*Open saved chat/);
 });
 
 // ---------------------------------------------------------------------------
@@ -883,7 +738,7 @@ test("idle cleanup preserves the latest worker result until its checkpoint exist
   ws.metadata[WORKERS_KEY] = { [agent.id]: worker };
   const deps = {
     paseo: fakeClient(world), nowMs, lock: noLock, log: () => {},
-    settings: { ...CLEANUP_DEFAULTS, mode: "clear", clearAcknowledged: true, roles: ["worker"] },
+    settings: { ...CLEANUP_DEFAULTS, mode: "clear", roles: ["worker"] },
   };
   assert.deepEqual(await sweep.sweepOnce(deps), []);
   assert.deepEqual(sendsTo(world, agent.id), []);
@@ -967,8 +822,7 @@ test("idle cleanup keeps steer history even when clear and rewind are enabled", 
   for (const { world, agent, nowMs } of [claude, codex]) {
     const results = await sweep.sweepOnce({
       paseo: fakeClient(world),
-      settings: { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30, clearAcknowledged: true,
-        providers: ["claude", "codex"], rewindFresh: true },
+      settings: { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30 },
       nowMs, log: () => {}, lock: noLock, keepChatHistory: async () => true,
       rewindFn: async () => { rewinds++; return { status: "rewound" }; },
     });
@@ -978,40 +832,17 @@ test("idle cleanup keeps steer history even when clear and rewind are enabled", 
   assert.equal(rewinds, 0);
 });
 
-test("sweepOnce maps mode clear to /compact for Codex, never /clear", async () => {
-  const { world, agent, nowMs } = sweepWorld({
-    provider: "codex",
-    model: "gpt-6.2-sol",
-    idleMs: 26 * MIN,
-    workers: { "worker-1": { state: "running" } },
-  });
-  const results = await sweep.sweepOnce({
-    paseo: fakeClient(world),
-    settings: { ...CLEANUP_DEFAULTS, mode: "clear", providers: ["claude", "codex"] },
-    nowMs,
-    quotaSnapshot: { codex: { sessionPct: 10 } },
-    lock: noLock,
-    log: () => {},
-  });
-  assert.equal(results.length, 1);
-  assert.equal(results[0].action, "compact-warm");
-  const sends = sendsTo(world, agent.id);
-  assert.equal(sends.length, 1);
-  assert.match(sends[0], /^\/compact /);
-  assert.ok(!sends.some((text) => text.startsWith("/clear")), "no /clear is sent to Codex");
-});
-
 // ---------------------------------------------------------------------------
 // Sweep rewind execution (fresh-recommended as same-tab rewind).
 // ---------------------------------------------------------------------------
 
-test("sweepOnce rewinds a fresh-recommended Codex agent when rewindFresh is on", async () => {
+test("sweepOnce rewinds a fresh-recommended Codex agent when chats start fresh", async () => {
   const { world, ws, agent, nowMs } = sweepWorld({ provider: "codex", model: "gpt-6.2-sol", idleMs: 45 * MIN });
   ws.metadata[AGENTS_KEY][agent.id].action = { kind: "memory", wakeId: "context-facts", phase: "done", facts: { refreshed: { briefMessageId: "saved-brief" } } };
   const calls = [];
   const results = await sweep.sweepOnce({
     paseo: fakeClient(world),
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"], rewindFresh: true },
+    settings: { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30 },
     nowMs,
     quotaSnapshot: null,
     lock: noLock,
@@ -1038,7 +869,7 @@ test("sweepOnce rewinds a fresh-recommended Codex agent when rewindFresh is on",
   // The recorded cleaning keeps the next sweep quiet.
   const second = await sweep.sweepOnce({
     paseo: fakeClient(world),
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"], rewindFresh: true },
+    settings: { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30 },
     nowMs,
     quotaSnapshot: null,
     lock: noLock,
@@ -1067,7 +898,7 @@ test("sweep daily cap counts only completed rewind RPCs, even if bookkeeping fai
   let failWrite = false;
   const results = await sweep.sweepOnce({
     paseo: fakeClient(world),
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["codex"], rewindFresh: true, dailyCap: 1 },
+    settings: { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30, dailyCap: 1 },
     nowMs,
     quotaSnapshot: null,
     zerosub: null,
@@ -1086,34 +917,12 @@ test("sweep daily cap counts only completed rewind RPCs, even if bookkeeping fai
   assert.match(results.at(-1).reason, /could not be recorded/);
 });
 
-test("sweepOnce keeps Claude on its native path even with rewindFresh on", async () => {
-  const { world, agent, nowMs } = sweepWorld();
-  const calls = [];
-  const results = await sweep.sweepOnce({
-    paseo: fakeClient(world),
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", rewindFresh: true },
-    nowMs,
-    quotaSnapshot: null,
-    lock: noLock,
-    log: () => {},
-    rewindFn: async (id) => {
-      calls.push(id);
-      return { status: "rewound", messageId: "msg-1" };
-    },
-  });
-  assert.equal(results.length, 1);
-  assert.equal(results[0].action, "fresh-recommended");
-  assert.equal(results[0].sent, false);
-  assert.deepEqual(calls, [], "Claude is never rewound by the sweep");
-  assert.ok(world.workspaces[0].metadata[AGENTS_KEY][agent.id].action.facts.freshHint);
-});
-
-test("sweepOnce without rewindFresh only hints a fresh-recommended Codex agent", async () => {
+test("compacting only hints a fresh-recommended Codex agent", async () => {
   const { world, agent, nowMs } = sweepWorld({ provider: "codex", model: "gpt-6.2-sol", idleMs: 45 * MIN });
   const calls = [];
   const results = await sweep.sweepOnce({
     paseo: fakeClient(world),
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"] },
+    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm" },
     nowMs,
     quotaSnapshot: null,
     lock: noLock,
@@ -1133,7 +942,7 @@ test("sweepOnce falls back to the hint when the rewind has no point", async () =
   const { world, agent, nowMs } = sweepWorld({ provider: "codex", model: "gpt-6.2-sol", idleMs: 45 * MIN });
   const results = await sweep.sweepOnce({
     paseo: fakeClient(world),
-    settings: { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"], rewindFresh: true },
+    settings: { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30 },
     nowMs,
     quotaSnapshot: null,
     lock: noLock,
@@ -1150,7 +959,7 @@ test("sweepOnce falls back to the hint when the rewind has no point", async () =
 
 test("sweepOnce records a failed rewind and retries only after a new real turn", async () => {
   const { world, agent, nowMs } = sweepWorld({ provider: "codex", model: "gpt-6.2-sol", idleMs: 45 * MIN });
-  const settings = { ...CLEANUP_DEFAULTS, mode: "compact-warm", providers: ["claude", "codex"], rewindFresh: true };
+  const settings = { ...CLEANUP_DEFAULTS, mode: "clear", idleMinutes: 30 };
   const results = await sweep.sweepOnce({
     paseo: fakeClient(world),
     settings,

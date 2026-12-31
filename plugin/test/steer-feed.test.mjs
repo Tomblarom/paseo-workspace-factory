@@ -76,7 +76,9 @@ test("the handover feed exposes only the live ZeroSub account alias while a move
   zerosub.pending = {};
   const [moved] = feed(state, { zerosub });
   assert.equal(moved.accountAlias, "Subscription 2");
-  assert.match(moved.handoverRoute, / private@example\.com$/);
+  assert.equal(moved.accountName, "private");
+  assert.match(moved.handoverRoute, / ZeroSub private$/);
+  assert.doesNotMatch(JSON.stringify(moved), /example\.com/);
 });
 
 test("title labels use Paseo agent.update and update only the selected snapshot agent", async () => {
@@ -425,17 +427,6 @@ test("replacement reset evidence survives composer transfer and expires after a 
   const state = (entry) => feed(paseoState([agent("replacement")], { entries: { replacement: entry } }))[0].state;
   assert.equal(state(entry), "resetted");
   assert.equal(state({ ...entry, lastTurnEndedAt: iso(NOW) }), "warm");
-});
-
-test("the steer event defaults worker attention and accepts only slotless rows", () => {
-  const snapshot = { steers: [], updatedAt: iso(NOW) };
-  assert.deepEqual(factorySteers.event.parse(snapshot).attention, []);
-  const row = {
-    workspaceId: MAIN, agentId: "worker", slot: null, idleMinutes: 2, warmth: "cooling",
-    hasHistory: true, reason: "limit", freshHint: "package boundary",
-  };
-  assert.deepEqual(factorySteers.event.parse({ ...snapshot, attention: [row] }).attention, [row]);
-  assert.equal(factorySteers.event.safeParse({ ...snapshot, attention: [{ ...row, slot: "A" }] }).success, false);
 });
 
 test("the first error snapshot of a usage-limited turn is limited before the hook writes metadata", () => {

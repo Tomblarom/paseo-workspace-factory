@@ -18,14 +18,9 @@ import type { QuotaConfirmation } from "../shared/factory.js";
 
 /** Pill id prefixes; each family owns its prefix so pills coexist. */
 export const STEER_PILL_ID_PREFIX = "factory-steer-";
-export const ATTENTION_PILL_ID_PREFIX = "factory-attention-";
 
 export function steerPillId(agentId: string): string {
   return `${STEER_PILL_ID_PREFIX}${agentId}`;
-}
-
-export function attentionPillId(agentId: string): string {
-  return `${ATTENTION_PILL_ID_PREFIX}${agentId}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -49,6 +44,7 @@ export interface SteerPillRow {
   provider: string | null;
   model: string | null;
   accountAlias?: string;
+  accountName?: string;
   handoverRoute?: string;
   liveStatus: string | null;
   advisor: boolean;
@@ -139,6 +135,7 @@ export function steerRowsOf(event: unknown): SteerPillRow[] {
       provider: textOrNull(row.provider),
       model: textOrNull(row.model),
       ...(typeof row.accountAlias === "string" && row.accountAlias ? { accountAlias: row.accountAlias } : {}),
+      ...(typeof row.accountName === "string" && row.accountName ? { accountName: row.accountName } : {}),
       ...(typeof row.handoverRoute === "string" && row.handoverRoute ? { handoverRoute: row.handoverRoute } : {}),
       liveStatus: textOrNull(row.liveStatus),
       advisor: row.advisor === true,
@@ -171,11 +168,6 @@ export function steerRowsOf(event: unknown): SteerPillRow[] {
     });
   }
   return rows;
-}
-
-/** Agent ids covered by the steer feed (to skip their attention pills). */
-export function steerAgentIds(rows: SteerPillRow[]): Set<string> {
-  return new Set(rows.map((row) => row.agentId));
 }
 
 // ---------------------------------------------------------------------------
