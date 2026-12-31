@@ -1158,6 +1158,22 @@ test("a standby provider limit belongs to its runtime account and leaves the act
   }
 });
 
+test("Claude's native rate_limit code blocks a steer with no usage report", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const paseo = fakeClient(world);
+  await handleTurnAfter({
+    agent: { id: steers.A.id },
+    turnId: "claude-limit",
+    outcome: { kind: "failed", error: { code: "rate_limit", message: "Claude run failed" } },
+  }, { paseo }, turnDeps(world));
+
+  const entry = ws.metadata[AGENTS_KEY][steers.A.id];
+  assert.equal(entry.needsResume?.reason, "limit");
+  assert.equal(entry.quotaLimit?.model, steers.A.model);
+  assert.equal(entry.quotaLimit?.resetAt, null);
+});
+
 test("a turn.before that arrives after its turn.after leaves the steer free", async () => {
   const { hasActiveAgentWork } = await import("../server/agent-context.ts");
   const { steerWakeResponse } = await import("../shared/supervise.ts");
