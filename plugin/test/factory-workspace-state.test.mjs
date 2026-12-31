@@ -209,13 +209,15 @@ test('a result goes to its originating workspace and host registration', () => {
 });
 
 
-test('Factory shows checkpoint work and requests before the worker and standby lists', () => {
+test('Factory shows requests, the active steer with its work, then the worker and standby lists', () => {
   const status = readFileSync(new URL('../client/factory-workspace-status.tsx', import.meta.url), 'utf8');
-  assert.match(status, />Current work<[\s\S]*?tests\.map[\s\S]*?>Needs you<[\s\S]*?blockers\.map[\s\S]*?>Workers<[\s\S]*?>Other steers</);
+  assert.match(status, />Needs you<[\s\S]*?blockers\.map[\s\S]*?steerRow\(controller, true\)[\s\S]*?\{work\}[\s\S]*?>Workers<[\s\S]*?>Other steers</);
+  for (const title of ['Open chat', 'Hand over', 'Reset', 'Copy brief', 'Activate']) assert.ok(status.includes(`title: "${title}"`) || status.includes(`title="${title}"`), `${title} is a visible button`);
+  assert.doesNotMatch(status, /Ellipsis|More actions/);
   const panel = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(panel, /tablist/);
   assert.doesNotMatch(panel, /Diagnostics|FactoryWorkspaceActivity|FactoryWorkspaceResources|Refresh workspace status/);
-  assert.match(panel, /<FactoryWorkspaceStatus[\s\S]*?Open settings[\s\S]*?<Modal open title=\{resultCard.title\}/);
+  assert.match(panel, /Open settings[\s\S]*?<FactoryWorkspaceStatus[\s\S]*?<Modal open title=\{resultCard.title\}/);
 });
 
 test('the command card presents readable text and errors', () => {

@@ -17,7 +17,7 @@ Values save through Paseo's settings store.
 
 ## Agent profiles
 
-Choose **Open settings** in the Factory panel to reach the priority lists.
+Choose **Settings** at the top of the Factory panel to reach the priority lists.
 Edit profiles in **Agent Profiles** in your host's Paseo settings. In Factory, **Add** appends a profile to a priority list.
 Use the arrows to reorder the list and **×** to remove an entry. Use
 **Profile safety** to mark or clear a sensitive profile.

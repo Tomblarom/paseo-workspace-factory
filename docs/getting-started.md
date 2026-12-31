@@ -66,7 +66,7 @@ followed by the chosen Paseo profile’s mode. If the profile leaves the mode
 unset, Paseo uses its provider default.
 
 The Factory page shows the current work, workers and available steers. Open
-Paseo's **Usage** for account usage, and **Open settings** for Factory controls.
+Paseo's **Usage** for account usage, and **Settings** at the top of the panel for Factory controls.
 The steer pill in the composer opens actions for the current agent, including
 **Open Factory** and **Reset Steer**.
 

@@ -1,7 +1,7 @@
 import type { RpcInput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginWorkspacePanelProps } from "@getpaseo/plugin/client";
 import { useAgents, useHosts, useRpc, useWorkspace } from "@getpaseo/plugin/client";
-import { Icon, Modal, ScrollView } from "@getpaseo/plugin/client/ui";
+import { Modal, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AccessibilityInfo, findNodeHandle, Pressable, Text, View, type ScrollView as NativeScrollView } from "react-native";
@@ -28,7 +28,7 @@ import { record, registrationFailure, registrationNeedsSettings, registrationPre
 import { factorySupervisionSettings } from "../shared/settings.js";
 import { useAutosave } from "./settings-autosave.js";
 import { FactoryConfigSections } from "./settings-factory.js";
-import { FactoryWorkspaceStatus } from "./factory-workspace-status.js";
+import { Action, FactoryWorkspaceStatus } from "./factory-workspace-status.js";
 import { describeFactoryResult } from "./factory-result-card.js";
 
 function field(record: unknown, key: string): unknown {
@@ -124,7 +124,7 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
         width: "100%" as const,
         maxWidth: 820,
         padding: layout.compact ? 10 : 18,
-        gap: layout.compact ? 8 : 12,
+        gap: layout.compact ? 12 : 18,
       },
       label: { color: theme.colors.foregroundMuted, fontSize: 13 },
       body: { color: theme.colors.foreground, fontSize: 14 },
@@ -377,6 +377,10 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
   return (
     <ScrollView ref={scroll} style={styles.screen}>
       <View ref={dashboard} collapsable={false} testID="factory-dashboard" style={styles.dashboard}>
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
+          <Text accessibilityRole="header" style={{ ...styles.body, fontSize: 20, fontWeight: "700" }}>Factory</Text>
+          <Action theme={theme} icon="Settings" title="Settings" name="Open settings" onPress={props.openSettings} />
+        </View>
         <FactoryWorkspaceStatus
           workspaceId={workspaceId}
           layout={layout}
@@ -401,12 +405,6 @@ export function FactoryPanel(props: PluginWorkspacePanelProps & {
           focusContent={focusContent}
         />
         {supervisionErrors.pause ? <Text accessibilityRole="alert" style={styles.error}>{supervisionErrors.pause}</Text> : null}
-        <Pressable accessibilityRole="button" onPress={props.openSettings}
-          style={{ minHeight: 44, flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10 }}>
-          <Icon name="Settings" size={16} color={theme.colors.foregroundMuted} />
-          <Text style={{ ...styles.body, flex: 1 }}>Open settings</Text>
-          <Icon name="ChevronRight" size={16} color={theme.colors.foregroundMuted} />
-        </Pressable>
         {result && resultCard ? (
           <Modal open title={resultCard.title} onOpenChange={(open) => { if (!open && !busy) results.closeResult(); }}>
             <Modal.Content>
