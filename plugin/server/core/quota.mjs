@@ -263,8 +263,8 @@ export function parseUsageReports(reports) {
   for (const record of reports) {
     const pool = usagePoolOf(record);
     const report = findReport(record);
-    if (!pool || !report || typeof report !== 'object') continue;
-    if (pools.has(pool)) {
+    if (!pool) continue;
+    if (pools.has(pool) || !report || typeof report !== 'object') {
       pools.set(pool, null);
       continue;
     }
