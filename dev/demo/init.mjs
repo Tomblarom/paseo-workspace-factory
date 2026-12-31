@@ -13,6 +13,7 @@ for (const dir of ['daemon/plugin-settings/workspace-factory', 'home', 'agent', 
   mkdirSync(join(root, dir), { recursive: true, mode: 0o700 });
 }
 cpSync(join(here, 'demo-agent.mjs'), join(root, 'agent/demo-agent.mjs'));
+cpSync(join(here, 'provider-failures.mjs'), join(root, 'agent/provider-failures.mjs'));
 cpSync(join(here, 'codex-demo'), join(root, 'agent/codex-demo'));
 if (real) {
   for (const number of [5, 7]) {

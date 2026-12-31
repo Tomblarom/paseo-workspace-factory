@@ -3,6 +3,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { providerFailures } from './provider-failures.mjs';
 import {
   agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
   nativeProfiles, paseo, patchMetadata, reports, restart, root, scope, send, setting, start,
@@ -272,15 +273,18 @@ async function simulateReset(workspace, agentId, resetAt) {
   await patchMetadata(workspace, { 'wsf.agents': { ...entries, [agentId]: updated } });
 }
 
-async function quota() {
+async function quota(provider) {
   await available('demo-a', 'demo-b');
   let current = await scope(repo);
   if (current.state.activeSteer !== 'A') await handoff(repo, 'A', { deliver: 'none' });
   current = await scope(repo);
   const oldBackupTurn = (await entry(b))?.lastTurnId;
-  await send(a, 'QA: done quota-checkpoint');
-  await eventually('Quota test checkpoint missing', async () => (await scope(repo)).checkpoint?.task === 'quota-checkpoint');
-  await send(a, 'QA: limit scripted-limit');
+  const checkpoint = provider ? `quota-checkpoint-${provider}` : 'quota-checkpoint';
+  await send(a, `QA: done ${checkpoint}`);
+  await eventually('Quota test checkpoint missing', async () => (await scope(repo)).checkpoint?.task === checkpoint);
+  const oldSourcePrompts = (await logs(a)).items.filter(({ type }) => type === 'user_message').length;
+  const oldTargetPrompts = (await logs(b)).items.filter(({ type }) => type === 'user_message').length;
+  await send(a, provider ? `QA: provider-limit ${provider}` : 'QA: limit scripted-limit');
   const limit = await eventually('Simulated ACP limit was not recorded', async () => (await entry(a))?.quotaLimit);
   const transferred = await eventually('Automatic quota handoff did not activate B', async () => {
     const status = await scope(repo);
@@ -292,6 +296,11 @@ async function quota() {
     const backup = await entry(b);
     return backup?.outcome === 'completed' && backup.lastTurnId !== oldBackupTurn && !busy(await agent(b));
   });
+  const sourceTurns = (await logs(a)).items.filter(({ type }) => type === 'user_message');
+  const targetTurns = (await logs(b)).items.filter(({ type }) => type === 'user_message');
+  assert.equal(sourceTurns.length, oldSourcePrompts + 1, 'No follow-up to the limited steer');
+  assert.equal(targetTurns.length, oldTargetPrompts + 1, 'Exactly one continuation to the successor');
+  assert.match(targetTurns.at(-1).text, new RegExp(checkpoint), 'The continuation carries the checkpoint');
   await simulateReset(ws, a, new Date(Date.parse(limit.at) + 1).toISOString());
   await eventually('Return to A stayed blocked after the elapsed reset', async () => {
     const active = await scope(repo);
@@ -309,6 +318,12 @@ async function quota() {
     return state?.outcome === 'completed' && !state.quotaLimit && !state.needsResume;
   });
   return 'ACP limit triggered automatic A → B handoff; injected elapsed reset admitted a confirmed return to A, which completed';
+}
+
+async function replayProviderLimits() {
+  const cases = Object.keys(providerFailures);
+  for (const provider of cases) await quota(provider);
+  return `${cases.join(', ')} adapter-shaped failures each transferred once and returned after an injected reset`;
 }
 
 async function resumeAfterQuotaReset() {
@@ -408,6 +423,7 @@ const cases = {
   'f/retry': workerRetry,
   d: quota,
   'd/reset': resumeAfterQuotaReset,
+  'd/provider-limits': replayProviderLimits,
   j: uninstall,
 };
 const selected = process.argv.slice(2);

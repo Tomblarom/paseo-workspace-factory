@@ -8,6 +8,7 @@ import { Readable, Writable } from 'node:stream';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
+import { providerFailures } from './provider-failures.mjs';
 
 const { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } = await import(pathToFileURL(process.env.DEMO_ACP_SDK));
 const role = process.argv[2];
@@ -75,6 +76,16 @@ class Demo {
     };
     const context = (used) => update({ sessionUpdate: 'usage_update', used, size: 200_000 });
 
+    const replay = text.match(/^QA: provider-limit (claude|codex|antigravity|copilot)$/)?.[1];
+    if (replay) {
+      const { partial, error: { code, message } } = providerFailures[replay];
+      if (partial) await say(partial);
+      // ACP only carries numeric JSON-RPC codes. Preserve native string codes
+      // in the message for this transport; unit tests exercise the native field.
+      throw new RequestError(typeof code === 'number' ? code : -32000,
+        typeof code === 'string' ? `${code}: ${message}` : message);
+    }
+
     const scenario = text.match(/^(?:[Tt]ask: )?QA: (hold|done|checklist|no-checkpoint|limit|network|provider|steer-hold(?:-mixed)?|primer) ([a-z0-9-]+)/m);
     if (scenario) {
       const [, action, marker] = scenario;
@@ -128,7 +139,7 @@ class Demo {
     } else if (text.includes('Resume brief for') && /synthetic-(rollback-checkpoint|candidate-resume|prepared-rollback)/.test(text)) {
       // Leave the stored checkpoint untouched after the manual resume.
       await say('I reviewed the continuation brief.');
-    } else if (role === 'b') {
+    } else if (role === 'b' || text.includes('quota-checkpoint-')) {
       const fields = Object.fromEntries([...text.matchAll(/^(?:> )?(task|tests|blockers|next): (.+)$/gm)]
         .map(([, name, value]) => [name, value]));
       if (text.includes('Continue with the export.')) {
