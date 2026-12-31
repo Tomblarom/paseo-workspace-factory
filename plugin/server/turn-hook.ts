@@ -464,7 +464,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const failedAccountId = failureRoute?.pending?.[agentId] ?? failureRoute?.agentAccount?.[agentId] ??
     agent.metadata?.[ACCOUNT_METADATA_KEY] ?? null;
   const failedAccount = failureRoute?.accounts.find((item) => item.id === failedAccountId);
-  const fiveHour = /5[- ]hour limit/i.test(failureTextObserved ?? "");
+  const fiveHour = /\b5[- ]hour (?:usage )?limit\b/i.test(failureTextObserved ?? "");
   const sessionWindows = fiveHour ? (failedAccount?.windows ?? []).filter((window: any) =>
     window.minutes === 300 || /five.?hour|5.?h/i.test(`${window.id} ${window.label ?? ""}`)) : [];
   const resetAt = earliestResetOf(sessionWindows.length ? [{ windows: sessionWindows }] : [],

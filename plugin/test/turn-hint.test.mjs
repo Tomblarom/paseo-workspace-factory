@@ -1159,6 +1159,28 @@ test("a standby provider limit belongs to its runtime account and leaves the act
   }
 });
 
+test("the five-hour usage limit uses the short window even when a weekly window is present", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  a.provider = "codex";
+  const now = "2026-12-31T12:00:00Z";
+  const shortReset = "2026-12-31T16:30:00Z";
+  const zerosub = normalizeZerosubState({
+    accounts: [{ id: "codex-main", family: "codex", usage: { fetchedAt: now, windows: [
+      { id: "secondary", minutes: 10080, usedPercent: 15, resetsAt: "2027-01-03T12:00:00Z" },
+      { id: "primary", minutes: 300, usedPercent: 99, resetsAt: shortReset },
+    ] } }],
+    agents: [{ agentId: a.id, accountId: "codex-main" }],
+  }, { now: Date.parse(now) });
+  await handleTurnAfter({
+    agent: { id: a.id }, turnId: "five-hour-limit",
+    outcome: { kind: "failed", error: { code: "usageLimitExceeded", message: "You've hit your 5-hour usage limit." } },
+  }, { paseo: fakeClient(world) }, { ...turnDeps(world), now: () => now, zerosub });
+
+  assert.equal(ws.metadata[AGENTS_KEY][a.id].quotaLimit?.resetAt, shortReset);
+});
+
 test("Claude's native rate_limit code blocks a steer with no usage report", async () => {
   const world = makeWorld();
   const { ws, steers } = provisioned(world);
