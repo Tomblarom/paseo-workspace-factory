@@ -650,6 +650,18 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       merged.cleared = { ...asRecord(merged.cleared), sessionId: sessionNow };
       merged.previousSessions = pushPreviousSession(Array.isArray(prev.previousSessions) ? prev.previousSessions : null, typeof sessionBefore === "string" ? sessionBefore : null);
     }
+    const previousSession = asRecord(prev.settingsBaseline)?.sessionId;
+    if (identity.role === "steer" && !newerTurnOpen && !pending && kind === "completed" &&
+        providerFamily(liveProvider) === "claude" && liveSessionId &&
+        typeof previousSession === "string" && previousSession !== liveSessionId &&
+        (!observedUserText || cleanupCommandKind(observedUserText) === "clear") &&
+        exactTurn.some(({ item }) => item?.text === `Claude switched to a new session: ${previousSession} -> ${liveSessionId}`)) {
+      // The native command can keep the old usage snapshot even after the
+      // provider session was replaced. Its transition is the reset evidence.
+      merged.contextTokens = null;
+      merged.cleared = { at: turnNow, mode: "clear", sessionId: liveSessionId };
+      merged.previousSessions = pushPreviousSession(Array.isArray(prev.previousSessions) ? prev.previousSessions : null, previousSession);
+    }
     if (decision.resolvePending && pending?.reason === RESUME_PENDING_REASON &&
         currentCleanup?.at === pending.at && currentCleanup?.reason === pending.reason) {
       // A pre-existing manual clear carries its brief note in the cleanup

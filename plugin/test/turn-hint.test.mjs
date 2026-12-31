@@ -16,6 +16,7 @@ import { ASSIGNMENT_KEY } from "../server/core/assign.mjs";
 import { guardScope } from "../server/core/scope-guard.mjs";
 import { resolveScopeMembers } from "../server/core/discovery.mjs";
 import { AGENTS_KEY } from "../server/core/agent-state.mjs";
+import { actionFact } from "../server/core/action-facts.mjs";
 import { normalizeZerosubState } from "../server/core/zerosub.mjs";
 import { newSteerAction } from "../server/core/steer-action.mjs";
 import { WORKERS_KEY } from "../server/core/supervision.mjs";
@@ -1241,6 +1242,29 @@ test("Claude's native clear does not prove that a quota limit recovered", async 
   const entry = ws.metadata[AGENTS_KEY][a.id];
   assert.deepEqual(entry.quotaLimit, failed);
   assert.equal(entry.needsResume?.reason, "limit");
+  assert.equal(sendsTo(world, a.id).length, 0);
+});
+
+test("Claude's native clear records the changed session even when context usage is stale", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  a.persistence = { sessionId: "after" };
+  a.lastUsage = { inputTokens: 0, cachedInputTokens: 0, outputTokens: 0, contextWindowUsedTokens: 32_864 };
+  ws.metadata[AGENTS_KEY] = {
+    [a.id]: { settingsBaseline: { sessionId: "before", provider: a.provider, model: a.model } },
+  };
+  ws.metadata[CHECKPOINT_KEY] = { task: "Keep the work checkpoint" };
+  world.timelines[a.id] = [
+    { turnId: "t1", item: { type: "user_message", text: "/clear" } },
+    { turnId: "t1", item: { type: "assistant_message", text: "Claude switched to a new session: before -> after" } },
+  ];
+  await finish(world, a);
+
+  const entry = ws.metadata[AGENTS_KEY][a.id];
+  assert.equal(actionFact(entry, "cleared")?.sessionId, "after");
+  assert.deepEqual(entry.previousSessions, ["before"]);
+  assert.equal(ws.metadata[CHECKPOINT_KEY].task, "Keep the work checkpoint");
   assert.equal(sendsTo(world, a.id).length, 0);
 });
 
