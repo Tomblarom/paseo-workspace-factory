@@ -8,21 +8,21 @@ const source = readFileSync(new URL("../index.client.tsx", import.meta.url), "ut
 const feedback = source.slice(source.indexOf("  function reportSteerResult("), source.indexOf("  const openSettings ="));
 const javascript = ts.transpileModule(feedback, { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
 
-function harness({ transferError, composer = true, handoverResult } = {}) {
+function harness({ transferError, composer = true } = {}) {
   const notices = [];
   const panels = [];
   const results = [];
   let transferred = 0;
-  const { reportReset: report, steerActions } = new Function(
-    "client", "transferStagedBrief", "factorySteerBrief", "workspaceResults", "handoverSteer",
-    `${javascript}\nreturn { reportReset, steerActions };`)(
+  const report = new Function(
+    "client", "transferStagedBrief", "factorySteerBrief", "workspaceResults",
+    `${javascript}\nreturn reportReset;`)(
     { composers: () => composer ? [{ focus: async () => {} }] : [], rpc: async () => {},
       openPanel: (...args) => panels.push(args) },
     async () => { transferred++; if (transferError) throw new Error(transferError); },
-    {}, () => ({ setResult: (result) => results.push(result) }), async () => handoverResult,
+    {}, () => ({ setResult: (result) => results.push(result) }),
   );
   const toast = { show: (text) => notices.push(text), error: (text) => notices.push(text) };
-  return { report, steerActions, notices, panels, results, toast, transferred: () => transferred };
+  return { report, notices, panels, results, toast, transferred: () => transferred };
 }
 const sourceSteer = { workspaceId: "workspace", agentId: "source" };
 const staged = { epoch: 3, delivered: false, stageId: "stage", stagedTo: "target", to: "target" };
@@ -76,20 +76,4 @@ test("reset status recording warning preserves a valid composer transfer", async
   assert.equal(h.transferred(), 1);
   assert.match(h.notices[0], /placed in the destination composer/);
   assert.match(h.notices[0], /reset status write failed/);
-});
-
-test("handover stores success and uses native feedback or Factory for pending work", async () => {
-  const target = { slot: "B", agentId: "target" };
-  const sent = { applied: true, to: "B", epoch: 3, delivered: true };
-  const h = harness({ handoverResult: sent });
-  await h.steerActions.handover(sourceSteer, target, h.toast);
-  assert.match(h.results[0].text, /Steer B is now active/);
-  assert.deepEqual(h.notices, []);
-  assert.deepEqual(h.panels, []);
-
-  const pending = harness({ handoverResult: { ...sent, delivered: false, workerHandoverPending: true } });
-  await pending.steerActions.handover(sourceSteer, target, pending.toast);
-  assert.deepEqual(pending.notices, ["Worker transfer is pending."]);
-  await pending.steerActions.handover(sourceSteer, target);
-  assert.deepEqual(pending.panels, [["factory", sourceSteer]]);
 });

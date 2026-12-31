@@ -11,6 +11,7 @@ import type {
 import {
   STEER_STATE_LABELS,
   type SteerFaceState,
+  steerContextState,
   type SteerPrimaryAction,
 } from "../shared/steer-state.js";
 import type { QuotaConfirmation } from "../shared/factory.js";
@@ -249,7 +250,7 @@ function secondTitleLine(row: SteerPillRow): string {
 }
 
 export function steerContextFace(row: Pick<SteerPillRow, "large" | "warmth">) {
-  const state = row.large ? "large" : row.warmth === "warm" || row.warmth === "cooling" || row.warmth === "cold" ? row.warmth : "unknown";
+  const state = steerContextState(row);
   return { state: state === "unknown" ? null : state, icon: STEER_PILL_ICONS[state] };
 }
 

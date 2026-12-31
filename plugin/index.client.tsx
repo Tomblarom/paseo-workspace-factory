@@ -24,12 +24,12 @@ import { FactorySidebarItem } from "./client/factory-sidebar-item.js";
 import { submitFactoryCommand } from "./client/factory-submit.js";
 import { FactorySettings } from "./client/settings-factory.js";
 import { ActivateSteer } from "./client/activate-steer.js";
+import { HandoverForm } from "./client/handover-form.js";
 import { ResetSteerForm } from "./client/steer-menu-content.js";
 import {
   activationMenuBehavior,
   copyCurrentBrief,
   describeSteerMenu,
-  handoverSteer,
   menuKeyFor,
   quotaConfirmationText,
   type resetSteer,
@@ -49,7 +49,7 @@ import {
 import { assertSteerContext } from "./shared/agent-guard.js";
 import { attentionStatus } from "./shared/context-continuation.js";
 import {
-  factoryResume, factorySteerActivate, factorySteerBrief, factorySteers, factorySwitch, factorySwitchPreview,
+  factoryHandover, factoryResume, factorySteerActivate, factorySteerBrief, factorySteers,
 } from "./shared/factory.js";
 
 const SETTINGS_SCREEN_ID = "factory-settings";
@@ -68,7 +68,7 @@ function buildSteerMenuBehavior(
   actions: {
     reportActivation: (row: SteerPillRow, result: RpcOutput<typeof factorySteerActivate>, toast?: ToastApi) => void;
     activate: (input: RpcInput<typeof factorySteerActivate>, toast?: ToastApi) => Promise<void>;
-    handover: (source: SteerPillRow, target: { slot: string; agentId: string }, toast?: ToastApi) => Promise<void>;
+    reportHandover: (source: SteerPillRow, result: RpcOutput<typeof factoryHandover>) => void;
     reset: (row: SteerPillRow) => void;
     copyBrief: (row: SteerPillRow, toast?: ToastApi) => Promise<void>;
     openFactory: (row: SteerPillRow) => void;
@@ -95,12 +95,11 @@ function buildSteerMenuBehavior(
             onResult={(result, toast) => actions.reportActivation(row, result, toast)} />
         ) } };
       }
-      case "handover": {
-        const { target } = entry;
-        return { ...item, behavior: { kind: "action", onPress: () => {
-          if (!entry.disabled) return actions.handover(row, target, menuToast);
-        } } };
-      }
+      case "handover":
+        return { ...item, behavior: { kind: "popover", Content: (props) => props.context === "agent" && (
+          <HandoverForm {...props} callerId={row.agentId} targetId={entry.target.agentId}
+            onResult={(result) => actions.reportHandover(row, result)} />
+        ) } };
       case "reset":
         return { ...item, behavior: { kind: "action", onPress: () => actions.reset(row) } };
       case "copy-brief":
@@ -209,23 +208,8 @@ export default function contribute(client: PluginClientContext) {
         reportSteerResult(input, thrown instanceof Error ? thrown.message : String(thrown), "error", toast);
       }
     },
-    async handover(source: SteerPillRow, target: { slot: string; agentId: string }, toast?: ToastApi) {
-      try {
-        const result = await handoverSteer(source, target,
-          (input) => client.rpc(factorySwitchPreview, input), (input) => client.rpc(factorySwitch, input));
-        if (!result.applied) throw new Error(String(result.deliveryError ?? "Factory could not confirm the handover."));
-        const brief = await briefResult(source.workspaceId, result, "wait");
-        const detail = result.workerHandoverPending ? "Worker transfer is pending."
-          : result.deliveryPending ? "The brief is queued pending context renewal."
-          : result.deliveryBlocked ? String(result.deliveryError ?? "Continuation is blocked. Review recovery in Factory.")
-            : brief.detail;
-        const notice = result.deliveryBlocked || brief.failed ? "error"
-          : result.workerHandoverPending || result.deliveryPending || (!result.delivered && result.stageId) ? "warning" : undefined;
-        reportSteerResult(source, [`Steer ${result.to} is now active (epoch ${result.epoch}).`, detail].filter(Boolean).join(" "),
-          notice, toast, detail);
-      } catch (thrown) {
-        reportSteerResult(source, thrown instanceof Error ? thrown.message : String(thrown), "error", toast);
-      }
+    reportHandover(source: SteerPillRow, result: RpcOutput<typeof factoryHandover>) {
+      if (result.detail) reportSteerResult(source, result.detail);
     },
     reset({ workspaceId, agentId }: SteerPillRow) {
       client.openPanel("factory", { workspaceId, agentId });

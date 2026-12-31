@@ -1935,7 +1935,7 @@ function replacementReset(slot = "A") {
   const preview = () => handlers.previewFresh(input, context, loader, deps);
   const apply = (plan) => handlers.applyFresh({ ...input, archivePrevious: true, fingerprint: plan.fingerprint },
     context, loader, deps);
-  return { world, workspace, source, worker, deps, calls, preview, apply, workerBefore, registerBefore };
+  return { world, workspace, source, worker, deps, calls, preview, apply, workerBefore, registerBefore, active, paseo };
 }
 
 for (const slot of ["A", "B"]) test(`Reset of Steer ${slot} moves the running worker intact before archive`, async () => {
@@ -1982,6 +1982,54 @@ test("Reset preview names attached agents outside the worker plan", async () => 
   worker.background = true;
   await assert.rejects(preview(), /Tests.*cannot move/);
   assert.deepEqual(calls, []);
+});
+
+test("Handover checks the live rule again and resets a replacement before moving control", async () => {
+  const { world, workspace, source, active, paseo, deps, calls } = replacementReset("B");
+  const context = { paseo };
+  const input = { workspaceId: workspace.id, callerId: active.id, targetId: source.id };
+  const run = (confirmation) => handlers.handover({ ...input, confirmation }, context, loader, deps);
+  deps.now = () => "2026-12-31T12:00:00Z";
+  deps.getZerosub = async () => ({
+    accounts: [{ id: "backup", family: "claude", maxUsedPct: 20, sampledAt: deps.now() }],
+    agentAccount: { [source.id]: "backup", "steer-replacement": "backup" },
+  });
+  const workerCli = deps.workerHandoverCli;
+  deps.workerHandoverCli = (args) => { if (args[3] === "--label") workerCli(args); };
+  workspace.metadata[AGENTS_KEY] = { [source.id]: { lastTurnEndedAt: "2026-12-31T11:59:30Z" } };
+  assert.deepEqual(await run(), { slot: "B", rule: "keep" });
+  assert.equal(workspace.metadata[METADATA_KEY].activeSteer, "A");
+  workspace.metadata[AGENTS_KEY][source.id].lastTurnEndedAt = "2026-12-30T12:00:00Z";
+  assert.deepEqual(await run({ rule: "keep", reset: false }), { slot: "B", rule: "reset" });
+  assert.deepEqual(calls, []);
+  world.archiveAgent = (agent) => {
+    assert.equal(workspace.metadata[METADATA_KEY].activeSteer, "A");
+    assert.deepEqual(world.sent, []);
+    calls.push(["archive", agent.id]);
+  };
+  deps.buildBrief = async () => "Continue the sample task.";
+  const result = await run({ rule: "reset", reset: true });
+  assert.match(result.detail, /Steer B is now active/);
+  assert.equal(workspace.metadata[METADATA_KEY].activeAgentId, "steer-replacement");
+  assert.equal(workspace.metadata[METADATA_KEY].epoch, 4);
+  assert.deepEqual(world.sent.map(([agentId]) => agentId), ["steer-replacement"]);
+});
+
+test("Handover keeps control when reset fails and skips reset for an empty tab", async () => {
+  for (const empty of [false, true]) {
+    const { world, workspace, source, active, paseo, deps, calls } = replacementReset("B");
+    if (empty) world.timeline = async () => ({ entries: [] });
+    else world.createAgent = async () => { throw new Error("Cannot create the replacement"); };
+    const input = { workspaceId: workspace.id, callerId: active.id, targetId: source.id };
+    const context = { paseo };
+    const plan = await handlers.handover(input, context, loader, deps);
+    assert.deepEqual(plan, { slot: "B", rule: empty ? "keep" : "reset" });
+    if (!empty) await assert.rejects(handlers.handover({ ...input, confirmation: { rule: "reset", reset: true } },
+      context, loader, deps), /Cannot create the replacement/);
+    assert.equal(workspace.metadata[METADATA_KEY].activeSteer, "A");
+    assert.deepEqual(calls, []);
+    assert.deepEqual(world.sent, []);
+  }
 });
 
 test("Fresh RPC confirms Worker replacement and carries the requested provider and model", async () => {

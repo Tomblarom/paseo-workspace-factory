@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import type { RpcInput } from "@getpaseo/plugin";
+import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import {
   factoryApply,
@@ -16,6 +16,7 @@ import {
   factoryDrain,
   factoryFresh,
   factoryFreshPreview,
+  factoryHandover,
   factoryHistoryOpen,
   factoryModelsCatalog,
   factoryPlan,
@@ -112,6 +113,8 @@ import {
   writeCheckpoint,
 } from "./core/steer.mjs";
 import type { ConfigLoader, HostSettingsReader, HostSettingsState } from "./config.js";
+import { collectSteerStates } from "./steer-feed.js";
+import { handoverResetRule } from "../shared/steer-state.js";
 import { getQuotaSampledAt, getQuotaSnapshot } from "./quota.js";
 import { formatSteerQuota, shapeWorkspaceResources, type WorkspaceResources } from "./resources-rpc.js";
 import { withLock, workspaceLockName, withWorkspaceLock } from "./core/lock.mjs";
@@ -598,6 +601,7 @@ export async function applyFresh(
   { paseo }: PluginHandlerContext,
   loader: ConfigLoader,
   deps?: FreshDeps,
+  omitBrief = false,
 ): Promise<any> {
   const found = await freshRpcOptions(input, paseo, loader, deps);
   const { discovery, options: dryOptions } = found;
@@ -614,7 +618,7 @@ export async function applyFresh(
   confirmPreview(dry);
   if (dry.refreshMode !== "noop") await confirmResetQuota(input, dry.from, found, paseo, deps);
   const lookupReceipt = deps?.lookupFreshReceipt ?? lookupCreationReceipt;
-  const stage = input.deliver === "stage" || input.resetQuota === "unknown" || input.resetQuota === "depleted";
+  const stage = !omitBrief && (input.deliver === "stage" || input.resetQuota === "unknown" || input.resetQuota === "depleted");
   if (stage && dry.kind === "worker" && dry.refreshMode === "new-agent") {
     throw new Error("For a replacement worker, confirm delivery to the new agent.");
   }
@@ -626,7 +630,7 @@ export async function applyFresh(
         throw new Error("Something changed since the Reset Steer preview. Review the current chat history setting and confirm again.");
       }
     },
-    send: !stage,
+    send: !omitBrief && !stage,
     stageRewind: stage,
     ...(stage ? { stageReplacement: (args: { workspaceId: string; agentId: string; packet: string; epoch: number }) =>
       stageSteerBrief(paseo, { ...args, kind: "fresh" }, deps) } : {}),
@@ -643,7 +647,7 @@ export async function applyFresh(
     const packet = (error as { packet?: unknown } | null)?.packet;
     const from = typeof dry.from === "string" && dry.from ? dry.from : null;
     const workspaceId = typeof dry.workspaceId === "string" && dry.workspaceId ? dry.workspaceId : null;
-    if (typeof packet === "string" && packet.trim() && from && workspaceId) {
+    if (!omitBrief && typeof packet === "string" && packet.trim() && from && workspaceId) {
       try {
         await stageSteerBrief(paseo, { workspaceId, agentId: from, packet, kind: "fresh", epoch: dry.epoch });
       } catch {
@@ -655,7 +659,7 @@ export async function applyFresh(
     throw error;
   }
   const { routeBinding: _internalRoute, recordingError, ...result } = applied;
-  if (!applied.applied) return result;
+  if (omitBrief || !applied.applied) return { ...result, ...(recordingError ? { stagingError: recordingError } : {}) };
   const destination = typeof applied.to === "string" && applied.to ? applied.to : applied.from;
   const staged = applied.stageId ? { staged: true, stagedTo: destination, stagingError: null, stageId: applied.stageId } :
     recordingError && applied.refreshMode === "rewind" ? { staged: false, stagedTo: null, stagingError: recordingError } :
@@ -1111,6 +1115,60 @@ export async function applySwitch(
       deliveryError: applied.deliveryError,
     })),
   };
+}
+
+export async function handover(
+  { workspaceId, callerId, targetId, confirmation }: RpcInput<typeof factoryHandover>,
+  context: PluginHandlerContext,
+  loader: ConfigLoader,
+  deps: FreshDeps,
+): Promise<RpcOutput<typeof factoryHandover>> {
+  const { paseo } = context;
+  const { config, discovery, snapshot } = await discoverOne(paseo, loader, undefined, workspaceId);
+  const rows = collectSteerStates(snapshot, {
+    config, settings: await deps.getCleanupSettings?.() ?? null, zerosub: await resolveZerosub(deps), nowMs: deps.now ? Date.parse(deps.now()) : undefined,
+  });
+  const receiver = rows.find((row) => row.workspaceId === workspaceId && row.agentId === targetId);
+  if (!receiver?.slot || receiver.active || receiver.advisor) throw new Error("Choose an available standby steer.");
+  const slot = receiver.slot;
+  const switchInput = { workspaceId, callerId, toAgentId: targetId };
+  let preview = await previewSwitch(switchInput, context, loader, deps);
+  if (preview.fromId !== callerId || preview.toId !== targetId) throw new Error("The current steer or destination changed.");
+  let rule = handoverResetRule(receiver);
+  let freshPlan: Awaited<ReturnType<typeof previewFresh>>;
+  let resetError: unknown;
+  const resetInput = { workspaceId, slot, resetQuota: "available" as "available" | "unknown" | "depleted" };
+  if (rule !== "keep") {
+    const target = snapshot.agents.find((agent: any) => agent.id === targetId);
+    const entries = discovery.mainWorkspace?.metadata?.[AGENTS_KEY] ?? {};
+    const quota = await steerQuotaAdmission(target, entries[targetId], { ...deps, paseo, getConfig: async () => config }, entries);
+    resetInput.resetQuota = quota.confirmation ?? "available";
+    try {
+      freshPlan = await previewFresh(resetInput, context, loader, deps);
+      if (freshPlan.from !== targetId) throw new Error("The destination changed.");
+      rule = handoverResetRule(receiver, freshPlan.refreshMode === "noop");
+    } catch (error) {
+      resetError = error;
+    }
+  }
+  if (!confirmation || confirmation.rule !== rule) return { slot, rule };
+  if ((rule === "keep" && confirmation.reset) || (rule === "reset" && !confirmation.reset)) return { slot, rule };
+  if (confirmation.reset) {
+    if (resetError) throw resetError;
+    const reset = await applyFresh({ ...resetInput, fingerprint: freshPlan.fingerprint,
+      archivePrevious: freshPlan.refreshMode === "new-agent" }, context, loader, deps, true);
+    if ((!reset.applied && !reset.idempotent) || reset.deliveryError || reset.stagingError || reset.resetStatusError) {
+      throw new Error(reset.deliveryError ?? reset.stagingError ?? reset.resetStatusError ?? "The reset could not be confirmed.");
+    }
+    switchInput.toAgentId = reset.to ?? targetId;
+    preview = await previewSwitch(switchInput, context, loader, deps);
+    if (preview.fromId !== callerId || preview.toId !== switchInput.toAgentId) throw new Error("The current steer or destination changed.");
+  }
+  const result = await applySwitch({ ...switchInput, fingerprint: preview.fingerprint, deliver: "send" }, context, loader, deps);
+  if (!result.applied) throw new Error(result.deliveryError ?? "The handover could not be confirmed.");
+  const problem = result.deliveryError ?? result.stagingError ?? (result.workerHandoverPending ? "Worker transfer is pending." :
+    result.deliveryPending ? "The continuation brief is queued." : result.deliveryBlocked ? "The continuation brief could not be sent." : null);
+  return { slot, rule, detail: [`Steer ${slot} is now active.`, problem].filter(Boolean).join(" "), needsAttention: Boolean(problem || result.stageId) };
 }
 
 type QueuedSwitch = {

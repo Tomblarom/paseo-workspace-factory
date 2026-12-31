@@ -302,7 +302,7 @@ test('the client uses one subscription for steer controls and attention popovers
   assert.equal(entry.match(/client\.subscribe\(/g)?.length, 1);
   assert.match(entry, /client\.subscribe\(\s*factorySteers,/);
   assert.doesNotMatch(entry, /factoryCold|addAgentPanel/);
-  for (const file of ['cold-panel.tsx', 'factory-steer-operation.tsx']) {
+  for (const file of ['cold-panel.tsx', 'steer-menu-content.tsx']) {
     const source = readFileSync(new URL(`../client/${file}`, import.meta.url), 'utf8');
     assert.match(source, /useSyncExternalStore\(feed\.subscribe, feed\.getSnapshot/);
     assert.doesNotMatch(source, /useSubscription/);

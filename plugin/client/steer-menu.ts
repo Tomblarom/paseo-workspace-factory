@@ -3,7 +3,7 @@ import type { PluginRpcContract, RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginButtonBehavior, PluginComposer } from "@getpaseo/plugin/client";
 import type { ToastApi } from "@getpaseo/plugin/client/ui";
 import type {
-  factoryFresh, factoryFreshPreview, factoryResume, factorySteerActivate, factorySteerBrief, factorySwitch, factorySwitchPreview, QuotaConfirmation,
+  factoryFresh, factoryFreshPreview, factoryResume, factorySteerActivate, factorySteerBrief, QuotaConfirmation,
 } from "../shared/factory.js";
 import type { SteerFaceState } from "../shared/steer-state.js";
 import { steerRouteNames } from "../shared/model-label.js";
@@ -306,20 +306,6 @@ export async function copyCurrentBrief(
   const { brief } = await resume({ workspaceId, agentId });
   await copyText(brief);
   toast?.show("Brief copied", { variant: "success" });
-}
-
-export async function handoverSteer(
-  source: Pick<SteerPillRow, "workspaceId" | "agentId">,
-  target: { slot: string; agentId: string },
-  preview: Call<typeof factorySwitchPreview>,
-  apply: Call<typeof factorySwitch>,
-): Promise<RpcOutput<typeof factorySwitch>> {
-  const input = { workspaceId: source.workspaceId, callerId: source.agentId, to: target.slot };
-  const plan = await preview(input);
-  if (plan.workspaceId !== source.workspaceId || plan.fromId !== source.agentId || plan.toId !== target.agentId) {
-    throw new Error("The controller or destination changed. Choose the handover again.");
-  }
-  return apply({ ...input, fingerprint: plan.fingerprint, deliver: "send" });
 }
 
 export async function resetSteer(

@@ -9,6 +9,7 @@ import {
   applyResumeRpc,
   applySteerAddRpc,
   applySwitch,
+  handover,
   confirmAssign,
   createResumeBriefBuilder,
   deliverSteerBriefRpc,
@@ -79,6 +80,7 @@ import {
   factoryDrain,
   factoryFresh,
   factoryFreshPreview,
+  factoryHandover,
   factoryHistoryOpen,
   factoryModelsCatalog,
   factoryModelsList,
@@ -197,6 +199,13 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       return settings.values.keepChatHistory;
     },
   };
+  server.handle(factoryHandover, async (input, ctx) => {
+    try {
+      return await handover(input, ctx, loader, freshDeps);
+    } finally {
+      if (input.confirmation) notifySteerFeed();
+    }
+  });
   server.handle(factoryFreshPreview, (input, ctx) => previewFresh(input, ctx, loader, freshDeps));
   server.handle(factoryFresh, async (input, ctx) => {
     try {

@@ -197,6 +197,24 @@ export const factorySwitch = defineRpc({
 export const quotaConfirmation = z.enum(["unknown", "depleted"]);
 export type QuotaConfirmation = z.infer<typeof quotaConfirmation>;
 
+const handoverRule = z.enum(["keep", "choose", "reset"]);
+
+export const factoryHandover = defineRpc({
+  name: "factory.handover",
+  input: z.object({
+    workspaceId: z.string().min(1),
+    callerId: z.string().min(1),
+    targetId: z.string().min(1),
+    confirmation: z.object({ rule: handoverRule, reset: z.boolean() }).optional(),
+  }),
+  output: z.object({
+    slot: z.string(),
+    rule: handoverRule,
+    detail: z.string().optional(),
+    needsAttention: z.boolean().optional(),
+  }),
+});
+
 export const factorySteerActivate = defineRpc({
   name: "factory.steer.activate",
   input: z.object({

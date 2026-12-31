@@ -28,6 +28,7 @@ import {
   type WorkspaceStatus,
 } from "./factory-workspace-state.js";
 import { copyCurrentBrief, describeSteerMenu, handoffTargets, isExpiredPreviewError, normalizeAfterReset, quotaConfirmationText, resetQuotaConfirmationText, resetSteer, steerQuotaConfirmation, type HandoffTarget } from "./steer-menu.js";
+import { HandoverForm } from "./handover-form.js";
 import { FactorySteerOperation } from "./factory-steer-operation.js";
 import type { SteerPillRow } from "./steer-pill.js";
 
@@ -599,14 +600,14 @@ export function FactoryWorkspaceStatus({
                   );
                 })}
               </View>
+            ) : currentOperation.kind === "handover" ? (
+              <HandoverForm workspaceId={workspaceId} host={host} theme={theme} close={closeOperation}
+                callerId={currentOperation.steer.agentId} targetId={currentOperation.target!.agentId} />
             ) : (
-              <FactorySteerOperation workspaceId={workspaceId} feed={feed}
+              <FactorySteerOperation workspaceId={workspaceId}
                 agentId={currentOperation.kind === "create" ? controller?.agentId ?? "" : currentOperation.steer.agentId}
                 theme={theme} compact={layout.compact} close={closeOperation} composers={composers}
-                initialAction={currentOperation.kind === "create" ? "create" : currentOperation.kind === "handover" ? "handover" : "staged"}
-                expectedControllerId={currentOperation.kind === "handover" ? currentOperation.steer.agentId : undefined}
-                initialSlot={currentOperation.kind === "handover" ? currentOperation.target?.slot : undefined}
-                initialAgentId={currentOperation.kind === "handover" ? currentOperation.target?.agentId : undefined} />
+                initialAction={currentOperation.kind === "create" ? "create" : "staged"} />
             )}
           </Modal.Content>
         </Modal>
