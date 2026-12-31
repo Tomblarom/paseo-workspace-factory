@@ -1,11 +1,8 @@
-import type { RpcOutput } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginHostProps } from "@getpaseo/plugin/client";
 import { useRpc } from "@getpaseo/plugin/client";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import {
-  factorySteerAdd,
-  factorySteerAddPreview,
   factorySteerBrief,
 } from "../shared/factory.js";
 import {
@@ -14,9 +11,7 @@ import {
   type ComposerTransferAttempt,
 } from "./steer-menu.js";
 
-type CreateFlow = { kind: "create"; preview: RpcOutput<typeof factorySteerAddPreview> };
 type StagedFlow = { kind: "staged"; target: BriefTarget; recoveryId?: string };
-type OperationFlow = CreateFlow | StagedFlow;
 
 interface FactorySteerOperationProps {
   agentId: string;
@@ -24,15 +19,7 @@ interface FactorySteerOperationProps {
   theme: PluginHostProps["theme"];
   compact: boolean;
   close: () => void;
-  initialAction: "create" | "staged";
   composers: PluginClientContext["composers"];
-}
-
-function text(value: unknown): string {
-  if (value === null || value === undefined) return "-";
-  if (typeof value === "string") return value === "" ? "-" : value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  return JSON.stringify(value);
 }
 
 // Keep an unacknowledged transfer when its popover is closed and reopened.
@@ -44,14 +31,11 @@ export function FactorySteerOperation({
   theme,
   compact,
   close,
-  initialAction,
   composers,
 }: FactorySteerOperationProps) {
-  const callSteerAddPreview = useRpc(factorySteerAddPreview);
-  const callSteerAdd = useRpc(factorySteerAdd);
   const callBrief = useRpc(factorySteerBrief);
 
-  const [flow, setFlow] = useState<OperationFlow | null>(null);
+  const [flow, setFlow] = useState<StagedFlow | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -66,12 +50,10 @@ export function FactorySteerOperation({
   const styles = useMemo(
     () => ({
       box: { padding: compact ? 12 : 16, gap: 8, minWidth: 280 },
-      section: { color: theme.colors.foreground, fontSize: 14 },
       body: { color: theme.colors.foreground, fontSize: 14 },
       label: { color: theme.colors.foregroundMuted, fontSize: 13 },
       error: { color: theme.colors.statusDanger, fontSize: 14 },
       ok: { color: theme.colors.statusSuccess, fontSize: 14 },
-      warn: { color: theme.colors.statusWarning, fontSize: 14 },
       button: {
         paddingVertical: compact ? 8 : 10,
         paddingHorizontal: 14,
@@ -154,30 +136,6 @@ export function FactorySteerOperation({
     });
   };
 
-  // --- Create steer ----------------------------------------------------------
-
-  const startCreate = (): void => {
-    void run(async () => {
-      const preview = await callSteerAddPreview({ workspaceId });
-      setFlow({ kind: "create", preview });
-    });
-  };
-
-  const onConfirmCreate = (current: CreateFlow): void => {
-    void run(async () => {
-      const preview = current.preview;
-      if (!preview.fingerprint) throw new Error("Choose an eligible steer before creating it.");
-      const added = await callSteerAdd({ workspaceId: preview.workspaceId, slot: preview.slot, fingerprint: preview.fingerprint, revision: preview.revision, creationId: preview.creationId });
-      setFlow(null);
-      setNotice(
-        `Steer ${added.slot} created (${added.provider}/${added.model}). ` +
-          "The current coordinator stays active until a handover.",
-      );
-    });
-  };
-
-  // --- Staged brief (this tab) ------------------------------------------------------
-
   const startStaged = (): void => {
     void run(async () => {
       const brief = await callBrief({ workspaceId, agentId, action: "inspect" });
@@ -191,15 +149,8 @@ export function FactorySteerOperation({
   useEffect(() => {
     if (startedRef.current) return;
     startedRef.current = true;
-    if (initialAction === "create") startCreate();
-    else startStaged();
-  }, [initialAction]);
-
-  const cancelFlow = (): void => {
-    setFlow(null);
-    setError(null);
-    setNotice(null);
-  };
+    startStaged();
+  }, []);
 
   const actionButton = (
     key: string,
@@ -235,31 +186,6 @@ export function FactorySteerOperation({
 
   const renderFlow = (): ReactNode => {
     if (!flow) return null;
-    if (flow.kind === "create") {
-      const preview = flow.preview;
-      return (
-        <View style={{ gap: 4 }}>
-          <Text style={styles.section}>Create Steer {text(preview.slot)}</Text>
-          <Text style={styles.body}>{text(preview.summary)}</Text>
-          {preview.warnings.map((warning) => (
-            <Text key={warning} style={styles.warn}>
-              {warning}
-            </Text>
-          ))}
-          {preview.notes.map((note) => (
-            <Text key={note} style={styles.label}>
-              {note}
-            </Text>
-          ))}
-          {actionButton("confirm-create", "Confirm creation", "Confirm steer creation", () =>
-            onConfirmCreate(flow),
-          )}
-          {actionButton("cancel-create", "Cancel", "Cancel steer creation", cancelFlow, {
-            primary: false,
-          })}
-        </View>
-      );
-    }
     const { target, recoveryId } = flow;
     if (!recoveryId) return renderStagedBrief(target);
     return (

@@ -24,6 +24,7 @@ import { FactorySidebarItem } from "./client/factory-sidebar-item.js";
 import { submitFactoryCommand } from "./client/factory-submit.js";
 import { FactorySettings } from "./client/settings-factory.js";
 import { ActivateSteer } from "./client/activate-steer.js";
+import { NewSteerForm } from "./client/new-steer-form.js";
 import { HandoverForm } from "./client/handover-form.js";
 import { ResetSteerForm } from "./client/steer-menu-content.js";
 import {
@@ -99,6 +100,10 @@ function buildSteerMenuBehavior(
         return { ...item, behavior: { kind: "popover", Content: (props) => props.context === "agent" && (
           <HandoverForm {...props} callerId={row.agentId} targetId={entry.target.agentId}
             onResult={(result) => actions.reportHandover(row, result)} />
+        ) } };
+      case "handover-new":
+        return { ...item, behavior: { kind: "popover", Content: (props) => props.context === "agent" && (
+          <NewSteerForm {...props} callerId={row.agentId} />
         ) } };
       case "reset":
         return { ...item, behavior: { kind: "action", onPress: () => actions.reset(row) } };

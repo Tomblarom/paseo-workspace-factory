@@ -1,3 +1,5 @@
+import { nativeProfileProblem } from "../shared/native-profiles.js";
+import { profileCatalogLabels } from "../shared/model-label.js";
 import { profileKey, profileLabel } from "./core/profile-reference.mjs";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, mkdirSync, readFileSync, statSync } from "node:fs";
@@ -1985,14 +1987,14 @@ export async function previewSteerAdd(
   const profileHealth = readProfileHealth(discovery.mainWorkspace?.metadata);
   const zerosub = await readZerosub().catch(() => null);
   const creationId = randomUUID();
-  const plan: any = (planSteerAdd as any)(config, discovery.providers ?? [], discovery.agents ?? [], {
+  const planFor = (profile = input.profile): any => (planSteerAdd as any)(config, discovery.providers ?? [], discovery.agents ?? [], {
     slot: input.slot ?? null,
     spec: input.spec ?? null,
     thinking: input.thinking,
     accountId: input.accountId,
     mode: input.mode,
     projectHolder: projectModeHolder(discovery, status),
-    profile: input.profile,
+    profile,
     scopeId,
     workspaceId,
     repo,
@@ -2007,6 +2009,29 @@ export async function previewSteerAdd(
     profileHealth,
     zerosub,
   });
+  const plan = planFor();
+  const priority: string[] = config.steers?.priority ?? [];
+  const order = (id: string) => {
+    const index = priority.indexOf(config.nativeProfileIds?.[id]);
+    return index < 0 ? Infinity : index;
+  };
+  const profiles = input.pickProfile ? [...(await paseo.config.get()).config.agentProfiles ?? []]
+    .sort((a, b) => order(a.id) - order(b.id)).map((profile) => {
+      let reason = nativeProfileProblem(profile);
+      let fingerprint = null;
+      if (!reason) {
+        const candidate = planFor(`id:${profile.id}`);
+        const skipped = candidate.skipped?.[0]?.reason ?? "";
+        if (candidate.advisorSlot) reason = "Advisor only";
+        else if (candidate.fingerprintInput) fingerprint = steerAddFingerprint(candidate.fingerprintInput);
+        else if (skipped.includes("exhausted")) reason = "Quota depleted";
+        else if (skipped.startsWith("sensitive profile")) reason = "Public work only";
+        else reason = skipped.startsWith("recently failed") ? "Recently failed" : "Unavailable on this host";
+      }
+      const [, model, thinking] = profileCatalogLabels(profile, discovery.providers ?? []);
+      return { id: profile.id, name: profile.name.trim() || profile.id, provider: profile.provider,
+        icon: profile.icon, color: profile.color, model, thinking, reason, fingerprint };
+    }) : undefined;
   const text = (formatSteerAddPreview as any)(plan, { scopeId });
   return {
     scope: scopeId,
@@ -2029,6 +2054,7 @@ export async function previewSteerAdd(
     revision: (state as any).revision ?? "",
     creationId,
     values: state.values,
+    profiles,
   };
 }
 
@@ -2058,6 +2084,9 @@ export async function applySteerAddRpc(
       );
     }
     if (status.workspace.id !== workspaceId) throw new Error("The creation target changed. Review the preview again.");
+    if (input.callerId && activeScopeHolder(liveSlotHolders(status.steers, status.state.activeSteer), status.state)?.id !== input.callerId) {
+      throw new Error("The current steer changed. Open handover from the active steer.");
+    }
     const workspace = paseo.workspaces.ref(workspaceId);
     const agents = discovery.agents ?? [];
     let pending: SteerAddPending | null = discovery.mainWorkspace?.metadata?.[STEER_ADD_PENDING_KEY] ?? null;

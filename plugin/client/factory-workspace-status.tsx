@@ -28,6 +28,7 @@ import {
   type WorkspaceStatus,
 } from "./factory-workspace-state.js";
 import { copyCurrentBrief, describeSteerMenu, handoffTargets, isExpiredPreviewError, normalizeAfterReset, quotaConfirmationText, resetQuotaConfirmationText, resetSteer, steerQuotaConfirmation, type HandoffTarget } from "./steer-menu.js";
+import { NewSteerForm } from "./new-steer-form.js";
 import { HandoverForm } from "./handover-form.js";
 import { FactorySteerOperation } from "./factory-steer-operation.js";
 import type { SteerPillRow } from "./steer-pill.js";
@@ -38,7 +39,7 @@ type Operation =
   | { kind: "create" }
   | { kind: "reset" | "resume" | "staged"; steer: SteerPillRow }
   | { kind: "activate"; steer: SteerPillRow; epoch: number; alternatives?: { agentId: string; slot: string }[] }
-  | { kind: "handover"; steer: SteerPillRow; target?: HandoffTarget };
+  | { kind: "handover"; steer: SteerPillRow; target?: HandoffTarget | "new" };
 
 interface Props extends Pick<PluginWorkspacePanelProps, "workspaceId" | "layout" | "host" | "navigation" | "theme"> {
   feed: FactorySteerFeed;
@@ -585,8 +586,6 @@ export function FactoryWorkspaceStatus({
               <View style={{ gap: 8, padding: 8 }}>
                 <Text style={styles.label}>{hasHandoverTarget ? "Choose the steer that will take over the current work."
                   : "No standby steer is ready to take over."}</Text>
-                {!hasHandoverTarget ? <Action theme={theme} icon="Plus" title="Create Steer" disabled={createAction !== "create"}
-                  onPress={() => setOperation({ kind: "create" })} /> : null}
                 {targets.map((target) => {
                   const steer = steers.find(({ agentId }) => agentId === target.agentId);
                   const models = catalog.data?.entries.find(({ provider }) => provider === target.provider)?.models;
@@ -599,15 +598,19 @@ export function FactoryWorkspaceStatus({
                       onPress={() => setOperation({ ...currentOperation, target })} />
                   );
                 })}
+                <Action theme={theme} icon="Plus" title="Hand over to new steer…"
+                  onPress={() => setOperation({ ...currentOperation, target: "new" })} />
               </View>
-            ) : currentOperation.kind === "handover" ? (
+            ) : currentOperation.kind === "create" || (currentOperation.kind === "handover" && currentOperation.target === "new") ? (
+              <NewSteerForm workspaceId={workspaceId} host={host} theme={theme} close={closeOperation}
+                callerId={currentOperation.kind === "handover" ? currentOperation.steer.agentId : undefined} />
+            ) : currentOperation.kind === "handover" && typeof currentOperation.target === "object" ? (
               <HandoverForm workspaceId={workspaceId} host={host} theme={theme} close={closeOperation}
-                callerId={currentOperation.steer.agentId} targetId={currentOperation.target!.agentId} />
+                callerId={currentOperation.steer.agentId} targetId={currentOperation.target.agentId} />
             ) : (
               <FactorySteerOperation workspaceId={workspaceId}
-                agentId={currentOperation.kind === "create" ? controller?.agentId ?? "" : currentOperation.steer.agentId}
-                theme={theme} compact={layout.compact} close={closeOperation} composers={composers}
-                initialAction={currentOperation.kind === "create" ? "create" : "staged"} />
+                agentId={currentOperation.steer.agentId}
+                theme={theme} compact={layout.compact} close={closeOperation} composers={composers} />
             )}
           </Modal.Content>
         </Modal>

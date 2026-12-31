@@ -2032,6 +2032,30 @@ test("Handover keeps control when reset fails and skips reset for an empty tab",
   }
 });
 
+test("Steer picker orders live profiles and explains disabled choices", async () => {
+  const world = makeWorld();
+  const native = [
+    { id: "other", name: "Other", provider: "codex", model: "gpt-6.2-sol" },
+    { id: "lead", name: "Lead", icon: "Code", provider: "codex", model: "gpt-6.2-sol", modeId: "full-access" },
+    { id: "advisor", name: "Advisor", provider: "codex", model: "gpt-6.2-sol" },
+    { id: "review", name: "Review", provider: "muse", model: "review" },
+    { id: "backup", name: "Backup", provider: "claude", model: "claude-sonnet" },
+    { id: "draft", name: "Draft", provider: "codex" },
+  ];
+  const paseo = { ...fakePaseo(world), config: { get: async () => ({ config: { agentProfiles: native } }) } };
+  const { factoryConfigSettings } = await import("../shared/settings.ts");
+  const host = { read: async () => ({ status: "ready", revision: "r1", values: { ...factoryConfigSettings.schema.parse({}), githubOwner: "example",
+    checkoutRoot: ROOT, agentProfilePriority: { steerPriority: [{ id: "lead" }], advisorPriority: [{ id: "advisor" }] } } }) };
+  const nativeLoader = createConfigLoader(host, loader.loadPromptOptions, paseo);
+  const plan = await handlers.previewSteerAdd({ workspaceId: MAIN, pickProfile: true }, { paseo }, nativeLoader, host,
+    async () => ({ accounts: [{ id: "limited", family: "claude", maxUsedPct: 100, sampledAt: new Date().toISOString() }] }));
+  assert.deepEqual(plan.profiles.map(({ id }) => id), ["lead", "other", "advisor", "review", "backup", "draft"]);
+  assert.ok(plan.profiles[0].fingerprint && plan.profiles[1].fingerprint && plan.profiles[0].fingerprint !== plan.profiles[1].fingerprint);
+  assert.deepEqual(plan.profiles.slice(2).map(({ reason }) => reason),
+    ["Advisor only", "Public work only", "Quota depleted", "Incomplete Paseo profile. Set its name, provider and model."]);
+  assert.equal(plan.profiles[0].icon, "Code");
+});
+
 test("Fresh RPC confirms Worker replacement and carries the requested provider and model", async () => {
   const world = makeWorld();
   const worker = world.agents[2];

@@ -793,7 +793,7 @@ const steerAddArgs = {
 // and the fingerprint the apply must quote. Writes nothing.
 export const factorySteerAddPreview = defineRpc({
   name: "factory.steer.add.preview",
-  input: z.object(steerAddArgs),
+  input: z.object({ ...steerAddArgs, pickProfile: z.boolean().optional() }),
   output: z.looseObject({
     scope: z.string(),
     repo: z.string(),
@@ -815,13 +815,19 @@ export const factorySteerAddPreview = defineRpc({
     revision: z.string(),
     creationId: z.uuid(),
     values: z.unknown(),
+    profiles: z.array(z.object({
+      id: z.string(), name: z.string(),
+      provider: z.string(), icon: z.string().optional(), color: z.string().optional(),
+      model: z.string().optional(), thinking: z.string().optional(),
+      reason: z.string().nullable(), fingerprint: z.string().nullable(),
+    })).optional(),
   }),
 });
 
 // Revalidate the confirmed selection against live membership under the workspace lock.
 export const factorySteerAdd = defineRpc({
   name: "factory.steer.add",
-  input: z.object({ ...steerAddArgs, fingerprint: z.string().min(1), revision: z.string().optional(), creationId: z.uuid().optional() }),
+  input: z.object({ ...steerAddArgs, callerId: z.string().min(1).optional(), fingerprint: z.string().min(1), revision: z.string().optional(), creationId: z.uuid().optional() }),
   output: z.looseObject({
     scope: z.string(),
     slot: z.string(),

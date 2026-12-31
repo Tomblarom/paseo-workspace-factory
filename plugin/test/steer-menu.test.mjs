@@ -280,9 +280,10 @@ test("the active steer menu lists direct handover targets in slot order with con
   const items = menu.describeSteerMenu(active, [active, recovery, warmup]);
   assert.deepEqual(items.map((entry) => entry.title ?? entry.kind), [
     "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking (Busy (turn running))",
-    "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Reset Steer", "separator", "Copy current brief", "Open Factory",
+    "Handover to Steer C · large · GPT-6.2 Sol, High, Work Codex", "Hand over to new steer…", "Reset Steer", "separator", "Copy current brief", "Open Factory",
   ]);
-  const [busy, eligible, reset] = items;
+  const [busy, eligible, newSteer, reset] = items;
+  assert.equal(newSteer.kind, "handover-new");
   assert.deepEqual(busy, {
     kind: "handover", id: "handover-steer-b", title: "Handover to Steer B · cooling · GPT-6.2 Sol, Default thinking (Busy (turn running))",
     icon: "ArrowRight", disabled: true, target: { slot: "B", agentId: "steer-b" },
@@ -292,6 +293,13 @@ test("the active steer menu lists direct handover targets in slot order with con
     icon: "ArrowRight", disabled: false, target: { slot: "C", agentId: "steer-c" },
   });
   assert.deepEqual(reset, { kind: "reset", id: "reset", title: "Reset Steer", disabled: false, icon: "ListRestart" });
+});
+
+test("active steer can start a new destination with no standby", () => {
+  const active = self();
+  const entries = menu.describeSteerMenu(active, [active]);
+  assert.equal(entries[0].kind, "handover-new");
+  assert.equal(entries[0].disabled, false);
 });
 
 test("handover omits unavailable context, model and account from its menu title", () => {

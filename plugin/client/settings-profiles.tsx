@@ -52,7 +52,7 @@ const PROFILE_COLORS: Readonly<Record<string, readonly [string, string]>> = {
   blue: ["#39649e", "#7ba1d5"],
 };
 
-function RouteIcon({ profile, provider, theme }: { profile?: NativeProfile; provider?: string; theme: Theme }) {
+export function ProfileIcon({ profile, provider, theme }: { profile?: Pick<NativeProfile, "icon" | "color">; provider?: string; theme: Theme }) {
   const icon = profile?.icon?.trim() ?? "";
   const name = icon === "book" ? "BookOpen" : icon === "flask" ? "FlaskConical" : icon.charAt(0).toUpperCase() + icon.slice(1);
   const tint = profile?.color ?? "";
@@ -133,7 +133,7 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
                 return (
                   <View key={JSON.stringify(ref)} style={{ ...row, gap: 7, paddingLeft: 9, paddingRight: 4, paddingVertical: 5 }}>
                     <Text style={[muted, { minWidth: 17, fontVariant: ["tabular-nums"] }]}>{index + 1}.</Text>
-                    <RouteIcon profile={profile} provider={identity?.provider} theme={theme} />
+                    <ProfileIcon profile={profile} provider={identity?.provider} theme={theme} />
                     <View style={{ flex: 1, minWidth: 0, gap: 2, paddingVertical: 3 }}>
                       <Text style={{ color: theme.colors.foreground, fontSize: theme.fontSize?.base ?? 14, fontWeight: "500" }}>{name}</Text>
                       {hint ? <Text style={muted}>{hint}</Text> : null}
@@ -165,7 +165,7 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
                         }}
                         style={({ pressed }) => ({ ...row, minHeight: 48, padding: 12, gap: 10,
                           backgroundColor: pressed ? theme.colors.surface2 : "transparent" })}>
-                        <RouteIcon profile={profile} provider={profile.provider} theme={theme} />
+                        <ProfileIcon profile={profile} provider={profile.provider} theme={theme} />
                         <View style={{ flex: 1, minWidth: 0 }}>
                           <Text style={{ color: theme.colors.foreground }}>{profileName(profile)}</Text>
                           <Text style={muted}>{caption(profile).filter(Boolean).join(" · ")}</Text>

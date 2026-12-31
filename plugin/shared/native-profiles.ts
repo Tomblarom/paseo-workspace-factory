@@ -6,6 +6,7 @@ export interface NativeProfile {
   provider: string;
   model?: string;
   modeId?: string;
+  accountId?: string;
   thinkingOptionId?: string;
   systemPrompt?: string;
   options?: Record<string, unknown>;
