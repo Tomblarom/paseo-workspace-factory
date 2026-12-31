@@ -1722,7 +1722,7 @@ export async function startWorkerRpc(
   });
   const text = result.agentId
     ? `Started worker ${result.agentId} (${result.provider}) in ${result.scope}`
-    : `Dry-run: worker in ${result.scope} (${result.provider}${profile.thinking ? ` · thinking ${profile.thinking}` : ""}${profile.mode ? ` · mode ${profile.mode}` : ""})${result.accountId ? ` · quota candidate ${result.accountId}` : ""}; add --apply to start`;
+    : `Dry-run: worker in ${result.scope} (${result.provider}${profile.thinking ? ` · thinking ${profile.thinking}` : ""}${profile.mode ? ` · mode ${profile.mode}` : ""})${result.accountId ? ` · quota candidate ${result.accountId}` : ""}`;
   const skips = skipped.map((entry: any) => ({ ...entry, name: profileLabel(config, entry.name) }));
   const unavailable = skipped.filter((entry: any) => config.nativeProfileProblems?.[entry.name])
     .map((entry: any) => `Skipped "${profileLabel(config, entry.name)}": ${entry.reason}`);
