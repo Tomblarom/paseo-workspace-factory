@@ -190,7 +190,7 @@ test("reset blocks busy tabs and incomplete membership", () => {
     [{ state: "waiting", detail: "Factory operation in progress" }, /Factory operation in progress/],
     [{ permissionNeeded: true }, /permission/],
     [{ state: "unknown", detail: "Membership ambiguous" }, /Rename or archive/],
-    [{ scopeId: null }, /Select Open Factory, then Refresh/],
+    [{ scopeId: null }, /could not verify/],
   ]) {
     assert.match(menu.resetSteerBlock(row("a", state)), reason);
   }
@@ -432,12 +432,14 @@ test("typed Factory results request the Factory panel", async () => {
   let status = "sent";
   const ctx = { workspaceId: "workspace", agentId: "steer", setFactoryResult: (result) => results.push(result),
     rpc: async () => ({ status, detail: "Continuation status" }) };
-  assert.equal(await submitFactoryCommand("help", ctx), true);
+  await submitFactoryCommand("help", ctx);
   assert.match(results[0].text, /factory/);
-  assert.equal(await submitFactoryCommand("resume", ctx), false);
+  await submitFactoryCommand("resume", ctx);
+  assert.equal(results.at(-1).applied.status, "sent");
   status = "blocked";
-  assert.equal(await submitFactoryCommand("resume", ctx), true);
-  assert.match(entrySource, /if \(showResult\) openPanel\("factory"\)/);
+  await submitFactoryCommand("resume", ctx);
+  assert.equal(results.at(-1).applied.status, "blocked");
+  assert.match(entrySource, /setFactoryResult: \(result\) => results.setResult\(result, true\)/);
 });
 
 test("the Reset dialog checks rewind availability and wires focusable Cancel and Reset buttons", () => {

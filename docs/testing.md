@@ -28,7 +28,7 @@ repeat passed.
 | h) Pause | **Pass.** Pause kept a completed worker's pending report across a supervision tick. Unpause delivered it once. |
 | i) Upgrade and rollback | **Pass with a known baseline limitation.** Upgrading from `3dd12f9` and `b41c3c7` preserved workspace and holder IDs, epoch, checkpoint, pause setting, a running worker, and a pending report. The candidate reparsed the checkpoint on manual resume and preserved both lists. Rollback retained the checkpoint lists and settings and delivered the pending report once. The baseline-only control and the post-rollback resume both reproduced the older parser's list loss. Re-saving the latest reply on the candidate protected that checkpoint through rollback and resume. |
 | j) Uninstall | **Pass.** Plugin registration, Factory RPC, and settings were removed. The native workspace, its metadata, and the scripted chat survived. |
-| k) UI variants | **Pass for the tested browser layouts.** Usage, Activity, and Diagnostics opened and closed at 1400 px and 390 px in light and dark without horizontal overflow. A 390 px `de-DE` browser worked with English Factory labels. Paseo 0.23.0 offered no German app-language option. |
+| k) UI variants | Check the dashboard and settings at 1400 px and 390 px in light and dark. Factory labels stay in English. |
 
 ## Review regression checks
 

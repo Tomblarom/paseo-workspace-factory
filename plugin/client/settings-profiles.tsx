@@ -92,19 +92,15 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
     ? `${profile.name} (${profile.id})` : profile.name;
 
   return (
-    <>
-      <SettingsSection title="Agent profiles" testID="factory-agent-profiles" trailing={
-        <ProfileButton theme={theme} icon="RefreshCw" label="Refresh Paseo profiles" title="Refresh"
-          disabled={catalog.isFetching || providers.isFetching}
-          onPress={() => { void catalog.refetch(); void providers.refetch(); }} />
-      }>
-        {catalog.isError || providers.isError ? (
-          <SettingsCard>
-            <SettingsRow label={catalog.isError ? "Profiles could not be loaded" : "Provider catalog could not be loaded"}
-              hint="Refresh to check profile availability." />
-          </SettingsCard>
-        ) : null}
-      </SettingsSection>
+    <View testID="factory-agent-profiles" style={{ gap: 8 }}>
+      {catalog.isError || providers.isError ? (
+        <SettingsCard>
+          <SettingsRow label={catalog.isError ? "Profiles could not be loaded" : "Provider catalog could not be loaded"} />
+          <ProfileButton theme={theme} icon="RefreshCw" label="Retry loading profiles" title="Retry"
+            disabled={catalog.isFetching || providers.isFetching}
+            onPress={() => { void catalog.refetch(); void providers.refetch(); }} />
+        </SettingsCard>
+      ) : null}
       {ROLES.map(([key, role]) => {
         const title = `${role} priority`;
         const priority = profilePriority(values, key);
@@ -202,6 +198,6 @@ export function ProfileSettingsSections({ values, save, errors, theme, host }: P
           </SettingsCard>
         </SettingsSection>
       ) : null}
-    </>
+    </View>
   );
 }

@@ -8,7 +8,6 @@ const { resolveQuota } = await import("../shared/steer-state.ts");
 const { quotaAdmission, activationQuotaAdmission } = await import("../server/steer-admission.ts");
 const { quotaAvailableForCleanup } = await import("../server/cold-sweep.ts");
 const { shapeQuotaView } = await import("../server/quota-rpc.ts");
-const { shapeWorkspaceResources } = await import("../server/resources-rpc.ts");
 const { resolveWorkerPick, workerListRows, workerModelLine } = await import("../server/core/models.mjs");
 const { createZerosubStateCache, normalizeZerosubState, recordZerosubCooldown, withZerosubCooldowns } =
   await import("../server/core/zerosub.mjs");
@@ -52,14 +51,6 @@ test("one quota policy drives worker, steer, cleanup and RPC with per-pool fresh
       limited ? false : known ? true : null);
     assert.match(workerModelLine(config, { providers: catalog }, options), limited ? /claude\/sonnet/ : /codex\/sol/);
   }
-  const resource = shapeWorkspaceResources({
-    workspaceId: "scope", config, providers: catalog, zerosub: null, agents: [], nowMs: now,
-    snapshot: { codex: { sampledAt: iso(now - 25 * 60_000), sessionPct: 99, resetsAt: iso(now + 60_000) } },
-    quotaSampledAt: sampledAt, repoPublic: null, selectedIndex: 0, selectedAccount: null, exclusions: new Map(),
-  });
-  assert.deepEqual(resource.workerSelection.poolEvidence, {
-    state: "stale", usedPct: null, sampledAt: iso(now - 25 * 60_000), resetsAt: iso(now + 60_000),
-  });
 });
 
 test("primary window metadata survives every quota projection", () => {
@@ -77,15 +68,6 @@ test("primary window metadata survives every quota projection", () => {
   // Shape the RPC with a fixed clock, like a host reading the same snapshot.
   assert.deepEqual(shapeQuotaView({ snapshot: null, sampledAt: null, nowMs: now, config, zerosub })
     .accounts[0].windows[0], { ...expected, stale: false });
-  const resource = shapeWorkspaceResources({
-    workspaceId: "scope", config, providers: catalog, zerosub, agents: [], nowMs: now, snapshot: null,
-    quotaSampledAt: null, repoPublic: null, selectedIndex: 0, selectedAccount: "window-account", exclusions: new Map(),
-  });
-  const [window] = resource.accounts[0].windows;
-  assert.equal(window.alias, "5-hour");
-  assert.equal(window.minutes, 300);
-  assert.equal(window.label, "Primary");
-  assert.equal(window.resetsAt, resetsAt);
 });
 
 test("proxy aliases share account eligibility and qualified models match bare catalog IDs", () => {

@@ -128,8 +128,8 @@ test("a profile catalog outage does not waive configured sensitivity while provi
   assert.match(result.skipped[0].reason, /sensitive profile/);
 });
 
-test("profile settings keep refresh without linking to Paseo host settings", () => {
+test("profile settings offer retry after an error without linking to host settings", () => {
   const source = readFileSync(new URL("../client/settings-profiles.tsx", import.meta.url), "utf8");
   assert.doesNotMatch(source, /ExternalLink|Choose your host/);
-  assert.match(source, /Refresh Paseo profiles/);
+  assert.match(source, /catalog.isError \|\| providers.isError[^]*?Retry loading profiles/);
 });

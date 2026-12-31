@@ -12,7 +12,7 @@ register("./ts-resolve-hooks.mjs", import.meta.url);
 const handlers = await import("../server/handlers.ts");
 const { createConfigLoader } = await import("../server/config.ts");
 const { collectSteerStates } = await import("../server/steer-feed.ts");
-const { factoryAssign, factoryAssignConfirm, factoryAssignPreview, factorySwitch, factorySwitchPreview, factoryWorkspaceResources } = await import("../shared/factory.ts");
+const { factoryAssign, factoryAssignConfirm, factoryAssignPreview, factorySwitch, factorySwitchPreview } = await import("../shared/factory.ts");
 import { runCli } from "../cli.mjs";
 import { ASSIGNMENT_KEY } from "../server/core/assign.mjs";
 import { CHECKPOINT_KEY } from "../server/core/steer.mjs";
@@ -1385,109 +1385,6 @@ test("an explicitly requested worker profile still obeys role, privacy and catal
     /No startable worker profile/, reason);
     assert.equal(world.agents.length, 3, reason);
   }
-});
-
-test("workspace Resources binds an exact enrolled workspace even with shared paths and scope IDs", async () => {
-  const world = makeWorld();
-  world.providers[0].label = "Codex";
-  world.providers[0].models[0].label = "GPT-6.2 Sol";
-  world.providers[0].models[0].description = "private-catalog-details";
-  world.providers[1].models[0].label = "personal@example.com";
-  const [workspace] = world.workspaces;
-  const otherId = "wks_other";
-  const other = structuredClone(workspace);
-  other.id = otherId;
-  other.metadata[PROFILE_HEALTH_KEY] = {
-    sol: { class: "foreign-diagnostic", unhealthyUntil: "2099-11-26T23:00:00Z" },
-  };
-  const archivedWorkspace = { ...workspace, id: "wks_archived", archivedAt: new Date().toISOString() };
-  world.workspaces.push(other, archivedWorkspace, { ...workspace, id: "wks_unenrolled", metadata: {} });
-  world.agents.push({ ...world.agents[0], id: "foreign-agent", workspaceId: otherId, provider: "foreign-provider" });
-  const now = Date.now();
-  const account = (id, family) => ({
-    id, family, auth: "subscription", label: "personal@example.com", sampledAt: new Date(now).toISOString(),
-    windows: [{ id: "private-window-id", usedPct: 12, resetsAt: new Date(now + 60_000).toISOString() }],
-  });
-  const zerosub = {
-    accounts: [account("private-codex-id", "codex"), account("foreign-account-id", "foreign-provider")],
-    agentAccount: { "steer-a": "private-codex-id", "foreign-agent": "foreign-account-id" },
-    pending: {},
-  };
-  const before = structuredClone(world);
-  const context = { paseo: fakePaseo(world) };
-  const read = (workspaceId) => handlers.getWorkspaceResources({ workspaceId }, context, loader, {
-    getZerosub: async () => zerosub,
-  });
-  const view = await read(MAIN);
-  assert.deepEqual(factoryWorkspaceResources.output.parse(view), view);
-  assert.equal(view.workspaceId, MAIN);
-  assert.deepEqual(view.pools.map(({ provider }) => provider).sort(), ["claude", "codex"]);
-  assert.equal(view.pools.find(({ provider }) => provider === "codex").providerLabel, "Codex");
-  assert.deepEqual(view.accounts.map(({ provider }) => provider), ["codex"]);
-  assert.equal(view.accounts[0].alias, "Subscription 2");
-  assert.equal(view.accounts[0].windows[0].usedPct, 12);
-  assert.equal(view.accounts[0].windows[0].alias, "Window 1");
-  assert.equal(view.workerSelection.candidates[0].modelLabel, "GPT-6.2 Sol");
-  assert.equal(view.workerSelection.candidates[1].modelLabel, null);
-  assert.deepEqual(view.workerSelection.candidates[0].decision, {
-    state: "selected", accountAlias: view.accounts[0].alias,
-  });
-  assert.doesNotMatch(JSON.stringify(view), /wks_other|foreign-|private-codex-id|personal@|private-window-id|private-catalog-details/);
-
-  const otherView = await read(otherId);
-  assert.equal(otherView.workspaceId, otherId);
-  assert.ok(otherView.accounts.some(({ provider }) => provider === "foreign-provider"));
-  assert.deepEqual(otherView.workerSelection.candidates.map(({ decision }) => decision), [
-    { state: "excluded", reason: "recent-failure" }, { state: "selected", accountAlias: null },
-  ]);
-  assert.doesNotMatch(JSON.stringify(otherView), /foreign-diagnostic|foreign-agent|foreign-account-id/);
-  assert.throws(() => factoryWorkspaceResources.input.parse({ repo: SCOPE }));
-  for (const id of [SCOPE, "wks_unknown", "wks_unenrolled", "wks_archived"]) {
-    await assert.rejects(read(id), /require an enrolled, active Factory workspace/);
-  }
-  assert.deepEqual(world, before);
-});
-
-test("workspace Resources reports the scoped worker decision and leaves later alternatives unevaluated", async () => {
-  const world = makeWorld();
-  const sol = CONFIG.profiles.sol;
-  const config = {
-    ...CONFIG,
-    profiles: {
-      ...CONFIG.profiles,
-      sensitive: { ...sol, provider: "muse", sensitive: true },
-      unsupported: { ...sol, thinking: "catalog-detail" },
-      late: { ...sol, provider: "muse", sensitive: true },
-    },
-    workers: { priority: ["sensitive", "unsupported", "sol", "late", "sonnet"] },
-  };
-  const zerosub = {
-    accounts: [{ id: "synthetic-claude", family: "claude", exhausted: true, windows: [] }],
-    agentAccount: {}, pending: {},
-  };
-  const context = { paseo: fakePaseo(world) };
-  const selectionLoader = { ...loader, loadEffectiveConfig: async () => config };
-  const source = { getZerosub: async () => zerosub };
-  const input = { workspaceId: MAIN };
-  const view = await handlers.getWorkspaceResources(input, context, selectionLoader, source);
-  const cli = await handlers.pickWorker(input, context, selectionLoader, source);
-  assert.equal(view.workerSelection.scopeVisibility, "unknown");
-  assert.deepEqual(view.workerSelection.candidates.map(({ decision }) => decision), [
-    { state: "excluded", reason: "scope-requires-public" },
-    { state: "excluded", reason: "catalog-rejected" },
-    { state: "selected", accountAlias: null },
-    { state: "unevaluated" },
-    { state: "unevaluated" },
-  ]);
-  assert.equal(view.workerSelection.candidates.find(({ decision }) => decision.state === "selected").profile, cli.profile);
-  assert.doesNotMatch(JSON.stringify(view), /catalog-detail|synthetic-claude/);
-
-  zerosub.accounts.push({ id: "synthetic-limit", family: "codex", exhausted: true, windows: [] });
-  const limited = await handlers.getWorkspaceResources(input, context, selectionLoader, source);
-  assert.ok(limited.workerSelection.candidates.every(({ decision }) => decision.state === "excluded"));
-  assert.deepEqual(limited.workerSelection.candidates.map(({ decision }) => decision.reason),
-    ["scope-requires-public", "accounts-exhausted", "accounts-exhausted", "scope-requires-public", "accounts-exhausted"]);
-  assert.ok(limited.accounts.every(({ limited, limitedUntil }) => limited && limitedUntil === null));
 });
 
 test("checkpoint, self-takeover switch, and assign preserve caller guards", async () => {

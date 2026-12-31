@@ -124,7 +124,7 @@ function handoverReason(
   }
   if (opts.ambiguousSlot || unresolvedSteerStatus(row)) {
     const member = opts.ambiguousSlot ? { ...row, detail: "Membership ambiguous" } : row;
-    return { eligible: false, reason: steerMembershipProblem(member) ?? "Factory could not verify this steer. Select Open Factory, then Refresh.", needsRecovery: false };
+    return { eligible: false, reason: steerMembershipProblem(member) ?? "Factory could not verify this steer.", needsRecovery: false };
   }
   const live = (row.liveStatus ?? "").trim().toLowerCase();
   if (row.state === "running" || live === "running" || live === "initializing") {
@@ -211,8 +211,8 @@ export function resetSteerBlock(row: SteerPillRow): string | null {
   }
   if (row.permissionNeeded) return "A permission request is waiting. Answer it first.";
   if (row.state === "waiting") return `Busy (${row.detail}). Try again after it finishes.`;
-  if (unresolvedSteerStatus(row)) return steerMembershipProblem(row) ?? "Steer status is unavailable. Select Open Factory, then Refresh.";
-  if (!row.scopeId || !row.slot) return "Factory could not verify this steer. Select Open Factory, then Refresh.";
+  if (unresolvedSteerStatus(row)) return steerMembershipProblem(row) ?? "Steer status is unavailable.";
+  if (!row.scopeId || !row.slot) return "Factory could not verify this steer.";
   return null;
 }
 

@@ -270,17 +270,19 @@ export default function contribute(client: PluginClientContext) {
     argumentHint: "help | status | switch --to B | resume | plan …",
     context: "agent",
     async onSubmit({ args, agent, workspace, rpc, openPanel }) {
-      guardAgent(agent, "/factory");
-      // Errors propagate and appear as an error toast; that is the only toast
-      // path in onSubmit.
       const results = workspaceResults(workspace.id);
-      const showResult = await submitFactoryCommand(args, {
-        rpc,
-        workspaceId: workspace.id,
-        agentId: agent.id,
-        setFactoryResult: results.setResult,
-      });
-      if (showResult) openPanel("factory");
+      try {
+        guardAgent(agent, "/factory");
+        results.closeResult();
+        await submitFactoryCommand(args, {
+          rpc, workspaceId: workspace.id, agentId: agent.id,
+          setFactoryResult: (result) => results.setResult(result, true),
+        });
+      } catch (error) {
+        results.setResult({ kind: "error", at: new Date().toISOString(),
+          message: error instanceof Error ? error.message : String(error) }, true);
+      }
+      openPanel("factory");
     },
   });
   const attentionPills = new Map<string, PluginButtonRegistration>();
@@ -295,11 +297,19 @@ export default function contribute(client: PluginClientContext) {
       const steerIds = steerAgentIds(steers);
       const attention = (event.attention ?? []).filter((row) => !steerIds.has(row.agentId));
       panelSteers.update(steers, attention);
+      const seen = new Set(attention.map(({ agentId }) => agentId));
+      for (const [id, pill] of attentionPills) {
+        if (seen.has(id)) continue;
+        try {
+          pill.remove();
+        } catch {
+          // Already gone.
+        }
+        attentionPills.delete(id);
+      }
       syncSteerPills(client, steerPills, steers, (row, allRows) =>
         buildSteerMenuBehavior(row, allRows, steerActions));
-      const seen = new Set<string>();
       for (const row of attention) {
-        seen.add(row.agentId);
         const title = attentionStatus(row);
         const icon = row.reason !== "cold" ? "RotateCcw" : "Snowflake";
         const known = attentionPills.get(row.agentId);
@@ -332,15 +342,6 @@ export default function contribute(client: PluginClientContext) {
         } catch {
           // The agent or composer is gone; skip it until the next event.
         }
-      }
-      for (const [id, pill] of attentionPills) {
-        if (seen.has(id)) continue;
-        try {
-          pill.remove();
-        } catch {
-          // Already gone.
-        }
-        attentionPills.delete(id);
       }
     },
     { onClosed: () => {

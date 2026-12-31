@@ -23,7 +23,7 @@ Install ZeroSub under **Settings → Plugins** with the source `npm:@kapybara/ze
 
 - Choose **Factory: open panel** in the Command Center, or add **Factory** to the desktop Explorer sidebar. The panel shows the active steer, current work, worker chats, and anything that needs attention.
 - Use **Create Steer** to prepare a standby. To switch manually, select **Hand over**, review the destination and delivery, and confirm.
-- Expand **Usage**, **Activity**, or **Diagnostics** for measured quota windows and routing, recent handovers and deliveries, or workspace commands and results.
+- Run a `/factory` command to see its result in a dialog. Use Paseo’s **Usage** for account usage.
 
 ## What you need
 

@@ -256,9 +256,9 @@ export function steerContextFace(row: Pick<SteerPillRow, "large" | "warmth">) {
 
 export function steerMembershipProblem(row: Pick<SteerPillRow, "detail" | "slot">) {
   if (row.detail === "Membership ambiguous") {
-    return `More than one tab may hold ${row.slot ? `Steer ${row.slot}` : "this steer slot"}. Rename or archive the extra tab in Paseo, then select Refresh in Factory.`;
+    return `More than one tab may hold ${row.slot ? `Steer ${row.slot}` : "this steer slot"}. Rename or archive the extra tab in Paseo.`;
   }
-  if (row.detail === "Membership unknown") return "Factory could not verify this steer. Select Open Factory, then Refresh.";
+  if (row.detail === "Membership unknown") return "Factory could not verify this steer.";
   return null;
 }
 

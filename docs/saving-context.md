@@ -8,8 +8,7 @@ and pass a short summary with the path. Set worker priorities under
 
 ## Seeing usage
 
-Open **Usage** in the Factory workspace panel for reported context and account
-usage. Open **Activity** for recent workspace work. `/factory status` includes
+Open Paseo’s **Usage** for account usage. `/factory status` includes
 context figures for individual agents when Paseo supplies them.
 [Quota pools](configuration.md#quota-pools)
 

@@ -10,11 +10,10 @@ Values save through Paseo's settings store.
 | **Host** | GitHub owner for fork discovery and visibility checks, and an absolute checkout root on the Paseo host |
 | **Steer, worker and advisor priorities** | Ordered Paseo profile references and the optional sensitive marker |
 | **Routing** | Routing strategy and the action to take when no steer is suitable |
-| **Quota** | Window thresholds for warning and exhaustion, defaulting to 93% and 95% |
-| **Idle agents** | Eligible providers and roles, cleanup mode, cost profile, idle and context thresholds, confirmation and daily cap |
-| **Resume** | How long a steer counts as recently active for restart recovery |
+| **Idle agents** | What to do with idle chats and when to act |
 | **Steer menu** | **Keep chat history** and the action after reset |
-| **Chat and prompts** | Compact checkpoint display and the optional findings prompt for installations from a source checkout |
+| **Automation** | Pause automatic handovers and brief delivery |
+| **Chat** | Show full checkpoints in chat |
 
 ## Agent profiles
 
@@ -147,21 +146,16 @@ public repository visibility and delivery checks also evaluate the brief.
 
 ## Quota pools
 
-Open **Usage** for current account and context information. Use `/factory quota`
-or **Diagnostics → Quota** for the quota report. `status` and `resume --brief`
+Use Paseo’s **Usage** for account usage or `/factory quota` for the text report. `status` and `resume --brief`
 show available quota facts for their steers. When ZeroSub is enabled, Factory
 reads its account windows where available. Unbound routes can use an
 unambiguous provider pool. Stale or missing reports are shown as such.
 [Routing and usage](architecture.md#routing-and-usage)
 
-## Diagnostics and maintenance
+## Maintenance
 
-The `factory-supervision` host settings document holds the automation switch,
-wake cadence, watchdog and stale thresholds. The workspace panel exposes its
-pause control.
-
-- **Pause Factory** defers automation. Select **Resume Factory** to allow it to
-  continue with the queued work.
+- Use **Pause Factory** in settings to defer automation. Select **Resume** in
+  the Factory panel to continue queued work.
 - `/factory cleanup` shows candidate scratch agents or workspaces, missing
   directories and redundant or empty projects, with an inventory of what
   archiving or deletion would affect. Review the report and use Paseo's native

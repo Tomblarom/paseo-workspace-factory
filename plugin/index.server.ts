@@ -22,7 +22,6 @@ import {
   getScopes,
   getStatus,
   getWorkers,
-  getWorkspaceResources,
   listWorkersModels,
   openHistory,
   pickWorker,
@@ -60,8 +59,6 @@ import {
 } from "./server/supervise.js";
 import { startQuotaTimer } from "./server/quota.js";
 import { getQuota } from "./server/quota-rpc.js";
-import { getWorkspaceActivity } from "./server/workspace-activity.js";
-import { factoryWorkspaceActivity } from "./shared/workspace-activity.js";
 import { readZerosubStateSafe } from "./server/zerosub-runtime.js";
 import { isAdvisorSteer, providerIsSensitive } from "./server/core/config.mjs";
 import { ROLE_RULES_ID, isolatedSteerEnv, rolePromptForOpen, withFactoryCli, workerEnvAdditions } from "./server/core/role-prompts.mjs";
@@ -102,7 +99,6 @@ import {
   factoryWorkerPick,
   factoryWorkerStart,
   factoryWorkers,
-  factoryWorkspaceResources,
 } from "./shared/factory.js";
 import {
   factoryCleanupSettings,
@@ -181,7 +177,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   };
   server.handle(factoryStatus, (input, ctx) => getStatus(input, ctx, loader, quotaDisplay));
   server.handle(factoryPlan, (input, ctx) => getPlan(input, ctx, loader));
-  server.handle(factoryWorkspaceActivity, getWorkspaceActivity);
   server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader, quotaDisplay));
   server.handle(factorySwitch, (input, ctx) => applySwitch(input, ctx, loader, delivery));
   server.handle(factoryCheckpointPreview, (input, ctx) => previewCheckpoint(input, ctx, loader));
@@ -222,9 +217,6 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   server.handle(factoryWorkerStart, (input, ctx) => startWorkerRpc(input, ctx, loader, quotaDisplay));
   server.handle(factoryDrain, runDrain);
   server.handle(factoryQuota, (input, ctx) => getQuota(input, ctx, loader, quotaDisplay));
-  server.handle(factoryWorkspaceResources, (input, ctx) => getWorkspaceResources(input, ctx, loader, {
-    getZerosub, getQuotaSettings: readQuotaSettings,
-  }));
   server.handle(factoryAssignPreview, (input, ctx) => previewAssign(input, ctx, loader));
   server.handle(factoryAssignConfirm, (input, ctx) => confirmAssign(input, ctx, loader));
   server.handle(factoryAssign, (input, ctx) => applyAssign(input, ctx, loader));

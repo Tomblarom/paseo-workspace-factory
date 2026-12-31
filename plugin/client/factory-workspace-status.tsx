@@ -13,11 +13,9 @@ import type { FactoryResultStyles } from "./factory-panel.js";
 import {
   handoverRouteLabel,
   label,
-  steerAttention,
   record,
   REGISTER_WORKSPACE,
   steerActionEligibility,
-  steerConditions,
   steerPresentation,
   steerCreateAction,
   steerModelName,
@@ -56,8 +54,6 @@ interface Props extends Pick<PluginWorkspacePanelProps, "workspaceId" | "layout"
   paused: boolean;
   resumeFactory: () => void;
   resumeFactoryDisabled: boolean;
-  confirmation?: string;
-  reviewConfirmation: () => void;
   workerPermissions: ReadonlySet<string>;
   focusContent: (element: View) => void;
 }
@@ -210,7 +206,7 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
       const completed = result.refreshMode === "noop" ? "This standby steer is already empty." : result.idempotent ? "This reset was already applied." :
         result.refreshMode === "new-agent" ? "Replacement steer created. Previous chat archived." : "Steer reset.";
       return { tone: error ? "statusWarning" : "statusSuccess", stagedTo: result.staged ? result.stagedTo : null,
-        detail: `${completed}${error ? ` ${error}` : result.staged ? " The continuation brief is staged."
+        detail: `${completed}${error ? ` ${error}` : result.staged ? " The continuation brief is ready."
           : result.delivered ? " The continuation brief was sent." : ""}` } as const;
     },
     onError: (error) => {
@@ -250,8 +246,6 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
               ) : null}
               {details.details.refreshMode === "new-agent" && typeof details.details.provider === "string" && typeof details.details.model === "string"
                 ? <Text style={styles.label}>{details.details.provider}/{details.details.model}. Paseo may use a different account.</Text> : null}
-              {details.details.refreshMode !== "noop" ? <Text style={styles.label}>{details.details.packetChars.toLocaleString()} characters in the continuation brief
-                {details.details.checkpoint ? " · includes checkpoint" : ""}</Text> : null}
               {details.details.warnings?.map((warning) => <Text key={warning} style={styles.conflict}>{warning}</Text>)}
             </>
           ) : details?.kind === "resume" ? (
@@ -279,7 +273,7 @@ function ResetOrResumeSteer({ kind, steer, liveSteer, workspaceId, host, theme, 
 export function FactoryWorkspaceStatus({
   workspaceId, layout, host, navigation, theme, feed, composers, styles, status,
   statusError, statusFetching, offline, refresh, setup, setupBusy, setupError,
-  paused, resumeFactory, resumeFactoryDisabled, confirmation, reviewConfirmation, workerPermissions, focusContent,
+  paused, resumeFactory, resumeFactoryDisabled, workerPermissions, focusContent,
 }: Props) {
   const observation = useSyncExternalStore(feed.subscribe, feed.getSnapshot, feed.getSnapshot);
   const [expired, setExpired] = useState<typeof observation | null>(null);
@@ -319,15 +313,13 @@ export function FactoryWorkspaceStatus({
   const next = label(checkpoint?.next);
   const tests = (Array.isArray(checkpoint?.tests) ? checkpoint.tests : []).map(label).filter((value) => value !== undefined);
   const blockers = (Array.isArray(checkpoint?.blockers) ? checkpoint.blockers : []).map(label).filter((value) => value !== undefined);
-  const olderCheckpoint = typeof checkpoint?.epoch === "number" && typeof state?.epoch === "number" && checkpoint.epoch !== state.epoch;
   const assignedSlot = label(state?.activeSteer);
   const { steers, controller, ambiguous, advisorAssigned } = workspaceSteers(observation.rows, workspaceId, assignedSlot);
   const otherSteers = steers.filter((steer) => steer !== controller)
     .sort((a, b) => (a.slot ?? "").localeCompare(b.slot ?? ""));
   const workers = workspaceWorkers(status, workerPermissions);
-  const attention = steers.flatMap((steer) => steerAttention(steer).map((item) => ({ ...item, steer })));
   const workersNeedingPermission = workers.filter(({ permissionNeeded }) => permissionNeeded);
-  const needsAttention = blockers.length > 0 || attention.length > 0 || workersNeedingPermission.length > 0 || !!confirmation;
+  const needsAttention = blockers.length > 0 || workersNeedingPermission.length > 0;
   const controllerText = ambiguous ? "More than one chat may hold control. Review Other steers below."
     : advisorAssigned ? "An advisor is assigned to coordinate. Activate a steer below to restore control."
       : !observation.rows && !stale ? "Checking who’s in control…"
@@ -365,8 +357,7 @@ export function FactoryWorkspaceStatus({
     const name = steerName(steer);
     const route = steerLabels(steer);
     const focused = steer.agentId === focusedSteerId;
-    const { state: stateLabel, tone, icon, primary } = steerPresentation(steer, controlling && paused, stale);
-    const { context, cache, quota } = steerConditions(steer);
+    const { state: stateLabel, tone, icon, primary } = steerPresentation(steer, false, stale);
     const eligibility = steerActionEligibility(steer);
     const activation = controlling ? undefined : describeSteerMenu(steer, steers).find((item) => item.kind === "activate");
     const activationEpoch = activation?.activationEpoch;
@@ -384,10 +375,10 @@ export function FactoryWorkspaceStatus({
       { id: "resume", icon: "RotateCcw", title: "Resume work", name: `Resume pending work in ${name}`,
         show: steer.state === "needs-resume", disabled: stale || !!eligibility.resume, hint: eligibility.resume ?? undefined,
         onPress: () => setOperation({ kind: "resume", steer }) },
-      { id: "brief", icon: "Send", title: "Review brief", name: `Review staged brief for ${name}`,
+      { id: "brief", icon: "Send", title: "Review brief", name: `Review brief for ${name}`,
         show: steer.stagedBrief, disabled: stale, onPress: () => setOperation({ kind: "staged", steer }) },
     ];
-    const primaryAction = controlling ? actions.find((action) => action.id === primary) : undefined;
+    const primaryAction = controlling ? actions.find((action) => action.id === primary && action.show) : undefined;
 
     return (
       <View key={steer.agentId}
@@ -410,26 +401,17 @@ export function FactoryWorkspaceStatus({
             {controlling && !stale ? `Active · ${indicator.label}` : indicator.label}
           </Signal>
         </View>
-        {context || cache || quota ? (
-          <View style={[inline, { columnGap: 16, rowGap: 4 }]}>
-            {context ? <Signal theme={theme} icon="Layers" tone={steer.large ? "statusWarning" : undefined}>Context · {context}</Signal> : null}
-            {cache ? <Signal theme={theme} icon="Flame">Cache · {cache}</Signal> : null}
-            {quota ? <Signal theme={theme} icon="Gauge">Quota · {quota}</Signal> : null}
-          </View>
-        ) : null}
         <View style={[inline, { columnGap: 2, rowGap: 0 }]}>
           {primaryAction ? <Action theme={theme} {...primaryAction} emphasized disabled={!primaryAction.show || primaryAction.disabled} /> : null}
           {actions.filter((action) => action.show && action !== primaryAction).map((action) => (
             <Action key={action.id} theme={theme} {...action} />
           ))}
           {activation && activationEpoch !== undefined && !steer.active ? (
-            <Action theme={theme} icon="Play" title="Activate" name={`Activate ${name}`}
+            <Action theme={theme} icon="Play" title="Activate" name={`Activate ${name}`} emphasized
               disabled={stale || activation.disabled} hint={activation.disabled ? activation.title : undefined}
               onPress={() => setOperation({ kind: "activate", steer, epoch: activationEpoch,
                 alternatives: activation.activationAlternatives })} />
           ) : null}
-          {controlling && paused ? <Action theme={theme} icon="Play" title="Resume Factory"
-            disabled={resumeFactoryDisabled} onPress={resumeFactory} /> : null}
           <Action theme={theme} icon="Ellipsis" title="More actions" name={`More actions for ${name}`} iconOnly
             disabled={stale} onPress={() => setMenuSteerId(steer.agentId)} />
         </View>
@@ -442,10 +424,10 @@ export function FactoryWorkspaceStatus({
       <Text accessibilityRole="header" style={[styles.body, { fontSize: 24, fontWeight: "700" }]}>Set up Workspace Factory</Text>
       <Text style={styles.label}>Register this workspace to choose a steer and track its work.</Text>
       {offline || statusError || setupError ? <Text accessibilityRole="alert" style={styles.conflict}>
-        {offline ? "Reconnect to register this workspace." : setupError ?? "Workspace status could not be refreshed."}
+        {offline ? "Reconnect to register this workspace." : setupError ?? "Workspace status could not be loaded."}
       </Text> : null}
       {statusError && !offline ? (
-        <Action theme={theme} icon="RefreshCw" title="Refresh workspace status"
+        <Action theme={theme} icon="RefreshCw" title="Retry"
           emphasized disabled={statusFetching} onPress={refresh} />
       ) : (
         <Action theme={theme} icon="Plus" title={setupBusy ? "Preparing setup…" : REGISTER_WORKSPACE}
@@ -459,7 +441,7 @@ export function FactoryWorkspaceStatus({
       <Text accessibilityRole={offline || statusError ? "alert" : undefined} style={styles.label}>
         {offline ? "Host disconnected." : statusError ? "Workspace status could not be loaded." : "Checking workspace setup…"}
       </Text>
-      {statusError ? <Action theme={theme} icon="RefreshCw" title="Refresh" disabled={offline || statusFetching} onPress={refresh} /> : null}
+      {statusError ? <Action theme={theme} icon="RefreshCw" title="Retry" disabled={offline || statusFetching} onPress={refresh} /> : null}
     </View>
   );
 
@@ -468,9 +450,16 @@ export function FactoryWorkspaceStatus({
       {offline || statusError || stale ? (
         <Text accessibilityRole="alert" style={styles.conflict}>
           {offline ? "Host disconnected. Showing the last available state."
-            : statusError ? "Workspace status could not be refreshed. Showing the last snapshot."
-              : "Live steer updates unavailable. Showing the last observation."}
+            : statusError ? "Workspace status could not be loaded. Showing the last known status."
+              : "Live steer updates unavailable. Showing the last known status."}
         </Text>
+      ) : null}
+      {statusError && !offline ? <Action theme={theme} icon="RefreshCw" title="Retry" disabled={statusFetching} onPress={refresh} /> : null}
+      {paused ? (
+        <View style={[card, between]}>
+          <Text style={styles.body}>Factory paused</Text>
+          <Action theme={theme} icon="Play" title="Resume" emphasized disabled={resumeFactoryDisabled} onPress={resumeFactory} />
+        </View>
       ) : null}
       {controller ? steerRow(controller, true) : (
         <View style={section}>
@@ -488,9 +477,6 @@ export function FactoryWorkspaceStatus({
           {tests.length ? <View style={{ gap: 3 }}>
             {tests.map((test, index) => <Signal key={index} theme={theme} icon="ListChecks">Tests · {test}</Signal>)}
           </View> : null}
-          {checkpoint?.interrupted || olderCheckpoint ? (
-            <Text style={styles.label}>{checkpoint?.interrupted ? "Saved during interruption." : "Checkpoint from an earlier steer."}</Text>
-          ) : null}
         </View>
       </View>
 
@@ -499,23 +485,11 @@ export function FactoryWorkspaceStatus({
           <SectionHeading theme={theme} icon="Bell">Needs you</SectionHeading>
           <View style={card}>
             {blockers.map((blocker, index) => <AttentionLink key={index} theme={theme} icon="CircleAlert" detail={blocker} />)}
-            {attention.map(({ kind, detail, steer }) => (
-              <AttentionLink key={`${steer.agentId}-${kind}`} theme={theme}
-                icon={kind === "permission" ? "ShieldAlert" : kind === "brief" ? "Send" : kind === "recovery" ? "RotateCcw" : "CircleAlert"}
-                detail={`${steerName(steer)} · ${detail}`}
-                onPress={offline ? undefined : () => {
-                  if (kind === "permission" && openAgent) openAgent(steer.agentId);
-                  else if (kind === "brief" && !stale) setOperation({ kind: "staged", steer });
-                  else focusSteer(steer.agentId);
-                }} />
-            ))}
             {workersNeedingPermission.map(({ id, title }) => (
               <AttentionLink key={id} theme={theme} icon="ShieldAlert"
                 detail={`${title} · Permission requested`}
                 onPress={openAgent && !offline ? () => openAgent(id) : undefined} />
             ))}
-            {confirmation ? <AttentionLink theme={theme} icon="ClipboardCheck" detail={`Confirm changes · ${confirmation}`}
-              onPress={reviewConfirmation} /> : null}
           </View>
         </View>
       ) : null}
@@ -567,7 +541,7 @@ export function FactoryWorkspaceStatus({
         </Modal>
       ) : null}
       {currentOperation ? (
-        <Modal open title={currentOperation.kind === "create" ? "Create Steer" : currentOperation.kind === "handover" ? "Hand over control"
+        <Modal open title={currentOperation.kind === "create" ? "Create steer" : currentOperation.kind === "handover" ? "Hand over control"
           : `${{ activate: "Activate", reset: "Reset", resume: "Resume work in", staged: "Review brief for" }[currentOperation.kind]} ${steerName(currentOperation.steer)}`}
           onOpenChange={(open) => { if (!open) closeOperation(); }}>
           <Modal.Content contentContainerStyle={{ gap: 8, paddingHorizontal: 12, paddingBottom: 12 }}>

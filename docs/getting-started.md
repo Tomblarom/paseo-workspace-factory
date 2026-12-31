@@ -65,14 +65,14 @@ For **Create Steer**, `steer add`, and `worker start`, an explicit mode wins,
 followed by the chosen Paseo profile’s mode. If the profile leaves the mode
 unset, Paseo uses its provider default.
 
-Open **Usage** for account and context information, **Activity** for recent
-work and **Diagnostics** for scope details, command results, refresh and pause
-controls. The steer pill in the composer opens actions for the current agent,
-including **Open Factory** and **Reset Steer**.
+The Factory page shows the current work, workers and available steers. Open
+Paseo's **Usage** for account usage, and **Open settings** for Factory controls.
+The steer pill in the composer opens actions for the current agent, including
+**Open Factory** and **Reset Steer**.
 
 ## Composer commands
 
-Command results open in the Factory panel. Use `/factory help` for the live command list and `/factory help <command>`
+Command results open in a dialog. Use `/factory help` for the live command list and `/factory help <command>`
 for options. Common entry points include the following.
 
 | To do this | Use |

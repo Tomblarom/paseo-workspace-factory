@@ -64,8 +64,7 @@ prompt. [Role prompts](../plugin/server/core/role-prompts.mjs)
 Paseo hosts the settings documents. The Factory package also holds local plan
 authorizations, journals, locks, boot markers and the optional efficiency ledger.
 The ledger attributes sampled usage and completed work to the corresponding
-agent and turn. The Activity and Usage views use workspace events and quota
-observations. [Testing](testing.md)
+agent and turn. [Testing](testing.md)
 
 ## Compatibility and open checks
 

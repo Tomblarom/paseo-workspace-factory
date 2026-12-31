@@ -62,6 +62,7 @@ Standby and worker starts use the chosen Paseo profile, including its mode and t
 ## Limits
 
 - Automatic handover depends on Paseo reporting a limit and Factory having an eligible replacement. If needed, use **Hand over** to review and confirm the switch.
+- The Factory panel shows the current work, workers and steers. Composer command results open in a dialog.
 - A handover carries the latest saved checkpoint and a summary of the work. It may miss progress made after the last checkpoint. The original conversation remains in its Paseo session.
 - Supervision covers the daemon running the plugin. Continuation briefs and worker prompts are sent to the receiving agent’s provider and can contain task details and Git state.
 

@@ -10,12 +10,10 @@ const { createFactoryResultStores } = await import('../client/factory-store.ts')
 const {
   createFactorySteerFeed,
   handoverRouteLabel,
-  steerAttention,
   registrationFailure,
   registrationNeedsSettings,
   registrationPreview,
   steerActionEligibility,
-  steerConditions,
   steerPresentation,
   steerCreateAction,
   steerModelName,
@@ -69,24 +67,13 @@ test('steer state chooses one action and distinguishes a stalled move from in-pr
     [{ state: 'waiting', detail: 'Factory operation in progress' }, false, 'Waiting', 'open'],
   ];
   for (const [row, paused, state, primary] of cases) {
-    const display = steerPresentation(steer('a', { liveStatus: 'idle', limited: false, ...row }), paused);
+    const display = steerPresentation(steer('a', { liveStatus: 'idle', limited: false, permissionNeeded: false, ...row }), paused);
     assert.equal(display.state, state);
     assert.equal(display.primary, primary);
     assert.ok(display.icon && display.tone);
   }
   assert.equal(steerPresentation(steer('a'), false, true).state, 'Status unavailable');
-});
-
-test('context, cache, and quota only show observed or estimated values', () => {
-  assert.deepEqual(steerConditions(steer('a', { warmth: 'warm' })), {
-    context: '128,000 tokens', cache: 'Warm (estimated)', quota: null,
-  });
-  assert.deepEqual(steerConditions(steer('b', {
-    state: 'unknown', liveStatus: null, tokens: null, warmth: 'unknown', headerFacts: [], large: false, limited: false,
-  })), { context: null, cache: null, quota: null });
-  const quotaRows = [{ usedPct: 0, stale: false }, { usedPct: 99, stale: true }];
-  assert.equal(steerConditions(steer('a', { quotaRows, awaitingUpdate: true })).quota, '0% used');
-  assert.equal(steerConditions(steer('a', { quotaRows: quotaRows.slice(1) })).quota, null);
+  assert.equal(steerPresentation(steer('a'), false).state, 'Permission needed');
 });
 
 test('a namespaced steer model takes its display name from the provider catalog', () => {
@@ -124,15 +111,6 @@ test('workers merge live titles and runtime with registered tasks and requests',
     ['permission', 'Download endpoint', undefined, 'Permission requested', true],
     ['done', 'Permissions', undefined, 'Done', false],
     ['waiting', 'Choose a format', undefined, 'Blocked', false],
-  ]);
-});
-
-test('steer attention includes requests and recovery while work in progress stays out', () => {
-  assert.deepEqual(steerAttention(steer('a')).map(({ kind }) => kind), ['permission', 'brief']);
-  const waiting = steer('b', { state: 'waiting', permissionNeeded: false, stagedBrief: false });
-  assert.deepEqual(steerAttention({ ...waiting, detail: 'Factory operation in progress' }), []);
-  assert.deepEqual(steerAttention({ ...waiting, state: 'needs-resume', detail: 'Last reply failed' }), [
-    { kind: 'recovery', detail: 'Last reply failed' },
   ]);
 });
 
@@ -208,10 +186,8 @@ test('registration review describes the confirmed steps and confines failures to
 
 test('the Factory panel and the pill explain a steer title conflict and how to resolve it', () => {
   const row = steer('internal-id', { state: 'unknown', slot: 'B', detail: 'Membership ambiguous' });
-  const detail = steerAttention(row).find(({ kind }) => kind === 'membership').detail;
-  assert.equal(faceFor(row).title, detail);
+  const detail = faceFor(row).title;
   assert.match(detail, /More than one tab may hold Steer B\. Rename or archive/);
-  assert.match(detail, /select Refresh in Factory/);
   assert.doesNotMatch(detail, /--|internal-id/);
 });
 
@@ -221,11 +197,15 @@ test('a result goes to its originating workspace and host registration', () => {
   let notifications = 0;
   firstHost('one').subscribe(() => { notifications += 1; });
   const preview = { kind: 'resumePreview', at: 'now', workspaceId: 'target', agentId: 'steer' };
-  firstHost('one').setResult(preview);
+  firstHost('one').setResult(preview, true);
+  assert.equal(firstHost('one').getShownResult(), preview);
   assert.equal(firstHost('one').getResult(), preview);
   assert.equal(firstHost('two').getResult(), null);
   assert.equal(secondHost('one').getResult(), null);
   assert.equal(notifications, 1);
+  firstHost('one').closeResult();
+  firstHost('one').setResult({ kind: 'info', text: 'Steer reset.' });
+  assert.equal(firstHost('one').getShownResult(), null);
 });
 
 
@@ -234,10 +214,11 @@ test('Factory shows checkpoint work and requests before the worker and standby l
   assert.match(status, />Current work<[\s\S]*?tests\.map[\s\S]*?>Needs you<[\s\S]*?blockers\.map[\s\S]*?>Workers<[\s\S]*?>Other steers</);
   const panel = readFileSync(new URL('../client/factory-panel.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(panel, /tablist/);
-  assert.match(panel, /<FactoryWorkspaceStatus[\s\S]*?<PanelRow[^>]*title="Usage"[\s\S]*?<PanelRow[^>]*title="Activity"[\s\S]*?<PanelRow[^>]*title="Diagnostics"[\s\S]*?<PanelRow[^>]*title="Open settings"/);
+  assert.doesNotMatch(panel, /Diagnostics|FactoryWorkspaceActivity|FactoryWorkspaceResources|Refresh workspace status/);
+  assert.match(panel, /<FactoryWorkspaceStatus[\s\S]*?Open settings[\s\S]*?<Modal open title=\{resultCard.title\}/);
 });
 
-test('the command card presents formatted output, structured details and errors', () => {
+test('the command card presents readable text and errors', () => {
   assert.deepEqual(describeFactoryResult({ kind: 'info', text: 'first\nsecond' }, {}), {
     title: 'Command output', output: 'first\nsecond',
   });
@@ -248,15 +229,15 @@ test('the command card presents formatted output, structured details and errors'
   assert.equal(describeFactoryResult(reply, {}).output, 'Resume packet');
 
   const rows = [{ id: 'o/r', kind: 'github', workspaceId: 'wks_main' }];
-  assert.equal(describeFactoryResult({ kind: 'scopes', scopes: { rows } }, {}).details, rows);
+  assert.equal(describeFactoryResult({ kind: 'scopes', scopes: { rows } }, {}).output, 'o/r');
 });
 
-test('the quota command omits unavailable states and retains measured states', () => {
-  const pools = [{ pool: 'one', state: 'unknown' }, { pool: 'two', state: 'warn' }];
-  const accounts = [{ account: 'one', state: 'unknown' }, { account: 'two', state: 'ok' }];
+test('the quota command renders measurements without raw JSON or timestamps', () => {
+  const pools = [{ pool: 'one', state: 'unknown' }, { pool: 'two', state: 'warn', sessionPct: 93 }];
+  const accounts = [{ account: 'one', family: 'First', state: 'unknown' }, { account: 'two', label: 'Second', state: 'exhausted' }];
   const card = describeFactoryResult({ kind: 'quota', quota: { pools, accounts } }, {});
-  assert.deepEqual(card.details.pools, [{ pool: 'one' }, pools[1]]);
-  assert.deepEqual(card.details.accounts, [{ account: 'one' }, accounts[1]]);
+  assert.equal(card.output, 'one\ntwo · 93% used\nFirst\nSecond · Limit reached');
+  assert.equal(card.details, undefined);
 });
 
 test('plan and command previews keep their confirmation behavior in the command card', () => {
@@ -266,8 +247,7 @@ test('plan and command previews keep their confirmation behavior in the command 
   const entry = { repo: 'o/r', status: 'pending', ops: [{ summary: 'Create a steer' }], conflicts: [], notes: [] };
   const plan = { kind: 'plan', plan: { hash, plans: [entry] } };
   const card = describeFactoryResult(plan, actions);
-  assert.match(card.summary, /1 write operation\(s\) · dry run/);
-  assert.deepEqual(card.details[0].operations, ['Create a steer']);
+  assert.equal(card.output, 'o/r\nCreate a steer');
   card.confirmation.press();
   assert.deepEqual(called, [hash]);
   entry.ops = [];
@@ -291,8 +271,8 @@ test('plan and command previews keep their confirmation behavior in the command 
     const card = describeFactoryResult({ kind, preview }, { [action]: press });
     assert.equal(card.confirmation.press, press);
     if (preview?.packet) assert.equal(card.output, preview.packet);
-    if (preview?.fields) assert.deepEqual(card.details, fields);
-    if (kind === 'freshPreview') assert.match(card.confirmation.label, /archive previous agent/);
+    if (preview?.fields) assert.equal(card.output, fields.task);
+    if (kind === 'freshPreview') assert.equal(card.confirmation.label, 'Replace steer');
   }
   assert.equal(describeFactoryResult({ kind: 'steerAddPreview', preview: { fingerprint: null } }, {}).confirmation, undefined);
 });

@@ -1,5 +1,4 @@
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { useRpc } from "@getpaseo/plugin/client";
 import {
   SettingsAction,
   SettingsCard,
@@ -8,13 +7,11 @@ import {
   SettingsSelect,
   SettingsSwitch,
 } from "@getpaseo/plugin/client/ui";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { View } from "react-native";
 import { CleanupSettingsSection } from "./settings-cleanup.js";
-import { ResumeSettingsSection } from "./settings-resume.js";
 import { SteerMenuSettingsSection } from "./settings-steer-menu.js";
-import { factoryPromptSettings } from "../shared/prompt-settings.js";
-import { factoryConfigSettings, factoryDisplaySettings } from "../shared/settings.js";
+import { factoryConfigSettings, factoryDisplaySettings, factorySupervisionSettings } from "../shared/settings.js";
 import {
   GITHUB_OWNER_PATTERN,
   isAbsolutePath,
@@ -24,15 +21,15 @@ import {
 } from "../shared/settings-validate.js";
 import { setCheckpointInChat } from "./checkpoint-display.js";
 import { AutosaveInput, SettingsSaveError, useAutosave } from "./settings-autosave.js";
-import { percentage, type SettingsEdit } from "./settings-edit.js";
+import { type SettingsEdit } from "./settings-edit.js";
 import { ProfileSettingsSections } from "./settings-profiles.js";
 
 export function FactorySettings(props: PluginSurfaceProps) {
   return (
     <View style={{ gap: props.layout.compact ? 12 : 16 }}>
+      <PauseFactorySetting />
       <FactoryConfigSections {...props} />
       <CleanupSettingsSection />
-      <ResumeSettingsSection />
       <SteerMenuSettingsSection />
       <DisplaySettingsSection />
     </View>
@@ -52,7 +49,7 @@ export function FactoryConfigSections({ layout, theme, host, onContinueSetup }: 
           {configState.status === "loading" ? (
             <SettingsRow label="Loading factory settings…" />
           ) : (
-            <SettingsAction label="Factory settings" error={configState.error} actionLabel="Reload" onPress={() => void configState.reload()} />
+            <SettingsAction label="Factory settings" error={configState.error} actionLabel="Retry" onPress={() => void configState.reload()} />
           )}
         </SettingsCard>
       </SettingsSection>
@@ -120,7 +117,7 @@ export function FactoryConfigSections({ layout, theme, host, onContinueSetup }: 
             ]}
             onValueChange={(routingStrategy) => void change("Routing")((current) => ({ ...current, routingStrategy }))} />
           <SettingsSelect label="No suitable steer" value={draft.noSuitableSteer}
-            hint="What Factory should do for due work when no existing steer is eligible."
+            hint="When no standby steer can take over."
             options={[
               { label: "Create", value: "create" },
               { label: "Offer creation", value: "offer" },
@@ -136,103 +133,48 @@ export function FactoryConfigSections({ layout, theme, host, onContinueSetup }: 
           <SettingsAction label="Workspace registration" actionLabel="Continue registration" onPress={onContinueSetup}
             disabled={missingHostSettings(draft).length > 0 || validateFactorySettings(draft).length > 0} />
         </SettingsCard>
-      ) : (
-          <SettingsSection title="Quota">
-            <SettingsCard>
-              {([
-                { key: "warnPct", label: "Warn at (percent)", hint: "Default 93." },
-                { key: "exhaustedPct", label: "Exhausted at (percent)", hint: "Default 95." },
-              ] as const).map(({ key, label, hint }) => (
-                <AutosaveInput
-                  key={key}
-                  label={label}
-                  hint={hint}
-                  stored={String(draft.quota[key])}
-                  save={change("Quota")}
-                  edit={(text) => {
-                    const value = percentage(text);
-                    if (!Number.isFinite(value) || value > 100) return "Enter a percentage from 0 to 100.";
-                    return (current) => ({ ...current, quota: { ...current.quota, [key]: value } });
-                  }}
-                />
-              ))}
-              <SettingsSaveError error={saveErrors.Quota} />
-            </SettingsCard>
-          </SettingsSection>
-      )}
+      ) : null}
     </View>
   );
 }
 
-const DISPLAY_SECTION = "Chat and prompts";
+function PauseFactorySetting() {
+  const { state, change, errors } = useAutosave(factorySupervisionSettings);
+  return (
+    <SettingsSection title="Automation">
+      <SettingsCard>
+        {state.status === "ready" ? (
+          <SettingsSwitch label="Pause Factory" hint="Pause automatic handovers and brief delivery."
+            value={state.values.paused}
+            onValueChange={(paused) => void change("pause")((current) => ({ ...current, paused }))} />
+        ) : state.status === "loading" ? (
+          <SettingsRow label="Loading automation settings…" />
+        ) : (
+          <SettingsAction label="Automation settings" error={state.error} actionLabel="Retry" onPress={() => void state.reload()} />
+        )}
+        <SettingsSaveError error={errors.pause} />
+      </SettingsCard>
+    </SettingsSection>
+  );
+}
 
 function DisplaySettingsSection() {
   const { state, change, errors } = useAutosave(factoryDisplaySettings);
-  const readPromptSettings = useRpc(factoryPromptSettings);
-  const [installation, setInstallation] = useState<{
-    read: typeof readPromptSettings;
-    factoryRoot: string | null;
-    error?: string;
-  } | null>(null);
-  const save = change(DISPLAY_SECTION);
-
-  useEffect(() => {
-    let cancelled = false;
-    readPromptSettings({}).then(
-      ({ factoryRoot }) => {
-        if (!cancelled) setInstallation({ read: readPromptSettings, factoryRoot });
-      },
-      (error: unknown) => {
-        if (!cancelled) {
-          setInstallation({
-            read: readPromptSettings,
-            factoryRoot: null,
-            error: error instanceof Error ? error.message : String(error),
-          });
-        }
-      },
-    );
-    return () => {
-      cancelled = true;
-    };
-  }, [readPromptSettings]);
-
-  const currentInstallation = installation?.read === readPromptSettings ? installation : null;
-  const factoryRoot = currentInstallation?.factoryRoot ?? null;
-  const findingsHint = factoryRoot !== null
-    ? `Adds a short passage to prompts of new steers and workers: record observations about using the factory in ${factoryRoot}/FINDINGS.md; entries move to TODO.md only with your consent. Off leaves the passage out.`
-    : currentInstallation
-      ? "Only available when the plugin is installed from the git checkout (build from source)."
-      : "Checking the plugin installation…";
-
   return (
-    <SettingsSection title={DISPLAY_SECTION}>
+    <SettingsSection title="Chat">
       <SettingsCard>
         {state.status === "ready" ? (
-          <>
-            <SettingsSwitch
-              label="Show CHECKPOINT blocks in chat"
-              hint="Turn off to show a checkmark and short title in chat."
-              value={state.values.checkpointInChat}
-              onValueChange={(checkpointInChat) => void save((current) => ({ ...current, checkpointInChat })).then((result) => {
-                if (result.status === "saved") setCheckpointInChat(result.values.checkpointInChat);
-              })}
-            />
-            <SettingsSwitch
-              label="Ask agents to record factory findings"
-              hint={currentInstallation?.error ? undefined : findingsHint}
-              error={currentInstallation?.error}
-              disabled={factoryRoot === null}
-              value={factoryRoot !== null && state.values.findingsInPrompts}
-              onValueChange={(findingsInPrompts) => void save((current) => ({ ...current, findingsInPrompts }))}
-            />
-          </>
+          <SettingsSwitch label="Show full checkpoints" hint="Turn off to show only a short title in chat."
+            value={state.values.checkpointInChat}
+            onValueChange={(checkpointInChat) => void change("Chat")((current) => ({ ...current, checkpointInChat })).then((result) => {
+              if (result.status === "saved") setCheckpointInChat(result.values.checkpointInChat);
+            })} />
         ) : state.status === "loading" ? (
-          <SettingsRow label="Loading chat and prompt settings…" />
+          <SettingsRow label="Loading chat settings…" />
         ) : (
-          <SettingsAction label="Chat and prompt settings" error={state.error} actionLabel="Reload" onPress={() => void state.reload()} />
+          <SettingsAction label="Chat settings" error={state.error} actionLabel="Retry" onPress={() => void state.reload()} />
         )}
-        <SettingsSaveError error={errors[DISPLAY_SECTION]} />
+        <SettingsSaveError error={errors.Chat} />
       </SettingsCard>
     </SettingsSection>
   );
