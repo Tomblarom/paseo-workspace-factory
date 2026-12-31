@@ -1174,6 +1174,28 @@ test("Claude's native rate_limit code blocks a steer with no usage report", asyn
   assert.equal(entry.quotaLimit?.resetAt, null);
 });
 
+test("a native quota failure during cleanup still blocks the steer", async () => {
+  const world = makeWorld();
+  const { ws, steers } = provisioned(world);
+  const a = steers.A;
+  ws.metadata[AGENTS_KEY] = {
+    [a.id]: { action: { kind: "cleanup", phase: "cleaning", cleanup: { kind: "compact", at: "2026-12-31T12:00:00Z", messageId: "compact" } } },
+  };
+  world.timelines[a.id] = [
+    { turnId: "t1", item: { type: "user_message", text: "/compact Keep the checkpoint.", clientMessageId: "compact" } },
+  ];
+  await handleTurnAfter({
+    agent: { id: a.id }, turnId: "t1",
+    outcome: { kind: "failed", error: { code: "rate_limit", message: "Claude run failed" } },
+  }, { paseo: fakeClient(world) }, turnDeps(world));
+
+  const entry = ws.metadata[AGENTS_KEY][a.id];
+  assert.equal(entry.needsResume, undefined, "cleanup must not replace the ordinary resume state");
+  assert.equal(entry.routeFailure?.kind, "limit");
+  assert.equal(entry.quotaLimit?.provider, a.provider, "cleanup failure must be visible to delivery admission");
+  assert.equal(sendsTo(world, a.id).length, 0);
+});
+
 test("a turn.before that arrives after its turn.after leaves the steer free", async () => {
   const { hasActiveAgentWork } = await import("../server/agent-context.ts");
   const { steerWakeResponse } = await import("../shared/supervise.ts");

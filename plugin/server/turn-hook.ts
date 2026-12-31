@@ -470,6 +470,9 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   const routeFailure = actionableFailure ? {
     at: failureAt, kind: failureClass, provider: agent.provider ?? null, model: agent.model ?? null, accountId: failedAccountId,
   } : null;
+  const quotaLimit = failureClass === "limit" || failureClass === "quota"
+    ? { at: failureAt, provider: agent.provider ?? null, model: agent.model ?? null, accountId: failedAccountId, resetAt }
+    : null;
   if (routeFailure && (!payload.turnId || previous?.lastTurnId !== payload.turnId)) {
     const tuple = routeTuple(agent.provider, agent.model, failedAccountId);
     turnError = `${tuple} ${failureTextObserved}`;
@@ -489,8 +492,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       checkpoint: block ?? (kind !== "completed" && lastAnswer && lastAssistantText({ entries: exactTurn }) === lastAnswer
         ? parseFinalCheckpointBlock(lastAnswer) : null),
       error: turnError, timelineUnavailable, promptMessageId: userMessage?.clientMessageId ?? userMessage?.messageId,
-      quotaLimit: kind === "failed" && (failureClass === "limit" || failureClass === "quota")
-        ? { at: failureAt, provider: agent.provider, model: agent.model ?? null, accountId: failedAccountId, resetAt } : null,
+      quotaLimit,
     }, workerDeps, paseo)
     : null;
   let workerUpdate: ReturnType<typeof recordWorkerTurn> | undefined;
@@ -521,7 +523,6 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   // handled after the write, once the brief is sent): a failed steer turn
   // flags, a completed turn clears. Cleanup turns of our own never flag.
   let needsResumePatch: Record<string, unknown> | null = null;
-  let limitRoute: Awaited<ReturnType<typeof resolveZerosub>> = null;
   if (!isCleanupTurn && kind === "completed" && (previous?.needsResume || previous?.quotaLimit)) {
     needsResumePatch = { needsResume: null, quotaLimit: null };
   } else if (!isCleanupTurn && kind === "failed") {
@@ -533,16 +534,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     });
     if (flagged) {
       if (failureClass === "auth") flagged.reason = "auth";
-      if (failureClass === "limit" || failureClass === "quota") flagged.reason = "limit";
+      if (quotaLimit) flagged.reason = "limit";
       needsResumePatch = { needsResume: flagged };
-      if (flagged.reason === "limit") {
-        limitRoute = failureRoute ?? await resolveZerosub(deps);
-        needsResumePatch.quotaLimit = {
-          at: flagged.at, provider: agent.provider ?? null, model: agent.model ?? null,
-          accountId: failedAccountId,
-          resetAt,
-        };
-      }
     }
   }
 
@@ -630,6 +623,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
       ...prev,
       ...(decision.entryUpdate ?? {}),
       ...(needsResumePatch ?? {}),
+      ...(identity.role === "steer" && quotaLimit ? { quotaLimit } : {}),
       ...(routeFailure ? { routeFailure } : kind === "completed" && !isCleanupTurn ? { routeFailure: null } : {}),
       ...(quotaSuccess && !(Date.parse(prev.quotaSuccess?.at ?? "") > Date.parse(quotaSuccess.at)) ? { quotaSuccess } : {}),
       ...(turnUsage ? { usage: mergeTurnUsage(prev.usage, turnUsage) } : {}),
@@ -743,7 +737,8 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
   await reportAssignment({ paseo, mainId, scopeId: scope.id, agentId, identity, kind, block, lastAnswer,
     epoch: wsf.epoch, config, deps });
 
-  const failoverReason = needsResumePatch?.needsResume ? (needsResumePatch.needsResume as any).reason : null;
+  const failoverReason = identity.role === "steer" && quotaLimit
+    ? "limit" : (needsResumePatch?.needsResume as { reason?: string } | undefined)?.reason;
   if (failoverReason === "limit" || failoverReason === "auth" ||
       (identity.role === "steer" && (failureClass === "model" || failureClass === "auth"))) {
     try {
@@ -798,7 +793,7 @@ async function runTurnHook(payload: TurnPayload, paseo: any, deps: TurnHookDeps)
     try {
       await observeEfficiencyTurn(deps.getMetricsEnabled, () => {
         const open = openTurnOf(previous);
-        const quotaState = successRoute ?? limitRoute ?? deps.zerosub;
+        const quotaState = successRoute ?? (quotaLimit ? failureRoute : null) ?? deps.zerosub;
         return {
           provider: liveProvider, usage: agent.lastUsage, agentId, sessionId: liveSessionId,
           accountId: quotaState?.agentAccount?.[agentId], scopeId: identity.scopeId, turnId: payload.turnId,
