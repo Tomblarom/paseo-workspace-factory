@@ -12,6 +12,9 @@ case "$phase" in
   real) export DEMO_REAL=1 ;;
   tools-real)
     [[ -n "${DEMO_CODEX_HOME_5:-}${DEMO_CODEX_HOME_7:-}" ]] || { echo "Configure a dedicated signed-in Codex demo home." >&2; exit 2; }
+    [[ -r "${DEMO_CLAUDE_CREDENTIALS:-}" ]] || { echo "Configure a dedicated signed-in Claude demo credential file." >&2; exit 2; }
+    export DEMO_CLAUDE_BIN
+    DEMO_CLAUDE_BIN=$(readlink -f -- "$(command -v claude)")
     export DEMO_REAL=1 DEMO_AGENT_TOOLS=1 ;;
   scripted) export DEMO_REAL=0 ;;
   upgrade)

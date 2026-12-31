@@ -15,6 +15,12 @@ for (const dir of ['daemon/plugin-settings/workspace-factory', 'home', 'agent', 
 }
 cpSync(join(here, 'demo-agent.mjs'), join(root, 'agent/demo-agent.mjs'));
 cpSync(join(here, 'codex-demo'), join(root, 'agent/codex-demo'));
+const claude = agentTools && real;
+if (claude) {
+  cpSync(join(here, 'claude-demo'), join(root, 'agent/claude-demo'));
+  mkdirSync(join(root, 'home/.claude'), { mode: 0o700 });
+  writeFileSync(join(root, 'home/.claude/.credentials.json'), '', { mode: 0o600 });
+}
 if (real) {
   for (const number of [5, 7]) {
     writeFileSync(join(root, `codex/${number}/config.toml`),
@@ -70,7 +76,8 @@ const profile = (provider, model, name) => ({
 const profiles = {
   lead: real ? profile('demo-sub7', model, 'Lead') : profile('demo-a', 'large', 'Lead'),
   backup: real ? profile('demo-sub5', model, 'Backup') : profile('demo-b', 'max', 'Backup'),
-  helper: real ? profile('demo-sub5', model, 'Helper') : profile('demo-c', 'fast', 'Helper'),
+  helper: real && !agentTools ? profile('demo-sub5', model, 'Helper') : profile('demo-c', 'fast', 'Helper'),
+  ...(claude ? { sonnet: { provider: 'demo-sonnet', model: 'sonnet', name: 'Sonnet' } } : {}),
   scripted: { ...profile('demo-c', 'fast', 'Scripted'), systemPrompt: 'Use the sample storefront vocabulary.' },
   nested: profile('demo-local', 'demo-local/some-model', 'Nested model'),
   recoverable: profile('demo-c', 'gpt-6-fixture', 'Recoverable sample'),
@@ -127,6 +134,14 @@ json(join(root, 'daemon/config.json'), {
       'demo-c': demoWorker,
       'demo-local': provider('c', 'Demo Local', 'demo-local/some-model', 'Sample model'),
       'no-tools': { ...provider('c', 'Restricted tools', 'fast', 'Fast'), paseoTools: { enabled: false } },
+      ...(claude ? { 'demo-sonnet': {
+        extends: 'claude',
+        label: 'Demo Sonnet',
+        command: [join(root, 'agent/claude-demo')],
+        env: { DEMO_CLAUDE_BIN: process.env.DEMO_CLAUDE_BIN, DEMO_CLAUDE_CREDENTIALS: process.env.DEMO_CLAUDE_CREDENTIALS },
+        paseoTools: { enabled: true },
+        models: [{ id: 'sonnet', label: 'Sonnet', isDefault: true }],
+      } } : {}),
       ...(real ? {
         'demo-sub7': codex(7, loginHome('DEMO_CODEX_HOME_7')),
         'demo-sub5': codex(5, loginHome('DEMO_CODEX_HOME_5')),

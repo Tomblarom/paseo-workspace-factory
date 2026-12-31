@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Use a read-only login and executable with a disposable Claude home.
+set -euo pipefail
+
+root=${DEMO_ROOT:?}
+[[ "$root" =~ ^/tmp/factory-[a-zA-Z0-9_-]+$ && "$HOME" == "$root/home" ]] || exit 2
+[[ -x "${DEMO_CLAUDE_BIN:-}" && -r "${DEMO_CLAUDE_CREDENTIALS:-}" ]] || exit 2
+
+exec bwrap --die-with-parent --unshare-pid --proc /proc --dev /dev \
+  --ro-bind /usr /usr --ro-bind /bin /bin --ro-bind /lib /lib --ro-bind /lib64 /lib64 \
+  --ro-bind /etc /etc --ro-bind /opt /opt \
+  --bind "$HOME" "$HOME" --bind "$root/storefront" "$root/storefront" \
+  --bind "$root/warehouse" "$root/warehouse" --bind "$root/gate" "$root/gate" \
+  --ro-bind "$root/plugin" "$root/plugin" \
+  --ro-bind "$DEMO_CLAUDE_BIN" /claude-demo \
+  --ro-bind "$DEMO_CLAUDE_CREDENTIALS" "$HOME/.claude/.credentials.json" \
+  --ro-bind-try /run/resolvconf /run/resolvconf --dir /tmp --chdir "$HOME" \
+  --unsetenv DEMO_CLAUDE_CREDENTIALS --unsetenv DEMO_CLAUDE_BIN \
+  --setenv DISABLE_AUTOUPDATER 1 /claude-demo "$@"
