@@ -15,7 +15,7 @@ repeat passed.
 
 | Case | Result |
 | --- | --- |
-| a) New project | **Pass.** In Chromium, create the `warehouse` project workspace with a scripted Demo B chat. Open **Factory: open panel** in the Command Center, then choose **Register workspace → Confirm registration**. A read-only status RPC verified the same workspace and Steer A at epoch 1. The demo supplies the host settings in advance. |
+| a) New project | **Pass.** In Chromium, create the `warehouse` project workspace with a scripted Demo B chat. Open **Factory: open panel** in the Command Center, then choose **Register workspace → Register**. A read-only status RPC verified the same workspace and Steer A at epoch 1. The demo supplies the host settings in advance. |
 | b) Worker report | **Pass.** A real worker on the second subscription wrote `qa-result.txt` and recorded a checkpoint. The receiving steer got one report and the outgoing steer got zero. The counts held across another supervision scan. |
 | c) Handover | **Pass.** A real handover from the first to the second subscription advanced epoch 1 → 2 with the same worker still running. B acknowledged the handoff and received the worker's result. The driver verified model, thinking, and mode on both steers and the worker. Claude was outside this run. |
 | c/mixed-checkpoint | **Pass.** A final checkpoint with an inline passing test and a colon-prefixed failure bullet released a queued handoff. The new steer received both outcomes. |

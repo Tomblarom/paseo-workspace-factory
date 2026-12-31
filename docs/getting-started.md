@@ -52,7 +52,7 @@ and reinstalling starts with defaults.
    **Cmd/Ctrl+K** and select **Factory: open panel**.
 2. Select **Register workspace**. If prompted, configure the GitHub owner and
    checkout root under **Host** and choose a Paseo profile under **Steer priority**.
-   Review the enrollment and select **Confirm registration**.
+   Choose the profile for the first steer and select **Register**.
 3. Open the coordinator's chat from the Factory page and give it the task.
    The page shows the current work, items that need you, workers and standby
    steers. Ask the coordinator to save a `CHECKPOINT` at the end of its turn.

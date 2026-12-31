@@ -24,7 +24,7 @@ Assigning to another scope (`assign <scope> --apply`) records you as requester, 
 
 After losing task context, run `paseo-factory resume` to restore the current work from the saved brief.
 
-After a restart, crash, or limit, the composer pill shows the reason and offers **Continue writing** or **Refresh chat** when available. Type `/factory resume` in the steer's own tab to save the checkpoint and deliver the brief. It can renew context on supported routes before sending the brief. A non-active steer can take over coordination by running `/factory resume` in its own tab. CLI `resume` gives a read-only report. [Resume brief](configuration.md#resume-brief)
+After a restart, crash, or limit, the Factory panel offers **Resume work** for the interrupted steer. You can also type `/factory resume` in the steer's own tab to save the checkpoint and deliver the brief. It can renew context on supported routes before sending the brief. A non-active steer can take over coordination by running `/factory resume` in its own tab. CLI `resume` gives a read-only report. [Resume brief](configuration.md#resume-brief)
 
 ## Hub instructions
 

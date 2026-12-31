@@ -9,11 +9,12 @@ Values save through Paseo's settings store.
 | --- | --- |
 | **Host** | GitHub owner for fork discovery and visibility checks, and an absolute checkout root on the Paseo host |
 | **Steer, worker and advisor priorities** | Ordered Paseo profile references and the optional sensitive marker |
-| **Routing** | Routing strategy and the action to take when no steer is suitable |
-| **Idle agents** | What to do with idle chats and when to act |
-| **Steer menu** | **Keep chat history** and the action after reset |
+| **Routing** | Routing strategy and what happens **When a steer hits its limit** |
+| **Chats** | Long idle chats, **Keep chat history**, the action after a reset and full checkpoints |
 | **Automation** | Pause automatic handovers and brief delivery |
-| **Chat** | Show full checkpoints in chat |
+
+These are the defaults for every workspace on the host. The Factory panel can
+override **When a steer hits its limit** for one workspace.
 
 ## Agent profiles
 
@@ -130,8 +131,9 @@ requests control from a standby. Taking over from an active steer opens the same
 confirmation as a handover. **Copy current brief** copies the saved work,
 and **Open Factory** opens the panel alongside the chat.
 
-**Reset Steer** previews the effect and may rewind the live tab when a usable
-user message exists and **Keep chat history** is off. A replacement needs
+**Reset Steer** previews the effect. Claude steers reset in their tab with the
+messages kept. Codex steers rewind their tab only when **Keep chat history** is
+off. Every other reset uses a new tab. A replacement needs
 confirmation to archive the outgoing tab and is blocked while agents remain
 attached to it. The reset setting `afterReset` chooses between continuing,
 staging the brief in the composer, and waiting. If the composer is unavailable,
