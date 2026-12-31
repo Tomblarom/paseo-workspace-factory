@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
+import { antigravityUsage } from "../../dev/demo/provider-failures.mjs";
 
 register("./ts-resolve-hooks.mjs", import.meta.url);
 
+const { parseUsageReports } = await import("../server/core/quota.mjs");
 const { resolveQuota } = await import("../shared/steer-state.ts");
 const { quotaAdmission, activationQuotaAdmission } = await import("../server/steer-admission.ts");
 const { quotaAvailableForCleanup } = await import("../server/cold-sweep.ts");
@@ -51,6 +53,26 @@ test("one quota policy drives worker, steer, cleanup and RPC with per-pool fresh
       limited ? false : known ? true : null);
     assert.match(workerModelLine(config, { providers: catalog }, options), limited ? /claude\/sonnet/ : /codex\/sol/);
   }
+});
+
+test("the observed Gemini usage timeout does not erase a later hard provider failure", () => {
+  const gemini = { ...agent, provider: "antigravity", model: "gemini-4-hydrogen" };
+  const failedAt = "2030-01-01T10:01:00Z";
+  const evidence = { quotaLimit: { at: failedAt, provider: gemini.provider, model: gemini.model } };
+  const timeout = observed(parseUsageReports([antigravityUsage.timeout]));
+  const before = { ...timeout, nowMs: Date.parse(failedAt) };
+  assert.deepEqual(timeout.quota, {});
+  assert.equal(quotaAdmission(gemini, null, before).confirmation, "unknown");
+  assert.equal(quotaAdmission(gemini, null, before).allowed, true);
+  assert.equal(quotaAdmission(gemini, evidence, before).allowed, false);
+  assert.equal(quotaAdmission(gemini, evidence, before).reason, "provider limit");
+
+  const available = parseUsageReports([antigravityUsage.available]);
+  assert.equal(available.antigravity.sessionWindow, "5-hour");
+  assert.equal(available.antigravity.weeklyPct, 1.03676);
+  const known = { ...before, quota: available, nowMs: Date.parse(antigravityUsage.available.fetchedAt) };
+  assert.equal(quotaAdmission(gemini, evidence, known).confirmation, null);
+  assert.equal(quotaAdmission(gemini, evidence, known).allowed, true);
 });
 
 test("primary window metadata survives every quota projection", () => {
