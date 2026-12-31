@@ -222,6 +222,11 @@ For worker start and steer creation, pass a profile or `model` in
 `demo-local/demo-local/some-model` selects provider `demo-local` and model
 `demo-local/some-model`.
 
+When starting a worker, optionally pass `account` with its ZeroSub account ID
+or a unique case-insensitive label. Choose a worker route for the same provider.
+Factory verifies the account and pins it on creation. Omitting `account` keeps
+automatic account selection.
+
 ### Tool rollout for running scopes
 
 Keep the CLI-bearing build until every returning tab has successfully called its required Factory tools on its intended provider route, or its provider session has closed for a controlled reopen. A required tool disabled by provider policy blocks CLI removal for that route. Transfer its work to a verified tab or to a human in the Factory panel before cutover.

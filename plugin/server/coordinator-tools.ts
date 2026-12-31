@@ -117,10 +117,11 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
       },
     }),
     defineAgentTool({
-      name: "factory_worker", description: "Pick or list worker routes, or start a worker with a task. model is provider/model.",
+      name: "factory_worker", description: "Pick or list worker routes, or start a worker with a task. Pass provider/model and an optional ZeroSub account ID or label.",
       input: z.object({ scope, ...selection, list: z.boolean().optional(), task: text.optional(), title: text.optional(),
-        failed: text.optional(), reason: text.optional() }),
-      async execute({ scope, profile, model, list, task, title, failed, reason }, ctx) {
+        failed: text.optional(), reason: text.optional(), account: text.optional() }),
+      async execute({ scope, profile, model, list, task, title, failed, reason, account }, ctx) {
+        if (account && !task) throw new Error("Provide a task to start a worker with an account.");
         if (failed || reason) {
           if (task || list || model) throw new Error("Report the failed profile before choosing another operation.");
           return mutate(ctx, scope, async ({ repo }, agentId) => ({
@@ -130,7 +131,7 @@ export function createCoordinatorTools(loader: ConfigLoader, hostSettings: HostS
         if (task) {
           if (list) throw new Error("List routes or start a worker in one call.");
           return mutate(ctx, scope, async ({ repo }, callerId) => ({
-            text: (await startWorkerRpc({ repo, callerId, profile, spec: model, task, title, apply: true }, ctx, loader, delivery)).text,
+            text: (await startWorkerRpc({ repo, callerId, profile, spec: model, task, title, account, apply: true }, ctx, loader, delivery)).text,
           }));
         }
         if (model) throw new Error("Use profile to preview a route or add a task to use model.");

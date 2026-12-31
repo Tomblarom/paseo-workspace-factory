@@ -75,7 +75,7 @@ export async function retryWorkerHandover(client, workspaceId, lock, paseoCli) {
   });
 }
 
-export async function startScopedWorker({ client, status, callerId, aliases = [], profile, accountId, prompt, title, apply = false, promptOptions, config, bindRoute = false, execute = null }) {
+export async function startScopedWorker({ client, status, callerId, aliases = [], profile, accountId, targetAccountId = null, prompt, title, apply = false, promptOptions, config, bindRoute = false, execute = null }) {
   const { state, workspace, repo, steers } = status;
   const slot = state?.activeSteer;
   const holders = liveSlotHolders(steers, slot);
@@ -98,13 +98,13 @@ export async function startScopedWorker({ client, status, callerId, aliases = []
   if (!apply) return result;
 
   // The same assignment keeps its key when prompt settings change between retries: the digest covers the raw task, not the appended role text.
-  const key = idempotencyKey(scopeId, 'worker', slot, `e${state.epoch}`, requestDigest({ parentId: parent.id, title: request.title, prompt, ...(bindRoute ? { config: request.config } : {}) }));
+  const key = idempotencyKey(scopeId, 'worker', slot, `e${state.epoch}`, requestDigest({ parentId: parent.id, title: request.title, prompt, ...(bindRoute ? { config: request.config } : {}), ...(targetAccountId ? { targetAccountId } : {}) }));
   const run = execute ?? createExecutors({ client });
   const created = await retryOnLockBusy(() => withWorkspaceLock(workspace.id, async (held) => {
     await guardScope({ client, held, workspaceId: workspace.id, scopeId, epoch: state.epoch, agentId: parent.id, aliases });
     held.verify();
     const created = await run({ key, kind: 'paseo.agent.createWorker', params: { ...request, workspaceId: workspace.id,
-      metadata: { [WORKER_CREATOR_KEY]: parent.id }, idempotencyKey: key } }, config);
+      metadata: { [WORKER_CREATOR_KEY]: parent.id }, idempotencyKey: key, ...(targetAccountId ? { targetAccountId } : {}) } }, config);
     if (!created?.agentId) throw new Error('Worker creation returned no agent id');
     // A provider can fail before Paseo puts the opening prompt in the timeline.
     // Keep the assignment in the existing worker register for the retry brief.

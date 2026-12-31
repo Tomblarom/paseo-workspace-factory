@@ -669,14 +669,16 @@ export function createExecutors({ client, paseoCli, getZerosub = /** @type {(() 
       // afterwards like the steer handoff. The parent is the owning steer
       // taken from the refreshed worker — never the calling agent. A parent
       // expected to be absent is detached when the fresh flag allows it.
-      const liveMetadata = await creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, { recorded: op.params.recordedCreationMetadata });
+      const liveMetadata = await creationMetadata(workspaceId, agentConfig, metadata, idempotencyKey, config, {
+        recorded: op.params.recordedCreationMetadata, targetAccountId: op.params.targetAccountId,
+      });
       const request = prompt
         ? { title, ...(parent ? { parent } : {}), prompt, labels, config: agentConfig, ...(liveMetadata ? { metadata: liveMetadata } : {}), idempotencyKey }
         : { title, labels, config: agentConfig, idempotencyKey, ...(parent ? { parent } : {}) };
       const handle = await client.workspaces.ref(workspaceId).agents.create(request);
       let agent = (await handle.refresh())?.agent;
       if (!parent && clearParent) agent = await detachInheritedParent(handle, agent);
-      verifySteerPlacement(agent, { workspaceId, labels, parent });
+      verifySteerPlacement(agent, { workspaceId, labels, parent, accountId: op.params.targetAccountId });
       return { agentId: agent.id, parent, accountId: liveMetadata?.[ACCOUNT_METADATA_KEY] ?? null };
     },
 

@@ -513,6 +513,7 @@ export const factoryWorkerStart = defineRpc({
     projectMode: z.boolean().optional(),
     profile: z.string().min(1).optional(),
     title: z.string().min(1).optional(),
+    account: z.string().trim().min(1).optional(),
     apply: z.boolean().optional(),
   }),
   output: z.looseObject({

@@ -67,7 +67,7 @@ import { createRunner } from "./core/factory.mjs";
 import { createGh } from "./core/github.mjs";
 import { createGit } from "./core/local.mjs";
 import { buildCandidate, flagValue, formatCatalog, parseProviderModel, projectPermissionMode, resolveProfile, resolveWorkerPick, workerListRows, workerModelLine } from "./core/models.mjs";
-import { QUOTA_DEFAULTS, readProfileHealth, storeProfileFailure } from "./core/quota.mjs";
+import { accountExhausted, familyAccounts, profileFamily, QUOTA_DEFAULTS, readProfileHealth, storeProfileFailure } from "./core/quota.mjs";
 import { applySteerAdd, formatSteerAddPreview, planSteerAdd } from "./core/steer-add.mjs";
 import { planHash, WORKSPACE_REGISTRATION } from "./core/planner.mjs";
 import { defaultCreateRewindClient } from "./core/rewind.mjs";
@@ -1634,6 +1634,26 @@ function projectModeHolder(discovery: any, status: any) {
   return discovery.agents?.find((agent: any) => agent.id === holder?.id) ?? null;
 }
 
+function workerAccountId(selector: string, target: { provider: string; model: string } | null, options: any, config: any): string {
+  const name = selector.toLowerCase();
+  const accounts: { id: string; label?: string }[] = options.zerosub?.accounts ?? [];
+  const matches = accounts.filter(({ label }) => label?.trim().toLowerCase() === name);
+  const byId = accounts.find(({ id }) => id.toLowerCase() === name);
+  if (!byId && matches.length > 1) throw new Error("ZeroSub account label is ambiguous. Use the account ID.");
+  const account = byId ?? matches[0];
+  if (!account) throw new Error("Unknown ZeroSub account ID or label.");
+  if (!target) throw new Error("Choose a worker profile or model for this ZeroSub account.");
+  if (!familyAccounts(options.zerosub, profileFamily(target)).some(({ id }: { id: string }) => id === account.id)) {
+    throw new Error(`The ZeroSub account belongs to another provider. This worker uses ${target.provider}.`);
+  }
+  if (accountExhausted(account, { model: target.model, now: options.now,
+    sampledAt: options.quotaSampledAt === undefined ? undefined : null, sampleMinutes: options.quotaSampleMinutes,
+    exhaustedPct: config.quota?.exhaustedPct })) {
+    throw new Error("The selected ZeroSub account is exhausted or unavailable for this model.");
+  }
+  return account.id;
+}
+
 export async function startWorkerRpc(
   input: RpcInput<typeof factoryWorkerStart>,
   { paseo }: Pick<PluginHandlerContext, "paseo">,
@@ -1646,13 +1666,15 @@ export async function startWorkerRpc(
   const { config, discovery, selection: defaultSelection, entries, options, requestedProfileKey } = await resolveWorkerSelection(paseo, loader, input, extra);
   if (!discovery) throw new Error("worker start needs a Factory scope");
   const status = (steerStatus as any)(discovery, { config });
-  const key = requestedProfileKey ?? defaultSelection.profile?.name;
-  const base = requestedProfileKey ? config.profiles?.[key] : defaultSelection.profile;
+  const key = requestedProfileKey ?? defaultSelection.profile?.name ?? (input.account ? workerPriority(config)[0] : undefined);
+  const base = requestedProfileKey || input.account && !defaultSelection.profile ? config.profiles?.[key] : defaultSelection.profile;
   const target = input.spec ? parseProviderModel(input.spec) : base;
   const mode = input.mode === undefined
     ? (input.spec ? undefined : base?.mode ?? undefined) ?? (!input.spec && base?.nativeId ? undefined : projectPermissionMode(projectModeHolder(discovery, status), target?.provider))
     : flagValue(input.mode);
   const overridden = target && (input.spec || input.thinking !== undefined || mode !== undefined && mode !== base?.mode);
+  const targetAccountId = input.account ? workerAccountId(input.account, target ?? null, options, config) : null;
+  const routeOptions = { ...options, role: "worker", ...(targetAccountId ? { targetAccountId } : {}) };
   const name = input.spec ?? key;
   const selection = overridden
     ? (resolveProfile as any)({
@@ -1664,8 +1686,8 @@ export async function startWorkerRpc(
         } : (buildCandidate as any)(input.spec ? null : base, target.provider, target.model, flagValue(input.thinking), mode, { providerEntries: entries })),
         ...(!input.spec && base?.options ? { options: base.options } : {}),
       } },
-    }, entries, [name], { ...options, role: "worker", liveProviderPrivacy: Boolean(input.spec) })
-    : defaultSelection;
+    }, entries, [name], { ...routeOptions, liveProviderPrivacy: Boolean(input.spec) })
+    : targetAccountId ? (resolveProfile as any)(config, entries, [name], routeOptions) : defaultSelection;
   const { profile, skipped, zerosubAccount } = selection;
   if (!profile) {
     const tried = skipped.length
@@ -1682,6 +1704,7 @@ export async function startWorkerRpc(
     profile,
     config,
     accountId: zerosubAccount,
+    targetAccountId,
     prompt: input.task,
     title: input.title,
     apply: Boolean(input.apply),

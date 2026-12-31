@@ -1282,6 +1282,35 @@ test("native profile carries mode, thinking, system prompt and options through w
   assert.match(handover.packet, /mode full-access, thinking high\) \(Build and test\)/);
 });
 
+test("worker start pins an explicit ZeroSub account and preserves default routing", async () => {
+  const world = makeWorld();
+  const paseo = fakePaseo(world);
+  const available = { id: "codex-fixture", family: "codex", label: "Fixture", maxUsedPct: 0 };
+  const accounts = [
+    available,
+    { id: "busy", family: "codex", label: "Busy", limitedUntil: "2099-01-01T00:00:00Z" },
+    { id: "other", family: "claude", label: "Other", maxUsedPct: 0 },
+    { id: "dupe1", family: "codex", label: "Duplicate" },
+    { id: "dupe2", family: "codex", label: "duplicate" },
+  ];
+  const deps = { getZerosub: async () => ({ accounts, agentAccount: {}, pending: {} }), lookupReceipt: async () => null };
+  const start = (account) => handlers.startWorkerRpc({ repo: SCOPE, callerId: "steer-a",
+    task: "Check the fixture", spec: "codex/gpt-6.2-sol", apply: true, account }, { paseo }, loader, deps);
+  for (const [selector, error] of [["missing", /unknown ZeroSub account/i], ["duplicate", /ambiguous/i],
+    ["other", /another provider.*codex/i], ["busy", /exhausted/i]]) {
+    await assert.rejects(start(selector), error);
+  }
+  assert.equal(world.agents.length, 3);
+  const automatic = await start(undefined);
+  assert.equal(world.agents.find(({ id }) => id === automatic.agentId).metadata["zerosub.account"], undefined);
+  const pinned = await start("fIXTURE");
+  assert.equal(pinned.accountId, available.id);
+  assert.notEqual(pinned.agentId, automatic.agentId);
+  assert.equal(world.agents.find(({ id }) => id === pinned.agentId).metadata["zerosub.account"], available.id);
+  const byId = await start(available.id);
+  assert.equal(byId.accountId, available.id);
+});
+
 test("worker start creates the requested model using the active project's mode", async () => {
   const world = makeWorld();
   world.agents[0].currentModeId = "workspace-write";

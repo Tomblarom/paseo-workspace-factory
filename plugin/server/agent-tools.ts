@@ -69,16 +69,17 @@ export function createFactoryTools(loader: ConfigLoader, hostSettings: HostSetti
     }),
     defineAgentTool({
       name: "factory_worker",
-      description: "Pick a route, or start a worker with task and profile or model (provider/model).",
+      description: "Pick a route, or start with task, profile or model (provider/model), and optional ZeroSub account ID or label.",
       input: z.object({ task: text.optional(), profile: text.optional(), title: text.optional(),
-        failed: text.optional(), reason: text.optional(), model: text.optional() }),
-      async execute({ task, profile, title, failed, reason, model }, ctx) {
+        failed: text.optional(), reason: text.optional(), model: text.optional(), account: text.optional() }),
+      async execute({ task, profile, title, failed, reason, model, account }, ctx) {
         const input = { ...workspace(ctx), agentId: ctx.agent.id, profile };
         if (task) {
           if (failed || reason) throw new Error("Report the failed profile before starting another worker.");
-          const result = await startWorkerRpc({ ...input, spec: model, task, title, apply: true, callerId: ctx.agent.id }, ctx, loader, delivery);
+          const result = await startWorkerRpc({ ...input, spec: model, task, title, account, apply: true, callerId: ctx.agent.id }, ctx, loader, delivery);
           return { text: result.text };
         }
+        if (account) throw new Error("Provide a task to start a worker with an account.");
         if (model) throw new Error("Use profile to preview a route or add a task to use model.");
         return { text: (await pickWorker({ ...input, failed, reason }, ctx, loader, delivery)).text };
       },
