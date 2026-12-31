@@ -10,6 +10,11 @@ import { promisify } from 'node:util';
 import { pathToFileURL } from 'node:url';
 import { providerFailures } from './provider-failures.mjs';
 
+if (process.argv[2] === 'agy' && process.argv.includes('--version')) {
+  console.log('1.5.30');
+  process.exit(0);
+}
+
 const { AgentSideConnection, ndJsonStream, PROTOCOL_VERSION, RequestError } = await import(pathToFileURL(process.env.DEMO_ACP_SDK));
 const role = process.argv[2];
 const root = process.env.DEMO_ROOT;
@@ -40,14 +45,28 @@ async function writeSerializer() {
 }
 const checkpoint = (fields) => `\n\n\`\`\`\nCHECKPOINT\n${Object.entries(fields).map(([k, v]) => `${k}: ${v}`).join('\n')}\n\`\`\``;
 const state = { turns: 0, stop: false };
+const geminiConfigOptions = [
+  { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'gemini',
+    options: [{ value: 'gemini', name: 'Gemini fixture' }] },
+  { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'default',
+    options: [{ value: 'default', name: 'Default' }] },
+];
 let calls = 0;
 
 class Demo {
   constructor(connection) { this.connection = connection; }
   async initialize() { return { protocolVersion: PROTOCOL_VERSION, agentCapabilities: { loadSession: true } }; }
   async authenticate() { return {}; }
-  async newSession() { return { sessionId: `demo-${role}-${process.pid}` }; }
-  async loadSession() { return {}; }
+  async newSession() {
+    const sessionId = `demo-${role}-${process.pid}`;
+    if (role !== 'agy') return { sessionId };
+    setImmediate(() => this.connection.sessionUpdate({
+      sessionId, update: { sessionUpdate: 'available_commands_update', availableCommands: [] },
+    }));
+    return { sessionId, configOptions: geminiConfigOptions };
+  }
+  async loadSession() { return role === 'agy' ? { configOptions: geminiConfigOptions } : {}; }
+  async setSessionConfigOption() { return { configOptions: geminiConfigOptions }; }
   async unstable_setSessionModel() { return {}; }
   async setSessionModel() { return {}; }
   async setSessionMode() { return {}; }
@@ -79,6 +98,11 @@ class Demo {
     const replay = text.match(/^QA: provider-limit (claude|codex|antigravity|copilot)$/)?.[1];
     if (replay) {
       const { partial, error: { code, message } } = providerFailures[replay];
+      if (role === 'agy' && replay === 'antigravity') {
+        // agy reports the error in assistant text and still returns end_turn.
+        await say(`${partial}\n⚠️ ${message}\n`);
+        return { stopReason: 'end_turn' };
+      }
       if (partial) await say(partial);
       // ACP only carries numeric JSON-RPC codes. Preserve native string codes
       // in the message for this transport; unit tests exercise the native field.

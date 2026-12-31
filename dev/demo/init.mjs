@@ -70,6 +70,7 @@ const profiles = {
   helper: real ? profile('demo-sub5', model, 'Helper') : profile('demo-c', 'fast', 'Helper'),
   scripted: { ...profile('demo-c', 'fast', 'Scripted'), systemPrompt: 'Use the sample storefront vocabulary.' },
   review: profile('muse', 'review', 'Review'),
+  replayGemini: { provider: 'demo-agy', model: 'gemini', name: 'Replay Gemini' },
   notes: profile('demo-a', 'large', 'Notes'),
   tasks: profile('demo-c', 'fast', 'Tasks'),
   checks: profile('demo-b', 'max', 'Checks'),
@@ -119,6 +120,14 @@ json(join(root, 'daemon/config.json'), {
       'demo-a': provider('a', 'Demo A', 'large', 'Large'),
       'demo-b': provider('b', 'Demo B', 'max', 'Max'),
       'demo-c': provider('c', 'Demo C', 'fast', 'Fast'),
+      ...(!real ? {
+        'demo-agy': {
+          ...provider('agy', 'Demo Antigravity adapter', 'gemini', 'Gemini fixture'),
+          extends: 'antigravity',
+          models: [{ id: 'gemini', label: 'Gemini fixture', isDefault: true }],
+          command: ['node', join(root, 'agent/demo-agent.mjs'), 'agy', 'acp'],
+        },
+      } : {}),
       ...(real ? {
         'demo-sub7': codex(7, loginHome('DEMO_CODEX_HOME_7')),
         'demo-sub5': codex(5, loginHome('DEMO_CODEX_HOME_5')),

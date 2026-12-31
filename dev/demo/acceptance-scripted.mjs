@@ -5,7 +5,7 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 import { providerFailures } from './provider-failures.mjs';
 import {
-  agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
+  add, agent, available, busy, call, close, demo, done, enroll, eventually, handoff, logs, metadata,
   nativeProfiles, paseo, patchMetadata, reports, restart, root, scope, send, setting, start,
 } from './acceptance-lib.mjs';
 
@@ -326,6 +326,33 @@ async function replayProviderLimits() {
   return `${cases.join(', ')} adapter-shaped failures each transferred once and returned after an injected reset`;
 }
 
+async function replayAntigravityAdapter() {
+  await available('demo-agy');
+  const created = await add(repo, 'C', 'replayGemini');
+  const gemini = created.agentId;
+  assert.ok(gemini, created.text);
+  await handoff(repo, 'C', { deliver: 'none' });
+  assert.equal((await scope(repo)).state.activeAgentId, gemini);
+  await send(gemini, 'QA: done native-acp-checkpoint');
+  await eventually('The derived Antigravity adapter did not complete its primer', async () =>
+    (await scope(repo)).checkpoint?.task === 'native-acp-checkpoint');
+  const before = await scope(repo);
+  await send(gemini, 'QA: provider-limit antigravity');
+  await eventually('Antigravity warning + end_turn was not interpreted as a quota failure', async () => {
+    const saved = await entry(gemini);
+    return saved?.routeFailure?.kind === 'limit' && saved?.outcome === 'failed';
+  });
+  const result = await eventually('Antigravity replay did not hand off', async () => {
+    const current = await scope(repo);
+    return current.state.activeAgentId !== gemini && current;
+  });
+  assert.equal(result.state.epoch, before.state.epoch + 1);
+  const items = (await logs(gemini)).items;
+  assert.equal(items.filter(({ type }) => type === 'user_message').length, 2);
+  assert.ok(items.some(({ type, text }) => type === 'assistant_message' && text.includes('RESOURCE_EXHAUSTED')));
+  return 'Paseo Antigravity adapter interpreted assistant warning with success-shaped end_turn as one failed turn and transferred control';
+}
+
 async function resumeAfterQuotaReset() {
   await available('demo-a', 'demo-c');
   // No backup in this scope and no managed steer should be created for this case.
@@ -424,6 +451,7 @@ const cases = {
   d: quota,
   'd/reset': resumeAfterQuotaReset,
   'd/provider-limits': replayProviderLimits,
+  'd/agy-adapter': replayAntigravityAdapter,
   j: uninstall,
 };
 const selected = process.argv.slice(2);
