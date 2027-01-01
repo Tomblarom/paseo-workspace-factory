@@ -66,7 +66,7 @@ import { collectCleanupCandidates } from "./core/cleanup.mjs";
 import { isAdvisorSteer, providerIsSensitive, workerPriority } from "./core/config.mjs";
 import { DRAIN_DEFAULT_TIMEOUT_MS, drain, parseTimeout } from "./core/drain.mjs";
 import { createRunner } from "./core/factory.mjs";
-import { createGh } from "./core/github.mjs";
+import { cacheGh, createGh } from "./core/github.mjs";
 import { createGit } from "./core/local.mjs";
 import { buildCandidate, flagValue, formatCatalog, parseProviderModel, projectPermissionMode, resolveProfile, resolveWorkerPick, workerListRows, workerModelLine } from "./core/models.mjs";
 import { accountExhausted, familyAccounts, profileFamily, QUOTA_DEFAULTS, readProfileHealth, storeProfileFailure } from "./core/quota.mjs";
@@ -199,7 +199,7 @@ async function resolveEntryForAddress(
   };
 }
 
-type QuotaDisplaySource = ZerosubSource & { getQuotaSampleMinutes?: () => Promise<number | undefined> };
+type QuotaDisplaySource = ZerosubSource & { getQuotaSampleMinutes?: () => Promise<number | undefined>; gh?: (args: string[]) => string };
 
 async function steerQuotaFormatter(config: any, source: QuotaDisplaySource) {
   const [zerosub, quotaSampleMinutes] = await Promise.all([resolveZerosub(source), source.getQuotaSampleMinutes?.()]);
@@ -233,6 +233,7 @@ export async function getStatus(
     input.agentId ?? null,
     undefined,
     snapshot,
+    quotaSource.gh,
   );
   const quota = status.steers.length ? await steerQuotaFormatter(config, quotaSource) : null;
   const limitPolicy = noSuitableSteerPolicy(withWorkspaceLimitPolicy(config, discovery.mainWorkspace?.metadata));
@@ -487,7 +488,7 @@ async function freshPolicy(paseo: any, loader: ConfigLoader, deps: FreshDeps | u
 async function freshRpcOptions(input: FreshInput, paseo: any, loader: ConfigLoader, deps?: FreshDeps) {
   const resetting = input.resetQuota !== undefined;
   const resetHistory = resetting ? await readResetHistory(deps) : null;
-  const found = await discoverOne(paseo, loader, input.repo, input.workspaceId, input.workerId);
+  const found = await discoverOne(paseo, loader, input.repo, input.workspaceId, input.workerId, undefined, undefined, deps?.gh);
   const { config, discovery } = found;
   if (input.resetQuota !== undefined && (!input.slot || input.workerId)) {
     throw new Error("Reset Steer requires a steer slot.");
@@ -855,6 +856,7 @@ async function discoverOne(
   agentId?: string | null,
   settingsState?: HostSettingsState,
   observedSnapshot?: any,
+  gh: (args: string[]) => string = createGh(),
 ): Promise<any> {
   const config = await loader.loadEffectiveConfig(settingsState);
   const snapshot: any = observedSnapshot ?? await readPaseoState(paseo);
@@ -863,9 +865,12 @@ async function discoverOne(
     ? (snapshot.workspaces ?? []).find((w: any) => (readWorkers as any)(w.metadata)[agentId]) ?? null
     : null;
   const address = repo?.trim() || (agent ? agentScopeId(agent) ?? (workerWs ? `workspace:${workerWs.id}` : undefined) : undefined);
-  const { target, scope, deprecatedAlias } = await resolveEntryForAddress(paseo, address, workspaceId, snapshot);
-  const runner = createRunner({ config, client: paseo, gh: createGh(), git: createGit() } as any);
-  const [discovery] = await runner.discoverAll([target], { state: snapshot, scanRoots: !scope });
+  const { target, scope, workspaceId: scopeWorkspaceId, deprecatedAlias } = await resolveEntryForAddress(paseo, address, workspaceId, snapshot);
+  const runner = createRunner({ config, client: paseo, gh, git: createGit() } as any);
+  // An enrolled scope already names its workspace, so only that checkout is read.
+  const directory = scopeWorkspaceId && (snapshot.workspaces ?? []).find((w: any) => w.id === scopeWorkspaceId)?.workspaceDirectory;
+  const scan: any = { state: snapshot, scanRoots: !scope, ...(directory ? { knownDirs: [directory] } : {}) };
+  const [discovery] = await runner.discoverAll([target], scan);
   return {
     config,
     runner,
@@ -1021,7 +1026,7 @@ export async function previewSwitch(
   loader: ConfigLoader,
   quotaSource: QuotaDisplaySource = {},
 ): Promise<any> {
-  const { config, discovery, scope, deprecatedAlias, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
+  const { config, discovery, scope, deprecatedAlias, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId, null, undefined, undefined, quotaSource.gh);
   const to = input.to === undefined ? null : checkedSlot(input.to, "--to");
   const toAgentId = switchTargetAgent(input);
   const switchOptions: any = {
@@ -1066,7 +1071,7 @@ export async function applySwitch(
   delivery?: SteerDeliveryDeps,
   queuedSwitch?: QueuedSwitch,
 ): Promise<any> {
-  const { config, discovery, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId);
+  const { config, discovery, snapshot } = await discoverOne(paseo, loader, input.repo, input.workspaceId, null, undefined, undefined, delivery?.gh);
   const to = input.to === undefined ? null : checkedSlot(input.to, "--to");
   const toAgentId = switchTargetAgent(input);
   const git = createGit();
@@ -1144,7 +1149,8 @@ export async function handover(
   deps: FreshDeps,
 ): Promise<RpcOutput<typeof factoryHandover>> {
   const { paseo } = context;
-  const { config, discovery, snapshot } = await discoverOne(paseo, loader, undefined, workspaceId);
+  deps = { ...deps, gh: cacheGh(deps.gh ?? createGh()) };
+  const { config, discovery, snapshot } = await discoverOne(paseo, loader, undefined, workspaceId, null, undefined, undefined, deps.gh);
   const rows = collectSteerStates(snapshot, {
     config, settings: await deps.getCleanupSettings?.() ?? null, zerosub: await resolveZerosub(deps), nowMs: deps.now ? Date.parse(deps.now()) : undefined,
   });

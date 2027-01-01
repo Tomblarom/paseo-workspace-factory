@@ -375,6 +375,9 @@ test('existing scope discovery can avoid recursive checkout roots', async () => 
   assert.equal(discovery.scope.id, 'demo');
   assert.equal(steerStatus(discovery).steers.length, 2);
   assert.equal(scanned.length, 1);
+  const [narrow] = await runner.discoverAll(['demo'], { scanRoots: false, knownDirs: [ws.workspaceDirectory] });
+  assert.deepEqual(scanned[1].knownDirs, [ws.workspaceDirectory], 'only the scope checkout is read');
+  assert.deepEqual(steerStatus(narrow), steerStatus(discovery));
 });
 
 test('plain folders, broken Git repositories and linked worktrees render distinctly', async (t) => {

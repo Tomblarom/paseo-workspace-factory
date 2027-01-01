@@ -44,6 +44,19 @@ export function createGh(exec = execFileSync) {
   };
 }
 
+/** Reuse successful read-only lookups. Failures are retried. */
+export function cacheGh(gh, ttlMs = Infinity, now = Date.now) {
+  const seen = new Map();
+  return function cachedGh(args) {
+    const key = JSON.stringify(args);
+    const hit = seen.get(key);
+    if (hit && now() - hit.at < ttlMs) return hit.output;
+    const output = gh(args);
+    seen.set(key, { output, at: now() });
+    return output;
+  };
+}
+
 function summarize(data) {
   const ref = (repo) => (repo ? { fullName: repo.full_name, cloneUrl: repo.clone_url, sshUrl: repo.ssh_url } : null);
   return {

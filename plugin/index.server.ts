@@ -3,6 +3,7 @@ import { createFactoryTools } from "./server/agent-tools.js";
 import { createCoordinatorTools } from "./server/coordinator-tools.js";
 import { readToolAdmission } from "./server/agent-tool-admission.js";
 import { createConfigLoader } from "./server/config.js";
+import { cacheGh, createGh } from "./server/core/github.mjs";
 import { registerPromptSettings } from "./server/prompt-settings.js";
 import {
   activateSteer,
@@ -155,6 +156,8 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
       return settings.status === "ready" && !settings.values.keepChatHistory ? false : "messages";
     },
   };
+  // Dashboard and previews reuse recent repository facts. Confirmed actions read them again.
+  const recentGh = cacheGh(createGh(), 60_000);
   const factoryTools = createFactoryTools(loader, hostSettings, delivery);
   const coordinatorTools = createCoordinatorTools(loader, hostSettings, delivery);
   const unavailableTools = new Set<string>();
@@ -188,14 +191,14 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
     });
   };
   server.handle(factoryStatus, async (input, ctx) => {
-    const status = await getStatus(input, ctx, loader, quotaDisplay);
+    const status = await getStatus(input, ctx, loader, { ...quotaDisplay, gh: recentGh });
     const toolsUnavailable = [...status.steers, ...status.workers]
       .filter(({ id, archivedAt }) => !archivedAt && unavailableTools.has(id))
       .map(({ title, id }) => title || id);
     return { ...status, toolsUnavailable };
   });
   server.handle(factoryPlan, (input, ctx) => getPlan(input, ctx, loader));
-  server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader, quotaDisplay));
+  server.handle(factorySwitchPreview, (input, ctx) => previewSwitch(input, ctx, loader, { ...quotaDisplay, gh: recentGh }));
   server.handle(factorySwitch, (input, ctx) => applySwitch(input, ctx, loader, delivery));
   server.handle(factoryCheckpointPreview, (input, ctx) => previewCheckpoint(input, ctx, loader));
   server.handle(factoryCheckpoint, (input, ctx) => writeCheckpointRpc(input, ctx, loader));
@@ -214,12 +217,12 @@ export default function contribute(server: PluginServerContext, getDaemonStarted
   };
   server.handle(factoryHandover, async (input, ctx) => {
     try {
-      return await handover(input, ctx, loader, freshDeps);
+      return await handover(input, ctx, loader, input.confirmation ? freshDeps : { ...freshDeps, gh: recentGh });
     } finally {
       if (input.confirmation) notifySteerFeed();
     }
   });
-  server.handle(factoryFreshPreview, (input, ctx) => previewFresh(input, ctx, loader, freshDeps));
+  server.handle(factoryFreshPreview, (input, ctx) => previewFresh(input, ctx, loader, { ...freshDeps, gh: recentGh }));
   server.handle(factoryFresh, async (input, ctx) => {
     try {
       return await applyFresh(input, ctx, loader, freshDeps);

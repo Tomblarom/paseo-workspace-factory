@@ -7,12 +7,27 @@ import { test } from 'node:test';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parseRepoInput, GitHubNotFound } from '../plugin/server/core/github.mjs';
+import { cacheGh, parseRepoInput, GitHubNotFound } from '../plugin/server/core/github.mjs';
 import { STEER_TITLE, STEER_DIGIT_TITLE, steerTitleSlot, steerTitleLabelPatches } from '../plugin/server/core/discovery.mjs';
 import { resolveScope, ScopeConflict } from '../plugin/server/core/scope.mjs';
 import { idempotencyKey } from '../plugin/server/core/planner.mjs';
 import { createRunner } from '../plugin/server/core/factory.mjs';
 import { LABEL, METADATA_KEY, PARENT_LABEL } from '../plugin/server/core/paseo.mjs';
+
+test('cached GitHub lookups expire and never keep a failure', () => {
+  let now = 0;
+  let calls = 0;
+  let fail = true;
+  const gh = cacheGh(() => { calls += 1; if (fail) throw new Error('offline'); return String(calls); }, 60_000, () => now);
+  assert.throws(() => gh(['api', 'repos/o/r']), /offline/);
+  fail = false;
+  assert.equal(gh(['api', 'repos/o/r']), '2');
+  now = 59_999;
+  assert.equal(gh(['api', 'repos/o/r']), '2');
+  assert.equal(gh(['api', 'repos/o/other']), '3');
+  now = 60_000;
+  assert.equal(gh(['api', 'repos/o/r']), '4');
+});
 
 test('steerTitleSlot extracts only valid slot titles', () => {
   for (const [title, slot] of [['Steer C', 'C'], ['▷ Steer c · note', 'C'], ['Steer B (continued)', 'B'], ['Discussion C', null], ['Steer C copy', null], ['Steer 3', null], [null, null]]) {

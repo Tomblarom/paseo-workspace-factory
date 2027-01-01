@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Reset and handover checks open faster. They read only the workspace's own checkout and reuse recent repository facts until you confirm.
+- Steer cards stack their buttons below the steer name on phones.
 - Factory steers and workers use scoped Paseo tools. The Factory panel
   shows when the provider disables them. The packaged terminal command and
   manual worker-register pruning are removed.
