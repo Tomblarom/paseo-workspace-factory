@@ -423,14 +423,14 @@ export function FactoryWorkspaceStatus({
 
     return (
       <View key={steer.agentId}
-        style={[{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 8 },
+        style={[compact ? { gap: 10 } : { flexDirection: "row", flexWrap: "wrap", alignItems: "center", columnGap: 12, rowGap: 8 },
           controlling ? null : { paddingHorizontal: 12, paddingVertical: 10 },
           focused && { borderColor: theme.colors.accent }]}>
         <View ref={focused ? focusedRow : undefined} collapsable={!focused}
           accessible={focused && layout.platform !== "web" ? true : undefined}
           accessibilityLabel={focused ? name : undefined}
           {...(focused && layout.platform === "web" ? { tabIndex: -1 as const } : {})}
-          style={{ flexGrow: 1, flexShrink: 1, flexBasis: 230, minWidth: 0, gap: 3 }}>
+          style={[{ minWidth: 0, gap: 3 }, compact ? null : { flexGrow: 1, flexShrink: 1, flexBasis: 230 }]}>
           <View style={[inline, { columnGap: 10, rowGap: 2 }]}>
             <Text accessibilityRole="header" style={[styles.body, { fontSize: controlling ? 17 : 14, fontWeight: "600" }]}>{name}</Text>
             <Signal theme={theme} icon={indicator.icon} tone={indicator.tone}>

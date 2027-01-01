@@ -120,6 +120,10 @@ async function inspect(locale, theme, width, workspaceUrl) {
       return { overflow: panel.scrollWidth - panel.clientWidth, right: bounds.right, background, width: innerWidth };
     });
     assert.ok(layout.right <= layout.width + 1 && layout.overflow <= 1, JSON.stringify(layout));
+    const steer = dashboard(page).getByText(/^Steer [A-Z]$/).filter({ visible: true }).first();
+    const name = await steer.boundingBox();
+    assert.ok(name && name.height < 32 && name.width > 40, `Steer name is squeezed at ${width}px: ${JSON.stringify(name)}`);
+    if (process.env.DEMO_SHOTS) await page.screenshot({ path: join(process.env.DEMO_SHOTS, `${locale}-${theme}-${width}.png`) });
     console.log(`k ${locale} ${theme} ${width}px: dashboard within viewport, background ${layout.background}`);
     return layout.background;
   } finally {
